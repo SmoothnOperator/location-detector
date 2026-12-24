@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import Globe from "globe.gl";
 import * as THREE from "three";
-import { Plus, Minus, RotateCcw, Pause, Play } from "lucide-react";
+import { Plus, Minus, RotateCcw, Pause, Play, Ruler } from "lucide-react";
 
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.15 };
 
@@ -222,6 +222,11 @@ export default function MapView({
   heatmapPoints = [],
   showSolarTerminator = false,
   showConfidenceArcs = false,
+  flyTarget = null,
+  rulerMode = false,
+  onToggleRuler = null,
+  rulerPoints = [],
+  highlightCountry = null,
 }) {
   const containerRef = useRef(null);
   const globeRef = useRef(null);
@@ -464,21 +469,39 @@ export default function MapView({
     globe.controls().autoRotate = autoRotate && predictions.length === 0;
   }, [autoRotate, predictions.length]);
 
-  // Solar terminator night shadow polygon
+  // Solar terminator night shadow + single highlighted country border polygon
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
-    if (!showSolarTerminator) {
-      globe.polygonsData([]);
-      return;
-    }
-    const update = () => {
-      globeRef.current?.polygonsData([buildNightPolygon(new Date())]);
+    const syncPolygons = () => {
+      const polys = [];
+      if (showSolarTerminator) {
+        polys.push(buildNightPolygon(new Date()));
+      }
+      if (highlightCountry) {
+        polys.push(highlightCountry);
+      }
+      globeRef.current?.polygonsData(polys);
     };
-    update();
-    const id = setInterval(update, 60000);
+    globe
+      .polygonCapColor((feat) =>
+        feat?.properties?.name === "Night Side"
+          ? "rgba(2, 6, 23, 0.52)"
+          : "rgba(56, 189, 248, 0.08)"
+      )
+      .polygonStrokeColor((feat) =>
+        feat?.properties?.name === "Night Side"
+          ? "rgba(56, 189, 248, 0.4)"
+          : "#38bdf8"
+      )
+      .polygonAltitude((feat) =>
+        feat?.properties?.name === "Night Side" ? 0.003 : 0.008
+      );
+    syncPolygons();
+    if (!showSolarTerminator) return;
+    const id = setInterval(syncPolygons, 60000);
     return () => clearInterval(id);
-  }, [showSolarTerminator]);
+  }, [showSolarTerminator, highlightCountry]);
 
   // Submarine cables pathsData
   useEffect(() => {
@@ -650,6 +673,17 @@ export default function MapView({
       });
     });
 
+    rulerPoints.forEach((pt, idx) => {
+      gpuPoints.push({
+        lat: pt.lat,
+        lng: pt.lon,
+        altitude: 0.14,
+        radius: 0.26,
+        color: "#f59e0b",
+        label: `Ruler ${idx === 0 ? "A" : "B"}: ${pt.lat.toFixed(3)}, ${pt.lon.toFixed(3)}`,
+      });
+    });
+
     globe.pointsData(gpuPoints);
 
     const arcs = AMBIENT_ORBITS.map((a, idx) => ({
@@ -682,6 +716,17 @@ export default function MapView({
         });
       }
     }
+    if (rulerPoints.length === 2) {
+      arcs.push({
+        startLat: rulerPoints[0].lat,
+        startLng: rulerPoints[0].lon,
+        endLat: rulerPoints[1].lat,
+        endLng: rulerPoints[1].lon,
+        color: ["#f59e0b", "#fbbf24"],
+        altitude: 0.2,
+        speed: 900,
+      });
+    }
     globe.arcsData(arcs);
 
     if (predictions.length > 0 && !loading) {
@@ -706,7 +751,23 @@ export default function MapView({
     hubs,
     capitals,
     showConfidenceArcs,
+    rulerPoints,
   ]);
+
+  // Smooth flyTo triggered by Search (Ctrl+K) or shareable URL params
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe || !flyTarget) return;
+    globe.controls().autoRotate = false;
+    globe.pointOfView(
+      {
+        lat: flyTarget.lat,
+        lng: flyTarget.lng,
+        altitude: flyTarget.altitude ?? 0.45,
+      },
+      1100
+    );
+  }, [flyTarget]);
 
   // Fly to a specific selected prediction
   useEffect(() => {
@@ -763,6 +824,20 @@ export default function MapView({
             <Play className="h-3.5 w-3.5" />
           )}
         </button>
+        {onToggleRuler && (
+          <button
+            type="button"
+            onClick={onToggleRuler}
+            className={`flex h-9 w-9 items-center justify-center border-r border-zinc-800 transition ${
+              rulerMode
+                ? "bg-amber-500/20 text-amber-300"
+                : "text-zinc-300 hover:bg-zinc-800 hover:text-white"
+            }`}
+            title={rulerMode ? "Exit distance ruler" : "Measure distance (click 2 points)"}
+          >
+            <Ruler className="h-3.5 w-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => globeRef.current?.pointOfView(WORLD_POV, 700)}

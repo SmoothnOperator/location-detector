@@ -38,6 +38,7 @@ from backend_data import (
     refresh_all_snapshots,
     save_layer_snapshot,
 )
+from ocr_utils import extract_ocr_clues, is_ocr_available
 from predictor import LocationPredictor
 
 app = FastAPI(title="Location Detector API (India-First)", version="1.0.0")
@@ -93,6 +94,7 @@ def health():
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
         "cuda_version": torch.version.cuda,
+        "ocr_available": is_ocr_available(),
         "loaded_regions": list(_PREDICTORS.keys()),
         "india_center": INDIA_CENTER,
     }
@@ -280,6 +282,7 @@ async def predict_location(
 
         exif_gps = extract_exif_gps(tmp_path)
         exif_info = _extract_exif_info(tmp_path)
+        ocr_text = extract_ocr_clues(tmp_path)
         actual: Optional[dict] = None
         if true_lat is not None and true_lon is not None:
             actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
@@ -324,6 +327,7 @@ async def predict_location(
                 else None
             ),
             "exif_info": exif_info,
+            "ocr_text": ocr_text,
             "actual": actual,
             "error_km": error_km,
             "accuracy_tier": tier,

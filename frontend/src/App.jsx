@@ -33,15 +33,26 @@ import {
   CloudSun,
   GitBranch,
   Radar,
+  Search,
+  Share2,
+  Settings,
+  Globe,
+  Video,
+  ScanText,
+  Ruler,
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
 import RightLayersDeck from "./components/RightLayersDeck.jsx";
 import SpaceBackdrop from "./components/SpaceBackdrop.jsx";
 import {
+  fetchCountryBorder,
   fetchLayerLive,
   fetchPointIntelLive,
   getApiBase,
+  getNearestCctv,
+  searchPlaceLive,
+  setApiBase,
 } from "./utils/liveFeeds.js";
 import ClickSpark from "./components/reactbits/ClickSpark.jsx";
 import DecryptedText from "./components/reactbits/DecryptedText.jsx";
@@ -119,6 +130,26 @@ export default function App() {
   });
   const [layerLoading, setLayerLoading] = useState({});
   const [pointIntel, setPointIntel] = useState(null);
+  const [ocrText, setOcrText] = useState([]);
+  const [flyTarget, setFlyTarget] = useState(null);
+  const [highlightCountry, setHighlightCountry] = useState(null);
+
+  // Two-point distance ruler
+  const [rulerMode, setRulerMode] = useState(false);
+  const [rulerPoints, setRulerPoints] = useState([]);
+
+  // Global search (Ctrl+K)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+
+  // Share link feedback
+  const [shareCopied, setShareCopied] = useState(false);
+
+  // Cloud backend API URL settings
+  const [apiUrlInput, setApiUrlInput] = useState(() => getApiBase());
+  const [apiTestStatus, setApiTestStatus] = useState("");
 
   const [exifInfo, setExifInfo] = useState(null);
   const [exifGps, setExifGps] = useState(null);
@@ -152,6 +183,59 @@ export default function App() {
     const id = setInterval(() => setClock(formatUtc(new Date())), 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Keyboard shortcut: Ctrl+K opens global place search, Escape closes it
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Read shareable URL params (?lat=...&lng=...&z=...) on load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const lat = Number(params.get("lat"));
+    const lng = Number(params.get("lng"));
+    const z = Number(params.get("z"));
+    if (
+      params.has("lat") &&
+      params.has("lng") &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng)
+    ) {
+      setShowIntro(false);
+      setFlyTarget({
+        lat,
+        lng,
+        altitude: Number.isFinite(z) && z > 0 ? z : 0.48,
+        ts: Date.now(),
+      });
+      setActual({ lat, lon: lng, source: "shared-link" });
+      fetchPointIntelLive(lat, lng)
+        .then((info) => {
+          if (info) setPointIntel(info);
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  // Highlight border polygon for the single clicked or detected country
+  useEffect(() => {
+    const country = pointIntel?.capital?.country;
+    if (!country) return;
+    fetchCountryBorder(country)
+      .then((feat) => {
+        if (feat) setHighlightCountry(feat);
+      })
+      .catch(() => {});
+  }, [pointIntel?.capital?.country]);
 
   useEffect(() => {
     const base = getApiBase();
@@ -219,6 +303,19 @@ export default function App() {
 
   const handleMapClick = useCallback(
     (lat, lon) => {
+      if (rulerMode) {
+        setRulerPoints((prev) => {
+          const next = prev.length >= 2 ? [{ lat, lon }] : [...prev, { lat, lon }];
+          if (next.length === 2) {
+            const km = haversineKm(next[0].lat, next[0].lon, next[1].lat, next[1].lon);
+            pushLog(`Ruler: ${km.toFixed(1)} km (${(km * 0.621371).toFixed(1)} mi)`);
+          } else {
+            pushLog(`Ruler A set: ${lat.toFixed(3)}, ${lon.toFixed(3)}`);
+          }
+          return next;
+        });
+        return;
+      }
       setActual({ lat, lon, source: "map-click" });
       if (predictions.length > 0) {
         const km = haversineKm(predictions[0].lat, predictions[0].lon, lat, lon);
@@ -239,8 +336,64 @@ export default function App() {
         })
         .catch(() => {});
     },
-    [predictions, pushLog]
+    [predictions, pushLog, rulerMode]
   );
+
+  const handleSearchSubmit = async (e) => {
+    e?.preventDefault();
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    try {
+      const results = await searchPlaceLive(searchQuery);
+      setSearchResults(results);
+      if (results.length === 1) {
+        jumpToPlace(results[0]);
+      }
+    } catch {
+      setSearchResults([]);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const jumpToPlace = (place) => {
+    setFlyTarget({ lat: place.lat, lng: place.lon, altitude: 0.42, ts: Date.now() });
+    setActual({ lat: place.lat, lon: place.lon, source: "search" });
+    setSearchOpen(false);
+    pushLog(`Flew to: ${place.label.split(",")[0]}`);
+    fetchPointIntelLive(place.lat, place.lon)
+      .then((info) => {
+        if (info) setPointIntel(info);
+      })
+      .catch(() => {});
+  };
+
+  const copyShareUrl = (lat, lon) => {
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    const url = `${baseUrl}?lat=${lat.toFixed(5)}&lng=${lon.toFixed(5)}&z=0.45`;
+    navigator.clipboard.writeText(url);
+    setShareCopied(true);
+    pushLog("Copied shareable globe link");
+    setTimeout(() => setShareCopied(false), 1600);
+  };
+
+  const testAndSaveApiBase = async () => {
+    const cleaned = apiUrlInput.trim().replace(/\/+$/, "");
+    setApiBase(cleaned);
+    setApiTestStatus("Testing...");
+    try {
+      const res = await fetch(`${cleaned}/api/health`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const dev = (data.device || "cpu").toUpperCase();
+      setDevice(dev);
+      setGpuName(data.gpu_name ? data.gpu_name.replace("NVIDIA GeForce ", "") : "");
+      setApiTestStatus(`Connected (${dev})`);
+      pushLog(`Backend connected: ${cleaned || "local"} (${dev})`);
+    } catch {
+      setApiTestStatus("Unreachable — using 24/7 live web feeds");
+    }
+  };
 
   const handlePredict = async () => {
     if (!file && !imageUrl.trim()) {
@@ -288,6 +441,7 @@ export default function App() {
       setLandmarks(data.nearby_landmarks || []);
       setExifInfo(data.exif_info || null);
       setExifGps(data.exif_gps || null);
+      setOcrText(data.ocr_text || []);
       if (data.device) setDevice(data.device.toUpperCase());
       if (data.actual) setActual(data.actual);
       setErrorKm(typeof data.error_km === "number" ? data.error_km : null);
@@ -440,6 +594,7 @@ export default function App() {
       badge: history.length > 0 ? history.length : null,
     },
     { id: "log", icon: Terminal, label: "Activity Log" },
+    { id: "settings", icon: Settings, label: "Settings" },
   ];
 
   const tabTitles = {
@@ -447,6 +602,7 @@ export default function App() {
     layers: "OSINT Layers",
     history: "Scan History",
     log: "Activity Log",
+    settings: "Backend & Settings",
   };
 
   return (
@@ -481,8 +637,115 @@ export default function App() {
         heatmapPoints={activeLayers.heatmap ? heatmapPoints : []}
         showSolarTerminator={activeLayers.solarTerminator}
         showConfidenceArcs={activeLayers.confidenceArcs}
+        flyTarget={flyTarget}
+        rulerMode={rulerMode}
+        onToggleRuler={() => {
+          setRulerMode((v) => !v);
+          setRulerPoints([]);
+        }}
+        rulerPoints={rulerPoints}
+        highlightCountry={highlightCountry}
       />
       </div>
+
+      {/* Distance Ruler Floating Result Pill */}
+      <AnimatePresence>
+        {(rulerMode || rulerPoints.length === 2) && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-16 left-1/2 z-[1000] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-amber-500/40 bg-zinc-950/95 px-3 py-1.5 font-mono text-[11px] text-amber-200 shadow-xl"
+          >
+            <Ruler className="h-3.5 w-3.5 text-amber-400" />
+            {rulerPoints.length === 0 && "Click point A on the globe"}
+            {rulerPoints.length === 1 && "Now click point B to measure"}
+            {rulerPoints.length === 2 && (() => {
+              const km = haversineKm(
+                rulerPoints[0].lat,
+                rulerPoints[0].lon,
+                rulerPoints[1].lat,
+                rulerPoints[1].lon
+              );
+              return (
+                <>
+                  <strong>{km.toFixed(1)} km</strong>
+                  <span className="text-zinc-500">·</span>
+                  <span>{(km * 0.621371).toFixed(1)} mi</span>
+                </>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={() => {
+                setRulerPoints([]);
+                setRulerMode(false);
+              }}
+              className="ml-1 rounded px-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              ×
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Global Search Modal (Ctrl+K) */}
+      <AnimatePresence>
+        {searchOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setSearchOpen(false)}
+            className="fixed inset-0 z-[1500] flex items-start justify-center bg-black/60 pt-24 px-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: -12, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.97 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950/95 shadow-2xl"
+            >
+              <form
+                onSubmit={handleSearchSubmit}
+                className="flex items-center gap-2 border-b border-zinc-800 px-3.5 py-2.5"
+              >
+                <Search className="h-4 w-4 text-zinc-400" />
+                <input
+                  autoFocus
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search city, landmark, or lat, lon..."
+                  className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
+                />
+                {searching && <Loader2 className="h-4 w-4 animate-spin text-sky-400" />}
+              </form>
+              {searchResults.length > 0 && (
+                <div className="max-h-64 divide-y divide-zinc-800/70 overflow-y-auto">
+                  {searchResults.map((r, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => jumpToPlace(r)}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs text-zinc-200 transition hover:bg-zinc-900"
+                    >
+                      <span className="truncate">{r.label}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                        {r.lat.toFixed(2)}, {r.lon.toFixed(2)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center justify-between px-3.5 py-1.5 font-mono text-[10px] text-zinc-500">
+                <span>Enter to search · Esc to close</span>
+                <span>OpenStreetMap Nominatim</span>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Right-side split floating OSINT layer cards */}
       <AnimatePresence>
@@ -1096,6 +1359,73 @@ export default function App() {
                               </div>
                             </div>
                           )}
+                          {/* Street View, Google Earth, Share Link & Nearest CCTV */}
+                          <div className="grid grid-cols-2 gap-1.5 pt-2">
+                            <a
+                              href={`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${pointIntel.lat},${pointIntel.lon}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-sky-500/50 hover:text-sky-300"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              Street View
+                            </a>
+                            <a
+                              href={`https://earth.google.com/web/@${pointIntel.lat},${pointIntel.lon},1200a,4000d,35y,0h,0t,0r`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-sky-500/50 hover:text-sky-300"
+                            >
+                              <Globe className="h-3 w-3" />
+                              Google Earth
+                            </a>
+                            <a
+                              href={getNearestCctv(pointIntel.lat, pointIntel.lon).url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
+                              title={`Nearest public cam: ${getNearestCctv(pointIntel.lat, pointIntel.lon).name}`}
+                            >
+                              <Video className="h-3 w-3" />
+                              Nearby Cam
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => copyShareUrl(pointIntel.lat, pointIntel.lon)}
+                              className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-sky-500/50 hover:text-sky-300"
+                            >
+                              {shareCopied ? (
+                                <Check className="h-3 w-3 text-emerald-400" />
+                              ) : (
+                                <Share2 className="h-3 w-3" />
+                              )}
+                              {shareCopied ? "Copied!" : "Share Pin"}
+                            </button>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {/* OCR Sign & Plate Clues (when backend easyocr is installed) */}
+                    {ocrText.length > 0 && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 p-3"
+                      >
+                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                          <ScanText className="h-3.5 w-3.5 text-sky-400" />
+                          Detected Text / Signs (OCR)
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ocrText.map((txt, i) => (
+                            <span
+                              key={i}
+                              className="rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-200"
+                            >
+                              {txt}
+                            </span>
+                          ))}
                         </div>
                       </motion.div>
                     )}
@@ -1422,6 +1752,52 @@ export default function App() {
                     </div>
                   </motion.div>
                 )}
+
+                {activeTab === "settings" && (
+                  <motion.div
+                    key="tab-settings"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-medium text-zinc-300">
+                        Cloud AI Backend URL
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-zinc-500">
+                        Paste your hosted FastAPI URL (Render, Railway, or Hugging Face Spaces) to enable 24/7 Photo AI directly on GitHub Pages. Leave empty for same-origin local server.
+                      </p>
+                      <input
+                        type="url"
+                        value={apiUrlInput}
+                        onChange={(e) => setApiUrlInput(e.target.value)}
+                        placeholder="https://location-detector-api.onrender.com"
+                        className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-sky-500/60"
+                      />
+                      <button
+                        type="button"
+                        onClick={testAndSaveApiBase}
+                        className="w-full rounded-lg bg-zinc-100 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white"
+                      >
+                        Save &amp; Test Connection
+                      </button>
+                      {apiTestStatus && (
+                        <div className="font-mono text-[10px] text-sky-300">
+                          {apiTestStatus}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5 border-t border-zinc-800 pt-3 text-[11px] text-zinc-500">
+                      <div className="font-medium text-zinc-300">Optional OCR</div>
+                      <p>
+                        Run <code className="rounded bg-zinc-900 px-1 py-0.5 text-zinc-300">pip install easyocr</code> locally to automatically read street signs and plates inside uploaded photos.
+                      </p>
+                    </div>
+                  </motion.div>
+                )}
               </AnimatePresence>
             </div>
           </motion.aside>
@@ -1451,6 +1827,20 @@ export default function App() {
         </div>
 
         <div className="ml-auto flex items-center gap-2">
+          <motion.button
+            whileTap={{ scale: 0.94 }}
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 text-[11px] text-zinc-300 shadow-lg transition hover:border-zinc-600 hover:text-white"
+            title="Search any city, landmark, or coordinate (Ctrl+K)"
+          >
+            <Search className="h-3.5 w-3.5 text-sky-400" />
+            <span className="hidden sm:inline">Search</span>
+            <span className="hidden rounded bg-zinc-900 px-1 font-mono text-[9px] text-zinc-500 md:inline">
+              Ctrl+K
+            </span>
+          </motion.button>
+
           <div className="pointer-events-auto hidden items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5 shadow-lg sm:flex">
             {[
               { id: "day", label: "Day", icon: Sun },

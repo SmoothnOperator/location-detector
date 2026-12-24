@@ -346,3 +346,88 @@ export async function fetchPointIntelLive(lat, lon) {
     place_name: placeName,
   };
 }
+
+export function setApiBase(url) {
+  if (typeof window === "undefined") return;
+  const cleaned = String(url || "").trim().replace(/\/+$/, "");
+  if (cleaned) {
+    localStorage.setItem("geodetector_api_base", cleaned);
+  } else {
+    localStorage.removeItem("geodetector_api_base");
+  }
+}
+
+const PUBLIC_CCTV_FEEDS = [
+  { name: "Times Square Live (NYC)", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/" },
+  { name: "Abbey Road Crossing (London)", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/" },
+  { name: "Shibuya Crossing (Tokyo)", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html" },
+  { name: "Eiffel Tower Cam (Paris)", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/" },
+  { name: "Dubai Marina Live", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html" },
+  { name: "Grand Canal (Venice)", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html" },
+  { name: "Marina Bay (Singapore)", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/" },
+  { name: "Sydney Harbour Live", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/" },
+];
+
+export function getNearestCctv(lat, lon) {
+  let best = PUBLIC_CCTV_FEEDS[0];
+  let bestDist = Infinity;
+  for (const cam of PUBLIC_CCTV_FEEDS) {
+    const d = haversineKm(lat, lon, cam.lat, cam.lon);
+    if (d < bestDist) {
+      best = cam;
+      bestDist = d;
+    }
+  }
+  return { ...best, distance_km: Number(bestDist.toFixed(1)) };
+}
+
+export async function searchPlaceLive(query) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  // Direct "lat, lon" coordinate parsing
+  const coordMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (coordMatch) {
+    const lat = Number(coordMatch[1]);
+    const lon = Number(coordMatch[2]);
+    if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      return [{ label: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lat, lon }];
+    }
+  }
+  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5`;
+  const rows = await fetchJsonSafe(url, 6000);
+  return (rows || []).map((r) => ({
+    label: r.display_name,
+    lat: Number(r.lat),
+    lon: Number(r.lon),
+  }));
+}
+
+let _countriesGeoCache = null;
+export async function fetchCountryBorder(countryName) {
+  const target = String(countryName || "").trim().toLowerCase();
+  if (!target) return null;
+  if (!_countriesGeoCache) {
+    try {
+      const data = await fetchJsonSafe(
+        "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson",
+        10000
+      );
+      _countriesGeoCache = data?.features || [];
+    } catch {
+      _countriesGeoCache = [];
+    }
+  }
+  const aliases = {
+    usa: "united states of america",
+    "united states": "united states of america",
+    uk: "united kingdom",
+    uae: "united arab emirates",
+  };
+  const norm = aliases[target] || target;
+  return (
+    _countriesGeoCache.find((f) => {
+      const name = String(f.properties?.name || f.properties?.ADMIN || "").toLowerCase();
+      return name === norm || name.includes(norm) || norm.includes(name);
+    }) || null
+  );
+}
