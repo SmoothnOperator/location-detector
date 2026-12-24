@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
+import RightLayersDeck from "./components/RightLayersDeck.jsx";
 import ClickSpark from "./components/reactbits/ClickSpark.jsx";
 import DecryptedText from "./components/reactbits/DecryptedText.jsx";
 import ShinyText from "./components/reactbits/ShinyText.jsx";
@@ -390,6 +391,8 @@ export default function App() {
     }
   };
 
+  const [showRightDeck, setShowRightDeck] = useState(true);
+
   const activeLayerCount = Object.values(activeLayers).filter(Boolean).length;
   const topConf = predictions[0]
     ? `${(predictions[0].probability * 100).toFixed(1)}%`
@@ -397,12 +400,6 @@ export default function App() {
 
   const railTabs = [
     { id: "locate", icon: Crosshair, label: "Locate" },
-    {
-      id: "layers",
-      icon: Layers,
-      label: "Layers",
-      badge: activeLayerCount > 0 ? activeLayerCount : null,
-    },
     {
       id: "history",
       icon: History,
@@ -448,6 +445,22 @@ export default function App() {
         showSolarTerminator={activeLayers.solarTerminator}
         showConfidenceArcs={activeLayers.confidenceArcs}
       />
+
+      {/* Right-side split floating OSINT layer cards */}
+      <AnimatePresence>
+        {showRightDeck && (
+          <RightLayersDeck
+            activeLayers={activeLayers}
+            layerData={layerData}
+            layerLoading={layerLoading}
+            onToggleLayer={handleToggleLayer}
+            heatmapCount={heatmapPoints.length}
+            confidenceArcCount={Math.max(0, predictions.length - 1)}
+            globeSkin={globeSkin}
+            onChangeGlobeSkin={setGlobeSkin}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Left Slim Icon Rail */}
       <nav
@@ -1424,6 +1437,26 @@ export default function App() {
               );
             })}
           </div>
+
+          <motion.button
+            whileTap={{ scale: 0.94 }}
+            type="button"
+            onClick={() => setShowRightDeck((v) => !v)}
+            className={`pointer-events-auto flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium shadow-lg transition ${
+              showRightDeck
+                ? "border-sky-500/40 bg-zinc-950/95 text-sky-300"
+                : "border-zinc-800 bg-zinc-950/90 text-zinc-400 hover:text-zinc-100"
+            }`}
+            title="Toggle right-side OSINT layer boxes"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Layers
+            {activeLayerCount > 0 && (
+              <span className="rounded bg-sky-500/20 px-1 font-mono text-[9px] text-sky-300">
+                {activeLayerCount}
+              </span>
+            )}
+          </motion.button>
 
           <div className="pointer-events-auto rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-[11px] text-zinc-400 shadow-lg">
             {clock}
