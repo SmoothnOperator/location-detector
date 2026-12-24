@@ -27,6 +27,17 @@ from layers import (
     get_submarine_cables,
     get_weather_at,
 )
+from backend_data import (
+    clear_scans,
+    get_cctv_feeds,
+    get_data_summary,
+    get_maritime,
+    get_weather_grid,
+    list_scans,
+    record_scan,
+    refresh_all_snapshots,
+    save_layer_snapshot,
+)
 from predictor import LocationPredictor
 
 app = FastAPI(title="Location Detector API (India-First)", version="1.0.0")
@@ -153,9 +164,13 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         "cables": get_submarine_cables,
         "hubs": get_hubs,
         "capitals": get_capitals,
+        "maritime": get_maritime,
+        "cctv": get_cctv_feeds,
+        "weather_grid": get_weather_grid,
     }
     if name in handlers:
         items = handlers[name]()
+        save_layer_snapshot(name, items)
         return {"layer": name, "count": len(items), "items": items}
     if name == "landmarks":
         if lat is None or lon is None:
@@ -163,6 +178,33 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         items = get_nearby_landmarks(lat, lon)
         return {"layer": "landmarks", "count": len(items), "items": items}
     raise HTTPException(status_code=404, detail=f"Unknown layer '{layer_name}'")
+
+
+@app.get("/api/data/summary")
+def data_summary():
+    """Return SQLite database stats, total saved scans, and latest OSINT feed snapshots."""
+    return get_data_summary()
+
+
+@app.post("/api/data/refresh")
+def data_refresh():
+    """Refresh all live OSINT feeds and persist latest snapshot counts to SQLite."""
+    counts = refresh_all_snapshots()
+    return {"status": "ok", "counts": counts, "summary": get_data_summary()}
+
+
+@app.get("/api/scans")
+def get_scans(limit: int = 50):
+    """Return persistent geolocation scan history from SQLite."""
+    items = list_scans(limit=limit)
+    return {"count": len(items), "items": items}
+
+
+@app.delete("/api/scans")
+def delete_scans():
+    """Clear all saved scan history from SQLite."""
+    deleted = clear_scans()
+    return {"status": "ok", "deleted": deleted}
 
 
 @app.get("/api/point-intel")
@@ -258,7 +300,19 @@ async def predict_location(
             )
             tier = _accuracy_tier(error_km)
 
+        scan_id = record_scan(
+            source_name=(file.filename if file is not None else image_url) or "upload",
+            region=region.lower(),
+            device=predictor.device,
+            place_name=top_place,
+            predictions=predictions,
+            error_km=error_km,
+            accuracy_tier=tier,
+            exif_info=exif_info,
+        )
+
         return {
+            "scan_id": scan_id,
             "region": region.lower(),
             "device": predictor.device,
             "place_name": top_place,
