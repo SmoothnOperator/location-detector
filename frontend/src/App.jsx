@@ -40,6 +40,7 @@ function formatZuluTime(date) {
 
 export default function App() {
   const [theme, setTheme] = useState("default");
+  const [globeSkin, setGlobeSkin] = useState("day");
   const [clock, setClock] = useState(() => formatZuluTime(new Date()));
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -187,6 +188,9 @@ export default function App() {
         actual={actual}
         onMapClick={handleMapClick}
         selectedRank={selectedRank}
+        globeSkin={globeSkin}
+        theme={theme}
+        loading={loading}
       />
 
       {/* Top Cyber Defense Command Banner (inspired by BlockFed-IDS privacy system UI) */}
@@ -217,6 +221,25 @@ export default function App() {
               DEV: <strong className="text-[#00ff88]">{device}</strong>
             </span>
           )}
+          <div className="flex items-center gap-1">
+            <span className="mr-1 hidden text-[9px] uppercase text-slate-500 sm:inline">
+              GLOBE:
+            </span>
+            {["day", "night"].map((skin) => (
+              <button
+                key={skin}
+                type="button"
+                onClick={() => setGlobeSkin(skin)}
+                className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase transition ${
+                  globeSkin === skin
+                    ? "cyber-accent-bg"
+                    : "border-slate-700 text-slate-400 hover:border-slate-500 hover:text-slate-200"
+                }`}
+              >
+                {skin}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-1">
             <span className="mr-1 hidden text-[9px] uppercase text-slate-500 sm:inline">
               PALETTE:
