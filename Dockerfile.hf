@@ -1,0 +1,25 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Create writable directories for Hugging Face non-root user (uid=1000)
+ENV HOME=/app \
+    HF_HOME=/app/.cache/huggingface \
+    PYTHONUNBUFFERED=1 \
+    PORT=7860
+
+RUN mkdir -p /app/data /app/.cache/huggingface && \
+    chmod -R 777 /app/data /app/.cache
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-server.txt .
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-server.txt
+
+COPY geo_utils.py predictor.py layers.py backend_data.py ocr_utils.py server.py ./
+
+EXPOSE 7860
+
+CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-7860}"]
