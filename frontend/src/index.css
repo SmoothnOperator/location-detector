@@ -1,0 +1,219 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-dark: #070b12;
+  --bg-card: rgba(13, 21, 38, 0.84);
+  --border-glow: rgba(0, 240, 255, 0.28);
+  --accent: #00f0ff;
+  --accent-soft: rgba(0, 240, 255, 0.14);
+  --green: #00ff88;
+  --purple: #b026ff;
+  --red: #ff2a5f;
+  --gold: #ffd700;
+  --text-main: #e2e8f0;
+  --text-dim: #94a3b8;
+  --font-mono: "Consolas", "Courier New", monospace;
+}
+
+[data-theme="amber"] {
+  --border-glow: rgba(255, 170, 0, 0.35);
+  --accent: #ffaa00;
+  --accent-soft: rgba(255, 170, 0, 0.16);
+  --green: #ffd700;
+}
+
+[data-theme="matrix"] {
+  --border-glow: rgba(0, 255, 102, 0.35);
+  --accent: #00ff66;
+  --accent-soft: rgba(0, 255, 102, 0.15);
+  --green: #00ff66;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-dark);
+    color: var(--text-main);
+    font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+      Roboto, sans-serif;
+  }
+}
+
+/* CRT Scanline Overlay (from BlockFed-IDS privacy system UI) */
+.scanline-overlay {
+  position: fixed;
+  inset: 0;
+  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.22) 50%),
+    linear-gradient(
+      90deg,
+      rgba(255, 0, 0, 0.025),
+      rgba(0, 255, 0, 0.01),
+      rgba(0, 0, 255, 0.025)
+    );
+  background-size: 100% 3px, 6px 100%;
+  pointer-events: none;
+  z-index: 950;
+  opacity: 0.4;
+}
+
+.cyber-banner {
+  background: rgba(5, 9, 18, 0.92);
+  border-bottom: 1px solid var(--border-glow);
+  font-family: var(--font-mono);
+}
+
+.cyber-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-glow);
+  box-shadow: 0 8px 36px rgba(0, 0, 0, 0.55), 0 0 24px var(--accent-soft);
+  backdrop-filter: blur(14px);
+}
+
+.cyber-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent),
+    var(--purple),
+    var(--green),
+    transparent
+  );
+  animation: cyber-scan 4s linear infinite;
+}
+
+@keyframes cyber-scan {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.cyber-accent {
+  color: var(--accent);
+}
+
+.cyber-border {
+  border-color: var(--border-glow);
+}
+
+.cyber-accent-bg {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+
+.cyber-btn-primary {
+  background: linear-gradient(90deg, var(--accent), var(--green));
+  color: #041018;
+  font-family: var(--font-mono);
+  box-shadow: 0 0 20px var(--accent-soft);
+}
+
+.cyber-btn-primary:hover {
+  filter: brightness(1.1);
+}
+
+.status-dot-live {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--red);
+  box-shadow: 0 0 8px var(--red);
+  animation: dot-blink 1.4s ease-in-out infinite;
+}
+
+@keyframes dot-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Custom pulsing radar marker for #1 prediction */
+.pulse-pin {
+  position: relative;
+  width: 24px;
+  height: 24px;
+}
+
+.pulse-pin .core {
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid #041018;
+  box-shadow: 0 0 14px var(--accent);
+}
+
+.pulse-pin .ring {
+  position: absolute;
+  inset: -8px;
+  border-radius: 9999px;
+  border: 2px solid var(--accent);
+  animation: radar-pulse 1.8s ease-out infinite;
+}
+
+@keyframes radar-pulse {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.rank-pin {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #0d1526;
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 0 10px var(--accent-soft);
+}
+
+.actual-pin {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--green);
+  border: 2px solid #041018;
+  box-shadow: 0 0 14px var(--green);
+}
+
+.glass-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-glow);
+  border-radius: 9999px;
+}
+.leaflet-container {
+  background: #050912;
+}

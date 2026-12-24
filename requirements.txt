@@ -8,3 +8,6 @@ folium
 pandas
 numpy
 tqdm
+fastapi
+uvicorn
+python-multipart
