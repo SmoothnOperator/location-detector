@@ -153,7 +153,7 @@ export default function RightLayersDeck({
   ];
 
   return (
-    <div className="slim-scroll fixed right-3 top-14 bottom-40 z-[1000] flex w-[264px] flex-col gap-2.5 overflow-y-auto pr-0.5">
+    <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1000] flex w-[264px] flex-col gap-2.5 overflow-y-auto pr-0.5">
       {groups.map((group) => {
         const isOpen = openGroups[group.key];
         const activeCount = group.items.filter((i) => activeLayers[i.id]).length;

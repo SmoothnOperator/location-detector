@@ -407,3 +407,99 @@
     transform: translateX(-65%);
   }
 }
+
+/* ============================================================
+   Animated Deep-Space Tactical Backdrop (behind 3D globe)
+   ============================================================ */
+.space-dot-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(circle at center, transparent 22%, black 85%);
+  opacity: 0.45;
+}
+
+.space-nebula {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(90px);
+  opacity: 0.16;
+  will-change: transform;
+}
+
+.space-nebula-sky {
+  width: 52vw;
+  height: 52vw;
+  top: -12vw;
+  left: 18vw;
+  background: radial-gradient(circle, #38bdf8, transparent 70%);
+  animation: nebula-drift-a 26s ease-in-out infinite alternate;
+}
+
+.space-nebula-emerald {
+  width: 46vw;
+  height: 46vw;
+  bottom: -14vw;
+  right: 12vw;
+  background: radial-gradient(circle, #10b981, transparent 70%);
+  animation: nebula-drift-b 32s ease-in-out infinite alternate;
+}
+
+.space-nebula-violet {
+  width: 38vw;
+  height: 38vw;
+  top: 28vh;
+  left: 26vw;
+  background: radial-gradient(circle, #8b5cf6, transparent 72%);
+  opacity: 0.1;
+  animation: nebula-drift-a 38s ease-in-out infinite alternate-reverse;
+}
+
+@keyframes nebula-drift-a {
+  0% {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(5%, 4%, 0) scale(1.08);
+  }
+}
+
+@keyframes nebula-drift-b {
+  0% {
+    transform: translate3d(4%, 3%, 0) scale(1.05);
+  }
+  100% {
+    transform: translate3d(-4%, -3%, 0) scale(0.95);
+  }
+}
+
+.space-reticle-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.space-reticle-svg {
+  width: min(82vmin, 720px);
+  height: min(82vmin, 720px);
+  animation: slow-spin 90s linear infinite;
+  will-change: transform;
+}
+
+.space-radar-sweep {
+  position: absolute;
+  width: min(74vmin, 648px);
+  height: min(74vmin, 648px);
+  border-radius: 9999px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(56, 189, 248, 0.08) 42deg,
+    transparent 64deg
+  );
+  animation: slow-spin 12s linear infinite;
+  will-change: transform;
+}

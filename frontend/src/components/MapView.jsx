@@ -180,7 +180,7 @@ export default function MapView({
     })(containerRef.current)
       .width(width)
       .height(height)
-      .backgroundColor("#09090b")
+      .backgroundColor("rgba(0, 0, 0, 0)")
       .globeImageUrl(
         "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg"
       )
@@ -592,12 +592,12 @@ export default function MapView({
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Minimal matte-dark zoom controls */}
-      <div className="fixed bottom-4 right-4 z-[1000] flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/90 shadow-lg">
+      {/* Minimal horizontal zoom dock — positioned cleanly left of the right layer deck (zero clipping) */}
+      <div className="fixed bottom-4 left-1/2 z-[1000] flex -translate-x-1/2 flex-row overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/90 shadow-lg">
         <button
           type="button"
           onClick={() => zoomBy(0.68)}
-          className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+          className="flex h-9 w-9 items-center justify-center border-r border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Zoom in"
         >
           <Plus className="h-4 w-4" />
@@ -605,7 +605,7 @@ export default function MapView({
         <button
           type="button"
           onClick={() => zoomBy(1.4)}
-          className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+          className="flex h-9 w-9 items-center justify-center border-r border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Zoom out"
         >
           <Minus className="h-4 w-4" />
@@ -613,7 +613,7 @@ export default function MapView({
         <button
           type="button"
           onClick={() => setAutoRotate((v) => !v)}
-          className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+          className="flex h-9 w-9 items-center justify-center border-r border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title={autoRotate ? "Pause auto-rotate" : "Resume auto-rotate"}
         >
           {autoRotate ? (

@@ -37,6 +37,7 @@ import {
 import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
 import RightLayersDeck from "./components/RightLayersDeck.jsx";
+import SpaceBackdrop from "./components/SpaceBackdrop.jsx";
 import ClickSpark from "./components/reactbits/ClickSpark.jsx";
 import DecryptedText from "./components/reactbits/DecryptedText.jsx";
 import ShinyText from "./components/reactbits/ShinyText.jsx";
@@ -425,8 +426,12 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Animated deep-space backdrop behind the transparent 3D globe */}
+      <SpaceBackdrop />
+
       {/* Full-viewport 3D Globe */}
-      <MapView
+      <div className="relative z-10 h-full w-full">
+        <MapView
         predictions={predictions}
         actual={actual}
         onMapClick={handleMapClick}
@@ -445,6 +450,7 @@ export default function App() {
         showSolarTerminator={activeLayers.solarTerminator}
         showConfidenceArcs={activeLayers.confidenceArcs}
       />
+      </div>
 
       {/* Right-side split floating OSINT layer cards */}
       <AnimatePresence>
