@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import DecryptedText from "./reactbits/DecryptedText.jsx";
 import ShinyText from "./reactbits/ShinyText.jsx";
 import LightTunnel from "./reactbits/LightTunnel.jsx";
+import AsciiStream from "./reactbits/AsciiStream.jsx";
 
 export default function IntroSplash({ onFinish }) {
   const [progress, setProgress] = useState(0);
@@ -66,6 +67,18 @@ export default function IntroSplash({ onFinish }) {
       aria-label="GeoDetector Intro"
     >
       <div className="intro-grid-bg" />
+
+      {/* Custom ASCII coordinate telemetry stream behind intro logo */}
+      <div className="pointer-events-none absolute inset-0">
+        <AsciiStream
+          color="#38bdf8"
+          highlightColor="#10b981"
+          fontSize={13}
+          speed={1}
+          density={0.65}
+          opacity={0.34}
+        />
+      </div>
 
       {/* React Bits LightTunnel backdrop rushing inward toward the logo */}
       <div className="pointer-events-none absolute inset-0 opacity-85">
