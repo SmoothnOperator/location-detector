@@ -1,26 +1,16 @@
 import React, { useEffect, useState } from "react";
 
-const BOOT_STEPS = [
-  { at: 0, text: "> [SYS_INIT] Booting GEO-DETECTOR Command Kernel v2.0..." },
-  { at: 26, text: "> [GEOCLIP] Linking visual coordinate encoder..." },
-  { at: 54, text: "> [OSINT_GRID] Mounting global USGS & ISS layer hooks..." },
-  { at: 80, text: "> [MAP_CORE] Calibrating 3D orbital viewport..." },
-  { at: 100, text: "> [READY] Global visual geolocation online." },
-];
-
 export default function IntroSplash({ onFinish }) {
   const [progress, setProgress] = useState(0);
   const [fading, setFading] = useState(false);
 
-  const dismiss = () => {
-    setFading(true);
-  };
+  const dismiss = () => setFading(true);
 
-  // Drive smooth boot progress (~3.0s total)
   useEffect(() => {
     const start = performance.now();
-    const duration = 2900;
+    const duration = 2200;
     let frameId;
+    let endTimer;
 
     const tick = (now) => {
       const pct = Math.min(100, Math.round(((now - start) / duration) * 100));
@@ -28,54 +18,51 @@ export default function IntroSplash({ onFinish }) {
       if (pct < 100) {
         frameId = requestAnimationFrame(tick);
       } else {
-        setTimeout(() => setFading(true), 220);
+        endTimer = setTimeout(() => setFading(true), 180);
       }
     };
 
     frameId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frameId);
+    return () => {
+      cancelAnimationFrame(frameId);
+      if (endTimer) clearTimeout(endTimer);
+    };
   }, []);
 
-  // Unmount cleanly after fade-out
   useEffect(() => {
     if (!fading) return;
-    const t = setTimeout(() => onFinish?.(), 480);
+    const t = setTimeout(() => onFinish?.(), 450);
     return () => clearTimeout(t);
   }, [fading, onFinish]);
 
-  // Allow instant skip with any key
   useEffect(() => {
     const onKey = () => dismiss();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const visibleLogs = BOOT_STEPS.filter((s) => progress >= s.at);
-  const currentStatus =
-    progress < 30
-      ? "INITIALIZING CORE..."
-      : progress < 65
-      ? "CALIBRATING GEOCLIP ENGINE..."
+  const statusText =
+    progress < 35
+      ? "INITIALIZING ENGINE"
+      : progress < 75
+      ? "LOADING GEOCLIP"
       : progress < 100
-      ? "SYNCING GLOBAL GRID..."
-      : "SYSTEM ONLINE";
+      ? "SYNCING GLOBE"
+      : "READY";
 
   return (
     <div
       onClick={dismiss}
       className={`intro-splash ${fading ? "intro-splash-fade" : ""}`}
       role="dialog"
-      aria-label="Geo-Detector Intro"
+      aria-label="GeoDetector Intro"
     >
       <div className="intro-grid-bg" />
 
       <div className="intro-center">
-        {/* Holographic Spinning Logo Emblem */}
         <div className="intro-logo-wrap">
           <div className="intro-ring-outer" />
           <div className="intro-ring-inner" />
-          <div className="intro-radar-sweep" />
-
           <div className="intro-core">
             <svg
               className="intro-svg"
@@ -83,74 +70,54 @@ export default function IntroSplash({ onFinish }) {
               fill="none"
               xmlns="http://www.w3.org/2000/svg"
             >
-              {/* Outer hexagonal tactical frame */}
               <polygon
-                points="60,8 106,34 106,86 60,112 14,86 14,34"
-                stroke="var(--accent)"
-                strokeWidth="2"
-                strokeOpacity="0.85"
-                fill="rgba(0, 240, 255, 0.05)"
+                points="60,10 104,35 104,85 60,110 16,85 16,35"
+                stroke="#3f3f46"
+                strokeWidth="1.5"
+                fill="rgba(24, 24, 27, 0.5)"
               />
-              {/* Globe outline */}
-              <circle
-                cx="60"
-                cy="60"
-                r="30"
-                stroke="var(--accent)"
-                strokeWidth="2"
-              />
-              {/* Latitude & longitude ellipses */}
+              <circle cx="60" cy="60" r="28" stroke="#f4f4f5" strokeWidth="1.5" />
               <ellipse
                 cx="60"
                 cy="60"
-                rx="14"
-                ry="30"
-                stroke="var(--green)"
-                strokeWidth="1.3"
-                strokeDasharray="4 3"
+                rx="13"
+                ry="28"
+                stroke="#71717a"
+                strokeWidth="1"
               />
               <ellipse
                 cx="60"
                 cy="60"
-                rx="30"
-                ry="11"
-                stroke="var(--accent)"
-                strokeWidth="1.2"
-                strokeOpacity="0.65"
+                rx="28"
+                ry="10"
+                stroke="#71717a"
+                strokeWidth="1"
               />
-              {/* Crosshair ticks */}
               <path
-                d="M60 18V30M60 90V102M18 60H30M90 60H102"
-                stroke="var(--accent)"
-                strokeWidth="2"
+                d="M60 22V32M60 88V98M22 60H32M88 60H98"
+                stroke="#38bdf8"
+                strokeWidth="1.5"
                 strokeLinecap="round"
               />
-              {/* Glowing target GPS pin center */}
               <path
-                d="M60 41C53.4 41 48 46.4 48 53C48 61.5 60 75 60 75C60 75 72 61.5 72 53C72 46.4 66.6 41 60 41Z"
-                fill="rgba(0, 255, 136, 0.22)"
-                stroke="var(--green)"
-                strokeWidth="2"
+                d="M60 42C54.2 42 49.5 46.7 49.5 52.5C49.5 60 60 72 60 72C60 72 70.5 60 70.5 52.5C70.5 46.7 65.8 42 60 42Z"
+                fill="rgba(16, 185, 129, 0.2)"
+                stroke="#10b981"
+                strokeWidth="1.6"
                 strokeLinejoin="round"
               />
-              <circle cx="60" cy="53" r="4.5" fill="var(--accent)" />
-              {/* Corner telemetry nodes */}
-              <circle cx="60" cy="8" r="2.8" fill="var(--green)" />
-              <circle cx="106" cy="34" r="2.5" fill="var(--gold)" />
-              <circle cx="14" cy="86" r="2.5" fill="var(--purple)" />
+              <circle cx="60" cy="52.5" r="3.5" fill="#f4f4f5" />
             </svg>
           </div>
         </div>
 
-        {/* Title & Subtitle */}
-        <div className="intro-title-block">
-          <h1 className="intro-title">GEO-DETECTOR</h1>
+        <div>
+          <h1 className="intro-title">GEODETECTOR</h1>
           <div className="intro-subtitle">
-            GLOBAL VISUAL GEOLOCATION // OSINT COMMAND GRID
+            VISUAL GEOLOCATION &amp; OSINT WORKSPACE
           </div>
         </div>
 
-        {/* Progress Bar */}
         <div className="intro-progress-wrap">
           <div className="intro-progress-track">
             <div
@@ -159,23 +126,9 @@ export default function IntroSplash({ onFinish }) {
             />
           </div>
           <div className="intro-progress-meta">
-            <span>{currentStatus}</span>
+            <span>{statusText}</span>
             <span>{progress}%</span>
           </div>
-        </div>
-
-        {/* Boot Log Box */}
-        <div className="intro-log-box">
-          {visibleLogs.slice(-3).map((step, i, arr) => (
-            <div
-              key={step.at}
-              className={
-                i === arr.length - 1 ? "intro-log-active" : "intro-log-dim"
-              }
-            >
-              {step.text}
-            </div>
-          ))}
         </div>
 
         <button
@@ -186,7 +139,7 @@ export default function IntroSplash({ onFinish }) {
           }}
           className="intro-skip-btn"
         >
-          CLICK ANYWHERE OR PRESS ANY KEY TO SKIP [ESC]
+          SKIP [ESC]
         </button>
       </div>
     </div>

@@ -1,23 +1,15 @@
 import React, { useEffect, useRef } from "react";
 import Globe from "globe.gl";
+import { Plus, Minus, RotateCcw } from "lucide-react";
 
-const INDIA_POV = { lat: 22.5, lng: 79.0, altitude: 1.25 };
-const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.3 };
-
-const THEME_COLORS = {
-  default: { accent: "#00f0ff", green: "#00ff88" },
-  amber: { accent: "#ffaa00", green: "#ffd700" },
-  matrix: { accent: "#00ff66", green: "#00ff66" },
-};
+const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.25 };
 
 export default function MapView({
-  region,
   predictions,
   actual,
   onMapClick,
   selectedRank,
   globeSkin = "day",
-  theme = "default",
   loading = false,
   earthquakes = [],
   satellites = [],
@@ -25,7 +17,6 @@ export default function MapView({
   const containerRef = useRef(null);
   const globeRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
-  const palette = THEME_COLORS[theme] || THEME_COLORS.default;
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -41,38 +32,35 @@ export default function MapView({
     const globe = Globe()(containerRef.current)
       .width(width)
       .height(height)
-      .backgroundColor("#050912")
+      .backgroundColor("#09090b")
       .globeImageUrl(
         "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg"
       )
       .showAtmosphere(true)
-      .atmosphereColor(palette.accent)
-      .atmosphereAltitude(0.14)
+      .atmosphereColor("#38bdf8")
+      .atmosphereAltitude(0.13)
       .showGraticules(false)
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
           onMapClickRef.current(lat, lng);
         }
       })
-      // Lightweight vertical target-lock beam
       .pointLat("lat")
       .pointLng("lng")
       .pointColor("color")
       .pointAltitude("altitude")
       .pointRadius("radius")
-      .pointsTransitionDuration(300)
-      // Arc line between #1 prediction and actual pin
+      .pointsTransitionDuration(280)
       .arcStartLat("startLat")
       .arcStartLng("startLng")
       .arcEndLat("endLat")
       .arcEndLng("endLng")
       .arcColor("color")
       .arcAltitude(0.14)
-      .arcStroke(0.6)
-      .arcDashLength(0.5)
+      .arcStroke(0.55)
+      .arcDashLength(0.45)
       .arcDashGap(0.3)
-      .arcDashAnimateTime(1500)
-      // Crisp lightweight HTML markers
+      .arcDashAnimateTime(1600)
       .htmlElementsData([])
       .htmlLat("lat")
       .htmlLng("lng")
@@ -81,9 +69,9 @@ export default function MapView({
         if (d.type === "actual") {
           el.innerHTML = `<div class="actual-pin" title="Actual Location"></div>`;
         } else if (d.type === "quake") {
-          el.innerHTML = `<div style="width:10px;height:10px;border-radius:9999px;background:#f59e0b;border:1px solid #fff;box-shadow:0 0 8px #f59e0b;" title="${d.label}"></div>`;
+          el.innerHTML = `<div style="width:9px;height:9px;border-radius:9999px;background:#f59e0b;border:1px solid #09090b;box-shadow:0 0 8px rgba(245,158,11,0.8);" title="${d.label}"></div>`;
         } else if (d.type === "sat") {
-          el.innerHTML = `<div style="padding:2px 5px;border-radius:4px;background:#070b12;border:1px solid #00f0ff;color:#00f0ff;font-family:Consolas,monospace;font-size:9px;font-weight:700;white-space:nowrap;" title="${d.label}">🛰 ISS</div>`;
+          el.innerHTML = `<div style="padding:2px 6px;border-radius:4px;background:#09090b;border:1px solid #38bdf8;color:#e4e4e7;font-family:ui-monospace,monospace;font-size:9px;font-weight:600;white-space:nowrap;" title="${d.label}">ISS</div>`;
         } else if (d.rank === 1) {
           el.innerHTML = `<div class="pulse-pin" title="#1 Prediction (${d.pct}%)"><div class="ring"></div><div class="core"></div></div>`;
         } else {
@@ -94,7 +82,6 @@ export default function MapView({
         return el;
       });
 
-    // Lock pixel ratio at 1 for silky-smooth zero-lag rendering
     const renderer = globe.renderer();
     if (renderer) {
       renderer.setPixelRatio(1);
@@ -127,7 +114,7 @@ export default function MapView({
     };
   }, []);
 
-  // Switch Day / Night Earth texture & accent color
+  // Switch Day / Night Earth texture
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
@@ -137,15 +124,8 @@ export default function MapView({
         ? "https://unpkg.com/three-globe/example/img/earth-night.jpg"
         : "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg";
 
-    globe.globeImageUrl(imgUrl).atmosphereColor(palette.accent);
-  }, [globeSkin, palette.accent]);
-
-  // Re-center when switching region with no predictions
-  useEffect(() => {
-    const globe = globeRef.current;
-    if (!globe || predictions.length > 0) return;
-    globe.pointOfView(region === "india" ? INDIA_POV : WORLD_POV, 1000);
-  }, [region, predictions.length]);
+    globe.globeImageUrl(imgUrl);
+  }, [globeSkin]);
 
   // Update markers, target beam, and arc
   useEffect(() => {
@@ -174,7 +154,7 @@ export default function MapView({
         type: "quake",
         lat: eq.lat,
         lng: eq.lon,
-        label: `M${eq.mag ?? "?"} - ${eq.place}`,
+        label: `M${eq.mag ?? "?"} — ${eq.place}`,
       });
     });
     satellites.forEach((sat) => {
@@ -190,9 +170,9 @@ export default function MapView({
     const pillars = predictions.map((p) => ({
       lat: p.lat,
       lng: p.lon,
-      altitude: p.rank === 1 ? 0.25 : 0.06,
-      radius: p.rank === 1 ? 0.3 : 0.16,
-      color: p.rank === 1 ? palette.accent : palette.green,
+      altitude: p.rank === 1 ? 0.24 : 0.06,
+      radius: p.rank === 1 ? 0.28 : 0.15,
+      color: p.rank === 1 ? "#38bdf8" : "#10b981",
     }));
     globe.pointsData(pillars);
 
@@ -204,7 +184,7 @@ export default function MapView({
               startLng: predictions[0].lon,
               endLat: actual.lat,
               endLng: actual.lon,
-              color: [palette.accent, palette.green],
+              color: ["#38bdf8", "#10b981"],
             },
           ]
         : [];
@@ -215,12 +195,12 @@ export default function MapView({
         {
           lat: predictions[0].lat,
           lng: predictions[0].lon,
-          altitude: region === "india" ? 0.48 : 0.78,
+          altitude: 0.72,
         },
         1200
       );
     }
-  }, [predictions, actual, region, loading, palette.accent, palette.green, earthquakes, satellites]);
+  }, [predictions, actual, loading, earthquakes, satellites]);
 
   // Fly to a specific selected prediction
   useEffect(() => {
@@ -230,7 +210,7 @@ export default function MapView({
     if (target) {
       globe.pointOfView(
         { lat: target.lat, lng: target.lon, altitude: 0.36 },
-        1000
+        950
       );
     }
   }, [selectedRank, predictions]);
@@ -247,37 +227,35 @@ export default function MapView({
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Zero-lag evolving cyber circuit rings (pure CSS GPU transform) */}
-      <div className="circuit-ring-wrap">
-        <div className="circuit-ring" />
-        <div className="circuit-ring-inner" />
+      <div className="orbital-reticle">
+        <div className="orbital-reticle-ring" />
       </div>
 
-      {/* Crisp Google-Earth-style zoom controls */}
-      <div className="fixed bottom-4 right-4 z-[1000] flex flex-col gap-1.5 font-mono">
+      {/* Minimal matte-dark zoom controls */}
+      <div className="fixed bottom-4 right-4 z-[1000] flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/90 shadow-lg">
         <button
           type="button"
           onClick={() => zoomBy(0.65)}
-          className="cyber-panel flex h-9 w-9 items-center justify-center rounded-lg text-base font-bold text-[#00f0ff] transition hover:brightness-125"
+          className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Zoom in"
         >
-          +
+          <Plus className="h-4 w-4" />
         </button>
         <button
           type="button"
           onClick={() => zoomBy(1.45)}
-          className="cyber-panel flex h-9 w-9 items-center justify-center rounded-lg text-base font-bold text-[#00f0ff] transition hover:brightness-125"
+          className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Zoom out"
         >
-          −
+          <Minus className="h-4 w-4" />
         </button>
         <button
           type="button"
           onClick={() => globeRef.current?.pointOfView(WORLD_POV, 900)}
-          className="cyber-panel flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold text-[#00ff88] transition hover:brightness-125"
+          className="flex h-9 w-9 items-center justify-center text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Reset view"
         >
-          RST
+          <RotateCcw className="h-3.5 w-3.5" />
         </button>
       </div>
     </div>
