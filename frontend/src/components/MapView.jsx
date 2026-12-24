@@ -19,6 +19,8 @@ export default function MapView({
   globeSkin = "day",
   theme = "default",
   loading = false,
+  earthquakes = [],
+  satellites = [],
 }) {
   const containerRef = useRef(null);
   const globeRef = useRef(null);
@@ -78,6 +80,10 @@ export default function MapView({
         const el = document.createElement("div");
         if (d.type === "actual") {
           el.innerHTML = `<div class="actual-pin" title="Actual Location"></div>`;
+        } else if (d.type === "quake") {
+          el.innerHTML = `<div style="width:10px;height:10px;border-radius:9999px;background:#f59e0b;border:1px solid #fff;box-shadow:0 0 8px #f59e0b;" title="${d.label}"></div>`;
+        } else if (d.type === "sat") {
+          el.innerHTML = `<div style="padding:2px 5px;border-radius:4px;background:#070b12;border:1px solid #00f0ff;color:#00f0ff;font-family:Consolas,monospace;font-size:9px;font-weight:700;white-space:nowrap;" title="${d.label}">🛰 ISS</div>`;
         } else if (d.rank === 1) {
           el.innerHTML = `<div class="pulse-pin" title="#1 Prediction (${d.pct}%)"><div class="ring"></div><div class="core"></div></div>`;
         } else {
@@ -163,6 +169,22 @@ export default function MapView({
         pct: "100",
       });
     }
+    earthquakes.forEach((eq) => {
+      markers.push({
+        type: "quake",
+        lat: eq.lat,
+        lng: eq.lon,
+        label: `M${eq.mag ?? "?"} - ${eq.place}`,
+      });
+    });
+    satellites.forEach((sat) => {
+      markers.push({
+        type: "sat",
+        lat: sat.lat,
+        lng: sat.lon,
+        label: `${sat.name} (${sat.altitude_km} km alt)`,
+      });
+    });
     globe.htmlElementsData(markers);
 
     const pillars = predictions.map((p) => ({
@@ -198,7 +220,7 @@ export default function MapView({
         1200
       );
     }
-  }, [predictions, actual, region, loading, palette.accent, palette.green]);
+  }, [predictions, actual, region, loading, palette.accent, palette.green, earthquakes, satellites]);
 
   // Fly to a specific selected prediction
   useEffect(() => {

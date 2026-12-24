@@ -18,6 +18,7 @@ import {
   Camera,
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
+import LayerPanel from "./components/LayerPanel.jsx";
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0088;
@@ -55,6 +56,15 @@ export default function App() {
   const [topK, setTopK] = useState(5);
   const [predictions, setPredictions] = useState([]);
   const [placeName, setPlaceName] = useState("");
+  const [landmarks, setLandmarks] = useState([]);
+  const [activeLayers, setActiveLayers] = useState({
+    earthquakes: false,
+    satellites: false,
+  });
+  const [layerData, setLayerData] = useState({
+    earthquakes: [],
+    satellites: [],
+  });
   const [exifInfo, setExifInfo] = useState(null);
   const [exifGps, setExifGps] = useState(null);
   const [actual, setActual] = useState(null);
@@ -189,6 +199,7 @@ export default function App() {
       const preds = data.predictions || [];
       setPredictions(preds);
       setPlaceName(data.place_name || "");
+      setLandmarks(data.nearby_landmarks || []);
       setExifInfo(data.exif_info || null);
       setExifGps(data.exif_gps || null);
       if (data.device) setDevice(data.device.toUpperCase());
@@ -272,6 +283,24 @@ export default function App() {
     pushLog(`> [EXPORT] SAVED ${filename.toUpperCase()}`);
   };
 
+  const handleToggleLayer = async (layerId) => {
+    const nextState = !activeLayers[layerId];
+    setActiveLayers((prev) => ({ ...prev, [layerId]: nextState }));
+    if (!nextState) {
+      pushLog(`> [LAYER] ${layerId.toUpperCase()} DISABLED`);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/layers/${layerId}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setLayerData((prev) => ({ ...prev, [layerId]: data.items || [] }));
+      pushLog(`> [LAYER] ${layerId.toUpperCase()} LOADED (${data.count || 0})`);
+    } catch {
+      pushLog(`> [WARN] FAILED TO LOAD ${layerId.toUpperCase()}`);
+    }
+  };
+
   const topConf = predictions[0]
     ? `${(predictions[0].probability * 100).toFixed(1)}%`
     : "--";
@@ -294,6 +323,20 @@ export default function App() {
         globeSkin={globeSkin}
         theme={theme}
         loading={loading}
+        earthquakes={activeLayers.earthquakes ? layerData.earthquakes : []}
+        satellites={activeLayers.satellites ? layerData.satellites : []}
+      />
+
+      {/* OSIRIS-style collapsible right-side layer panel */}
+      <LayerPanel
+        activeLayers={activeLayers}
+        onToggleLayer={handleToggleLayer}
+        layerCounts={{
+          earthquakes: layerData.earthquakes.length,
+          satellites: layerData.satellites.length,
+        }}
+        globeSkin={globeSkin}
+        onChangeGlobeSkin={setGlobeSkin}
       />
 
       {/* Top Cyber Defense Command Banner */}
@@ -533,6 +576,25 @@ export default function App() {
             </div>
             <div className="mt-0.5 text-xs font-bold text-[#00ff88]">
               {placeName}
+            </div>
+          </div>
+        )}
+
+        {/* Nearby Landmarks (OSM Overpass) */}
+        {landmarks.length > 0 && (
+          <div className="rounded-lg border border-slate-800 bg-[#050912]/70 p-2.5 font-mono text-[10px]">
+            <div className="mb-1 text-[9px] uppercase tracking-wider text-slate-500">
+              NEARBY LANDMARKS (OSM 10KM)
+            </div>
+            <div className="space-y-0.5 text-slate-300">
+              {landmarks.map((lm, i) => (
+                <div key={i} className="flex items-center justify-between gap-2">
+                  <span className="truncate">{lm.name}</span>
+                  <span className="shrink-0 text-[8px] uppercase text-slate-500">
+                    {lm.kind}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         )}

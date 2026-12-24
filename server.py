@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from geo_utils import INDIA_CENTER, extract_exif_gps, haversine_km
+from layers import get_earthquakes, get_iss_position, get_nearby_landmarks
 from predictor import LocationPredictor
 
 app = FastAPI(title="Location Detector API (India-First)", version="1.0.0")
@@ -117,6 +118,23 @@ def _extract_exif_info(image_path: Path) -> Dict[str, Optional[str]]:
     return info
 
 
+@app.get("/api/layers/{layer_name}")
+def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float] = None):
+    name = layer_name.lower().strip()
+    if name == "earthquakes":
+        items = get_earthquakes()
+        return {"layer": "earthquakes", "count": len(items), "items": items}
+    if name == "satellites":
+        items = get_iss_position()
+        return {"layer": "satellites", "count": len(items), "items": items}
+    if name == "landmarks":
+        if lat is None or lon is None:
+            raise HTTPException(status_code=400, detail="lat and lon required for landmarks")
+        items = get_nearby_landmarks(lat, lon)
+        return {"layer": "landmarks", "count": len(items), "items": items}
+    raise HTTPException(status_code=404, detail=f"Unknown layer '{layer_name}'")
+
+
 @app.post("/api/predict")
 async def predict_location(
     file: Optional[UploadFile] = File(None),
@@ -160,6 +178,9 @@ async def predict_location(
         top_place = (
             _reverse_geocode(raw_preds[0][0], raw_preds[0][1]) if raw_preds else None
         )
+        landmarks = (
+            get_nearby_landmarks(raw_preds[0][0], raw_preds[0][1]) if raw_preds else []
+        )
 
         predictions: List[dict] = [
             {
@@ -199,6 +220,7 @@ async def predict_location(
             "region": region.lower(),
             "device": predictor.device,
             "place_name": top_place,
+            "nearby_landmarks": landmarks,
             "predictions": predictions,
             "exif_gps": (
                 {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}
