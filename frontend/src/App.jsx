@@ -485,16 +485,20 @@ export default function App() {
             transition={{ type: "spring", stiffness: 320, damping: 32 }}
             className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col overflow-hidden border-r border-zinc-800 bg-zinc-950/95"
           >
-            {/* Subtle React Bits Particles backdrop inside drawer (zero globe lag) */}
-            <div className="pointer-events-none absolute inset-0 z-0 opacity-45">
+            {/* Subtle React Bits Particles backdrop inside drawer (constellation + live drift) */}
+            <div className="pointer-events-none absolute inset-0 z-0 opacity-55">
               <Particles
                 particleColors={["#ffffff", "#38bdf8", "#10b981"]}
-                particleCount={110}
+                particleCount={95}
                 particleSpread={10}
-                speed={0.08}
+                speed={0.14}
                 particleBaseSize={85}
-                glow={0.5}
-                twinkle={0.3}
+                glow={0.55}
+                twinkle={0.45}
+                connections
+                connectionDistance={90}
+                drift="up"
+                driftSpeed={0.35}
                 moveParticlesOnHover
                 hoverEffect="parallax"
                 pixelRatio={1}
@@ -1207,7 +1211,9 @@ export default function App() {
             transition={{ duration: 2, repeat: Infinity }}
             className="h-1.5 w-1.5 rounded-full bg-emerald-400"
           />
-          <span className="font-semibold text-zinc-100">GeoDetector</span>
+          <span className="font-semibold text-zinc-100">
+            <ShinyText text="GeoDetector" speed={3.6} />
+          </span>
           {device && (
             <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 ring-1 ring-zinc-800">
               {gpuName ? `${device} · ${gpuName}` : device}

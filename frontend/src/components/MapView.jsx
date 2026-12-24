@@ -1,8 +1,13 @@
 import React, { useEffect, useRef } from "react";
 import Globe from "globe.gl";
-import { Plus, Minus, RotateCcw } from "lucide-react";
+import { Plus, Minus, RotateCcw, Pause, Play } from "lucide-react";
 
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.25 };
+
+const AMBIENT_ORBITS = [
+  { startLat: 28.6, startLng: 77.2, endLat: 51.5, endLng: -0.1, color: ["rgba(56,189,248,0.45)", "rgba(16,185,129,0.2)"] },
+  { startLat: 35.6, startLng: 139.6, endLat: 37.7, endLng: -122.4, color: ["rgba(16,185,129,0.4)", "rgba(56,189,248,0.2)"] },
+];
 
 export default function MapView({
   predictions,
@@ -17,6 +22,7 @@ export default function MapView({
   const containerRef = useRef(null);
   const globeRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
+  const [autoRotate, setAutoRotate] = React.useState(true);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -104,7 +110,8 @@ export default function MapView({
     controls.rotateSpeed = 0.65;
     controls.minDistance = 132;
     controls.maxDistance = 480;
-    controls.autoRotate = false;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 0.35;
 
     globe.pointOfView(WORLD_POV, 0);
     globeRef.current = globe;
@@ -138,6 +145,13 @@ export default function MapView({
 
     globe.globeImageUrl(imgUrl);
   }, [globeSkin]);
+
+  // Toggle continuous slow globe rotation
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    globe.controls().autoRotate = autoRotate && predictions.length === 0;
+  }, [autoRotate, predictions.length]);
 
   // Update GPU points, minimal HTML markers, and arc
   useEffect(() => {
@@ -196,18 +210,16 @@ export default function MapView({
 
     globe.pointsData(gpuPoints);
 
-    const arcs =
-      actual && predictions.length > 0
-        ? [
-            {
-              startLat: predictions[0].lat,
-              startLng: predictions[0].lon,
-              endLat: actual.lat,
-              endLng: actual.lon,
-              color: ["#38bdf8", "#10b981"],
-            },
-          ]
-        : [];
+    const arcs = [...AMBIENT_ORBITS];
+    if (actual && predictions.length > 0) {
+      arcs.push({
+        startLat: predictions[0].lat,
+        startLng: predictions[0].lon,
+        endLat: actual.lat,
+        endLng: actual.lon,
+        color: ["#38bdf8", "#10b981"],
+      });
+    }
     globe.arcsData(arcs);
 
     if (predictions.length > 0 && !loading) {
@@ -264,6 +276,18 @@ export default function MapView({
           title="Zoom out"
         >
           <Minus className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setAutoRotate((v) => !v)}
+          className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+          title={autoRotate ? "Pause auto-rotate" : "Resume auto-rotate"}
+        >
+          {autoRotate ? (
+            <Pause className="h-3.5 w-3.5 text-sky-400" />
+          ) : (
+            <Play className="h-3.5 w-3.5" />
+          )}
         </button>
         <button
           type="button"
