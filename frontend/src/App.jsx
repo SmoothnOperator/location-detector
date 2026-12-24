@@ -12,6 +12,10 @@ import {
   X,
   Terminal,
   Shield,
+  Link2,
+  Download,
+  History,
+  Camera,
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 
@@ -38,15 +42,21 @@ function formatZuluTime(date) {
   return date.toISOString().slice(11, 19) + " UTC [ZULU]";
 }
 
+const HISTORY_KEY = "geo_detector_history_v1";
+
 export default function App() {
   const [theme, setTheme] = useState("default");
   const [globeSkin, setGlobeSkin] = useState("day");
   const [clock, setClock] = useState(() => formatZuluTime(new Date()));
   const [file, setFile] = useState(null);
+  const [imageUrl, setImageUrl] = useState("");
   const [previewUrl, setPreviewUrl] = useState(null);
   const [region, setRegion] = useState("india");
   const [topK, setTopK] = useState(5);
   const [predictions, setPredictions] = useState([]);
+  const [placeName, setPlaceName] = useState("");
+  const [exifInfo, setExifInfo] = useState(null);
+  const [exifGps, setExifGps] = useState(null);
   const [actual, setActual] = useState(null);
   const [errorKm, setErrorKm] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -54,6 +64,13 @@ export default function App() {
   const [device, setDevice] = useState("");
   const [copiedRank, setCopiedRank] = useState(null);
   const [selectedRank, setSelectedRank] = useState(null);
+  const [history, setHistory] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    } catch {
+      return [];
+    }
+  });
   const [logs, setLogs] = useState([
     "> [SYS_INIT] GEO-LOCATOR COMMAND HUD v1.0 READY",
     "> [SECTOR] INDIA BOUNDING BOX [6.5N-35.5N, 68.0E-97.5E]",
@@ -81,13 +98,36 @@ export default function App() {
       });
   }, [pushLog]);
 
-  const onFileSelected = (selected) => {
-    if (!selected) return;
-    setFile(selected);
-    setPreviewUrl(URL.createObjectURL(selected));
-    setErrorMsg("");
-    pushLog(`> [TARGET] LOADED IMAGE: ${selected.name}`);
-  };
+  const onFileSelected = useCallback(
+    (selected) => {
+      if (!selected) return;
+      setFile(selected);
+      setImageUrl("");
+      setPreviewUrl(URL.createObjectURL(selected));
+      setErrorMsg("");
+      pushLog(`> [TARGET] LOADED IMAGE: ${selected.name || "clipboard.png"}`);
+    },
+    [pushLog]
+  );
+
+  // Paste screenshot from clipboard (Ctrl+V)
+  useEffect(() => {
+    const handlePaste = (e) => {
+      const items = e.clipboardData?.items || [];
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (blob) {
+            onFileSelected(blob);
+            pushLog("> [CLIPBOARD] SCREENSHOT CAPTURED");
+          }
+          break;
+        }
+      }
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [onFileSelected, pushLog]);
 
   const handleDrop = (e) => {
     e.preventDefault();
@@ -113,8 +153,8 @@ export default function App() {
   );
 
   const handlePredict = async () => {
-    if (!file) {
-      setErrorMsg("UPLOAD A TARGET PHOTO FIRST.");
+    if (!file && !imageUrl.trim()) {
+      setErrorMsg("UPLOAD A PHOTO, PASTE (CTRL+V), OR ENTER AN IMAGE URL.");
       return;
     }
 
@@ -124,7 +164,11 @@ export default function App() {
     pushLog(`> [SCAN] RUNNING GEOCLIP [${region.toUpperCase()}] TOP-${topK}...`);
 
     const formData = new FormData();
-    formData.append("file", file);
+    if (file) {
+      formData.append("file", file);
+    } else {
+      formData.append("image_url", imageUrl.trim());
+    }
     formData.append("region", region);
     formData.append("top_k", String(topK));
     if (actual) {
@@ -142,7 +186,11 @@ export default function App() {
         throw new Error(err.detail || `Server error (${res.status})`);
       }
       const data = await res.json();
-      setPredictions(data.predictions || []);
+      const preds = data.predictions || [];
+      setPredictions(preds);
+      setPlaceName(data.place_name || "");
+      setExifInfo(data.exif_info || null);
+      setExifGps(data.exif_gps || null);
       if (data.device) setDevice(data.device.toUpperCase());
       if (data.actual) setActual(data.actual);
       if (typeof data.error_km === "number") {
@@ -150,13 +198,27 @@ export default function App() {
       } else {
         setErrorKm(null);
       }
-      if (data.predictions?.[0]) {
-        const top = data.predictions[0];
+
+      if (preds[0]) {
+        const top = preds[0];
         pushLog(
           `> [LOCK_OK] #1 ${top.lat.toFixed(4)}, ${top.lon.toFixed(4)} (${(
             top.probability * 100
           ).toFixed(1)}%)`
         );
+        const entry = {
+          id: Date.now(),
+          label:
+            data.place_name ||
+            `${top.lat.toFixed(3)}, ${top.lon.toFixed(3)}`,
+          region: data.region || region,
+          predictions: preds,
+          errorKm: typeof data.error_km === "number" ? data.error_km : null,
+          ts: new Date().toLocaleTimeString(),
+        };
+        const nextHistory = [entry, ...history].slice(0, 8);
+        setHistory(nextHistory);
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(nextHistory));
       }
     } catch (err) {
       setErrorMsg(err.message || "BACKEND CONNECTION FAILED.");
@@ -173,6 +235,47 @@ export default function App() {
     setTimeout(() => setCopiedRank(null), 1500);
   };
 
+  const exportReport = (format) => {
+    if (predictions.length === 0) return;
+    let blob;
+    let filename;
+    if (format === "json") {
+      const payload = {
+        region,
+        place_name: placeName || null,
+        error_km: errorKm,
+        exif_info: exifInfo,
+        exif_gps: exifGps,
+        predictions,
+      };
+      blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json",
+      });
+      filename = "geo_detector_report.json";
+    } else {
+      const rows = [
+        "rank,lat,lon,probability,google_maps_url",
+        ...predictions.map(
+          (p) =>
+            `${p.rank},${p.lat},${p.lon},${p.probability},${p.google_maps_url}`
+        ),
+      ];
+      blob = new Blob([rows.join("\n")], { type: "text/csv" });
+      filename = "geo_detector_report.csv";
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushLog(`> [EXPORT] SAVED ${filename.toUpperCase()}`);
+  };
+
+  const topConf = predictions[0]
+    ? `${(predictions[0].probability * 100).toFixed(1)}%`
+    : "--";
+
   return (
     <div
       data-theme={theme === "default" ? undefined : theme}
@@ -181,7 +284,7 @@ export default function App() {
       {/* Subtle CRT scanline overlay */}
       <div className="scanline-overlay" />
 
-      {/* Full-viewport interactive dark map */}
+      {/* Full-viewport interactive 3D globe */}
       <MapView
         region={region}
         predictions={predictions}
@@ -193,7 +296,7 @@ export default function App() {
         loading={loading}
       />
 
-      {/* Top Cyber Defense Command Banner (inspired by BlockFed-IDS privacy system UI) */}
+      {/* Top Cyber Defense Command Banner */}
       <header className="cyber-banner fixed top-0 left-0 right-0 z-[1010] flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-[11px]">
         <div className="flex items-center gap-3">
           <span className="flex items-center gap-1.5 rounded border border-[#ff2a5f]/60 bg-[#ff2a5f]/15 px-2 py-0.5 font-bold tracking-wider text-[#ff5c85]">
@@ -266,16 +369,16 @@ export default function App() {
         </div>
       </header>
 
-      {/* Bottom-right hint pill */}
-      <div className="pointer-events-none fixed bottom-4 left-[390px] z-[1000] hidden rounded border border-slate-700/70 bg-[#070b12]/85 px-3 py-1 font-mono text-[10px] text-slate-300 backdrop-blur md:block">
-        [TIP] CLICK ANYWHERE ON MAP TO DROP GROUND-TRUTH PIN
+      {/* Bottom hint pill */}
+      <div className="pointer-events-none fixed bottom-4 left-[390px] z-[1000] hidden rounded border border-slate-700/70 bg-[#070b12]/85 px-3 py-1 font-mono text-[10px] text-slate-300 md:block">
+        [TIP] CLICK GLOBE TO SET ACTUAL PIN • CTRL+V TO PASTE SCREENSHOT
       </div>
 
       {/* Left Cyber HUD Control Panel */}
-      <aside className="cyber-panel glass-scroll fixed left-4 top-12 bottom-4 z-[1000] flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-3.5 overflow-y-auto rounded-xl p-4">
+      <aside className="cyber-panel glass-scroll fixed left-4 top-12 bottom-4 z-[1000] flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-3 overflow-y-auto rounded-xl p-4">
         {/* Title Block */}
-        <div className="flex items-center gap-3 border-b border-slate-800/80 pb-3">
-          <div className="cyber-accent-bg flex h-10 w-10 items-center justify-center rounded-lg">
+        <div className="flex items-center gap-3 border-b border-slate-800/80 pb-2.5">
+          <div className="cyber-accent-bg flex h-9 w-9 items-center justify-center rounded-lg">
             <Shield className="h-5 w-5" />
           </div>
           <div>
@@ -305,7 +408,7 @@ export default function App() {
               <img
                 src={previewUrl}
                 alt="Target Preview"
-                className="h-40 w-full object-cover"
+                className="h-36 w-full object-cover"
               />
               <button
                 type="button"
@@ -314,6 +417,9 @@ export default function App() {
                   setFile(null);
                   setPreviewUrl(null);
                   setPredictions([]);
+                  setPlaceName("");
+                  setExifInfo(null);
+                  setExifGps(null);
                   setActual(null);
                   setErrorKm(null);
                 }}
@@ -324,17 +430,35 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
-              <Upload className="cyber-accent h-6 w-6 opacity-80 transition group-hover:scale-110" />
+            <div className="flex flex-col items-center gap-1 px-4 py-5 text-center">
+              <Upload className="cyber-accent h-5 w-5 opacity-80 transition group-hover:scale-110" />
               <div className="font-mono text-xs font-semibold text-slate-200">
                 DROP TARGET PHOTO
               </div>
-              <div className="font-mono text-[10px] text-slate-500">
-                OR CLICK TO BROWSE [JPG/PNG/WEBP]
+              <div className="font-mono text-[9px] text-slate-500">
+                CLICK, DROP, OR PASTE [CTRL+V]
               </div>
             </div>
           )}
         </label>
+
+        {/* Image URL Input */}
+        <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#050912]/80 px-2.5 py-1.5 font-mono">
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+          <input
+            type="url"
+            value={imageUrl}
+            onChange={(e) => {
+              setImageUrl(e.target.value);
+              if (e.target.value.trim()) {
+                setFile(null);
+                setPreviewUrl(e.target.value.trim());
+              }
+            }}
+            placeholder="Or paste image URL..."
+            className="w-full bg-transparent text-[11px] text-slate-200 placeholder-slate-600 outline-none"
+          />
+        </div>
 
         {/* Region Toggle */}
         <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#050912]/80 p-1 font-mono">
@@ -400,9 +524,68 @@ export default function App() {
           )}
         </button>
 
+        {/* HUD KPI Strip */}
+        <div className="grid grid-cols-4 gap-1.5 font-mono">
+          {[
+            { label: "SCANS", value: history.length },
+            { label: "CONF", value: topConf },
+            {
+              label: "ERR KM",
+              value: errorKm !== null ? errorKm : "--",
+            },
+            { label: "DEV", value: device || "--" },
+          ].map((k) => (
+            <div
+              key={k.label}
+              className="rounded border border-slate-800 bg-[#050912]/80 px-1.5 py-1.5 text-center"
+            >
+              <div className="text-[8px] text-slate-500">{k.label}</div>
+              <div className="cyber-accent truncate text-[11px] font-bold">
+                {k.value}
+              </div>
+            </div>
+          ))}
+        </div>
+
         {errorMsg && (
           <div className="rounded border border-[#ff2a5f]/60 bg-[#ff2a5f]/10 px-3 py-2 font-mono text-[11px] text-[#ff7a99]">
             [ERROR] {errorMsg}
+          </div>
+        )}
+
+        {/* Reverse-Geocoded Place Name */}
+        {placeName && (
+          <div className="rounded-lg border border-slate-700/70 bg-[#050912]/80 px-3 py-2 font-mono">
+            <div className="text-[9px] uppercase tracking-wider text-slate-500">
+              DETECTED LOCATION
+            </div>
+            <div className="mt-0.5 text-xs font-bold text-[#00ff88]">
+              {placeName}
+            </div>
+          </div>
+        )}
+
+        {/* EXIF Metadata Inspector */}
+        {exifInfo && (
+          <div className="rounded-lg border border-slate-800 bg-[#050912]/70 p-2.5 font-mono text-[10px]">
+            <div className="mb-1 flex items-center gap-1.5 text-[9px] uppercase tracking-wider text-slate-500">
+              <Camera className="h-3 w-3" />
+              EXIF METADATA
+            </div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-slate-300">
+              <span>RES: {exifInfo.resolution || "N/A"}</span>
+              <span>GPS: {exifGps ? "FOUND" : "NONE"}</span>
+              {exifInfo.camera && (
+                <span className="col-span-2 truncate">
+                  CAM: {exifInfo.camera}
+                </span>
+              )}
+              {exifInfo.datetime && (
+                <span className="col-span-2 truncate">
+                  TIME: {exifInfo.datetime}
+                </span>
+              )}
+            </div>
           </div>
         )}
 
@@ -415,19 +598,39 @@ export default function App() {
                 {getTier(errorKm)}
               </span>
             </div>
-            <div className="mt-1 text-2xl font-bold text-white">
+            <div className="mt-1 text-xl font-bold text-white">
               {errorKm.toLocaleString()}{" "}
               <span className="text-xs font-normal text-slate-300">KM</span>
             </div>
           </div>
         )}
 
-        {/* Ranked Predictions */}
+        {/* Ranked Predictions + Export */}
         {predictions.length > 0 && (
           <div className="space-y-2">
-            <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold tracking-wider text-slate-400">
-              <MapPin className="cyber-accent h-3.5 w-3.5" />
-              RANKED COORDINATE LOCKS
+            <div className="flex items-center justify-between font-mono text-[10px] font-bold tracking-wider text-slate-400">
+              <span className="flex items-center gap-1.5">
+                <MapPin className="cyber-accent h-3.5 w-3.5" />
+                COORDINATE LOCKS
+              </span>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => exportReport("json")}
+                  className="flex items-center gap-0.5 rounded border border-slate-700 px-1.5 py-0.5 text-[9px] hover:border-slate-500 hover:text-white"
+                  title="Export JSON"
+                >
+                  <Download className="h-2.5 w-2.5" /> JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportReport("csv")}
+                  className="flex items-center gap-0.5 rounded border border-slate-700 px-1.5 py-0.5 text-[9px] hover:border-slate-500 hover:text-white"
+                  title="Export CSV"
+                >
+                  <Download className="h-2.5 w-2.5" /> CSV
+                </button>
+              </span>
             </div>
             {predictions.map((p) => {
               const pct = p.probability * 100;
@@ -489,7 +692,8 @@ export default function App() {
                       className="h-full rounded transition-all"
                       style={{
                         width: `${Math.max(4, Math.min(100, pct))}%`,
-                        background: p.rank === 1 ? "var(--accent)" : "var(--green)",
+                        background:
+                          p.rank === 1 ? "var(--accent)" : "var(--green)",
                       }}
                     />
                   </div>
@@ -499,6 +703,48 @@ export default function App() {
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Recent Scan History */}
+        {history.length > 0 && (
+          <div className="rounded-lg border border-slate-800 bg-[#050912]/70 p-2.5 font-mono text-[10px]">
+            <div className="mb-1.5 flex items-center justify-between text-[9px] uppercase tracking-wider text-slate-500">
+              <span className="flex items-center gap-1.5">
+                <History className="h-3 w-3" />
+                RECENT SCANS
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setHistory([]);
+                  localStorage.removeItem(HISTORY_KEY);
+                }}
+                className="text-slate-500 hover:text-[#ff5c85]"
+              >
+                CLEAR
+              </button>
+            </div>
+            <div className="space-y-1">
+              {history.slice(0, 4).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setPredictions(item.predictions);
+                    setPlaceName(item.label);
+                    setRegion(item.region || "india");
+                    setErrorKm(item.errorKm ?? null);
+                  }}
+                  className="flex w-full items-center justify-between rounded border border-slate-800/80 px-2 py-1 text-left text-slate-300 hover:border-slate-600 hover:text-white"
+                >
+                  <span className="truncate">{item.label}</span>
+                  <span className="ml-2 shrink-0 text-[9px] text-slate-500">
+                    {item.ts}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

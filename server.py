@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -60,9 +63,64 @@ def health():
     }
 
 
+def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
+    """Resolve (lat, lon) to a human-readable place name via OpenStreetMap Nominatim."""
+    try:
+        query = urllib.parse.urlencode(
+            {"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "json", "zoom": 10}
+        )
+        req = urllib.request.Request(
+            f"https://nominatim.openstreetmap.org/reverse?{query}",
+            headers={"User-Agent": "LocationDetectorHUD/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        addr = data.get("address", {})
+        parts = [
+            addr.get("city")
+            or addr.get("town")
+            or addr.get("village")
+            or addr.get("county"),
+            addr.get("state"),
+            addr.get("country"),
+        ]
+        label = ", ".join(p for p in parts if p)
+        return label or data.get("display_name")
+    except Exception:
+        return None
+
+
+def _extract_exif_info(image_path: Path) -> Dict[str, Optional[str]]:
+    """Extract basic camera/image metadata for the EXIF Inspector card."""
+    info: Dict[str, Optional[str]] = {
+        "resolution": None,
+        "camera": None,
+        "datetime": None,
+    }
+    try:
+        from PIL import Image, ExifTags
+
+        with Image.open(image_path) as img:
+            info["resolution"] = f"{img.width}x{img.height}"
+            exif = img.getexif()
+            if exif:
+                decoded = {ExifTags.TAGS.get(k, k): v for k, v in exif.items()}
+                make = str(decoded.get("Make", "")).strip()
+                model = str(decoded.get("Model", "")).strip()
+                if make or model:
+                    info["camera"] = f"{make} {model}".strip()
+                dt = decoded.get("DateTimeOriginal") or decoded.get("DateTime")
+                if dt:
+                    info["datetime"] = str(dt)
+    except Exception:
+        pass
+    return info
+
+
 @app.post("/api/predict")
 async def predict_location(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    image_url: Optional[str] = Form(None),
     region: str = Form("india"),
     top_k: int = Form(5),
     true_lat: Optional[float] = Form(None),
@@ -70,14 +128,27 @@ async def predict_location(
 ):
     if top_k < 1 or top_k > 10:
         raise HTTPException(status_code=400, detail="top_k must be between 1 and 10")
+    if file is None and not image_url:
+        raise HTTPException(status_code=400, detail="Provide an image file or image_url")
 
-    suffix = Path(file.filename or "upload.jpg").suffix or ".jpg"
     tmp_path: Optional[Path] = None
 
     try:
-        content = await file.read()
-        if not content:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        if file is not None:
+            suffix = Path(file.filename or "upload.jpg").suffix or ".jpg"
+            content = await file.read()
+            if not content:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        else:
+            suffix = ".jpg"
+            req = urllib.request.Request(
+                image_url.strip(),
+                headers={"User-Agent": "LocationDetectorHUD/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                content = resp.read()
+            if not content:
+                raise HTTPException(status_code=400, detail="Downloaded image is empty")
 
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
             tmp.write(content)
@@ -86,18 +157,24 @@ async def predict_location(
         predictor = get_predictor(region)
         raw_preds = predictor.predict(tmp_path, top_k=top_k)
 
+        top_place = (
+            _reverse_geocode(raw_preds[0][0], raw_preds[0][1]) if raw_preds else None
+        )
+
         predictions: List[dict] = [
             {
                 "rank": rank,
                 "lat": round(lat, 6),
                 "lon": round(lon, 6),
                 "probability": round(prob, 6),
+                "place_name": top_place if rank == 1 else None,
                 "google_maps_url": f"https://www.google.com/maps?q={lat:.6f},{lon:.6f}",
             }
             for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
         ]
 
         exif_gps = extract_exif_gps(tmp_path)
+        exif_info = _extract_exif_info(tmp_path)
         actual: Optional[dict] = None
         if true_lat is not None and true_lon is not None:
             actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
@@ -121,12 +198,14 @@ async def predict_location(
         return {
             "region": region.lower(),
             "device": predictor.device,
+            "place_name": top_place,
             "predictions": predictions,
             "exif_gps": (
                 {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}
                 if exif_gps
                 else None
             ),
+            "exif_info": exif_info,
             "actual": actual,
             "error_km": error_km,
             "accuracy_tier": tier,
