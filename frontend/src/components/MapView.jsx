@@ -5,19 +5,6 @@ import * as THREE from "three";
 const INDIA_POV = { lat: 22.5, lng: 79.0, altitude: 1.15 };
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.3 };
 
-const INDIA_CITIES = [
-  { name: "NEW DELHI", lat: 28.6139, lng: 77.209, size: 0.45 },
-  { name: "MUMBAI", lat: 19.076, lng: 72.8777, size: 0.42 },
-  { name: "BENGALURU", lat: 12.9716, lng: 77.5946, size: 0.4 },
-  { name: "KOLKATA", lat: 22.5726, lng: 88.3639, size: 0.4 },
-  { name: "CHENNAI", lat: 13.0827, lng: 80.2707, size: 0.38 },
-  { name: "HYDERABAD", lat: 17.385, lng: 78.4867, size: 0.38 },
-  { name: "JAIPUR", lat: 26.9124, lng: 75.7873, size: 0.32 },
-  { name: "AHMEDABAD", lat: 23.0225, lng: 72.5714, size: 0.32 },
-  { name: "PUNE", lat: 18.5204, lng: 73.8567, size: 0.3 },
-  { name: "SRINAGAR", lat: 34.0837, lng: 74.7973, size: 0.3 },
-];
-
 const THEME_COLORS = {
   default: { accent: "#00f0ff", green: "#00ff88" },
   amber: { accent: "#ffaa00", green: "#ffd700" },
@@ -81,16 +68,6 @@ export default function MapView({
           onMapClickRef.current(lat, lng);
         }
       })
-      // Floating 3D Indian city labels
-      .labelsData(INDIA_CITIES)
-      .labelLat("lat")
-      .labelLng("lng")
-      .labelText("name")
-      .labelSize("size")
-      .labelDotRadius(0.28)
-      .labelColor(() => "rgba(226, 232, 240, 0.85)")
-      .labelResolution(2)
-      .labelAltitude(0.015)
       // Vertical 3D target-lock beam (pointsData pillar)
       .pointLat("lat")
       .pointLng("lng")
