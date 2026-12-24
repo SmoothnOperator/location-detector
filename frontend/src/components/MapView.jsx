@@ -5,9 +5,47 @@ import { Plus, Minus, RotateCcw, Pause, Play } from "lucide-react";
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.25 };
 
 const AMBIENT_ORBITS = [
-  { startLat: 28.6, startLng: 77.2, endLat: 51.5, endLng: -0.1, color: ["rgba(56,189,248,0.45)", "rgba(16,185,129,0.2)"] },
-  { startLat: 35.6, startLng: 139.6, endLat: 37.7, endLng: -122.4, color: ["rgba(16,185,129,0.4)", "rgba(56,189,248,0.2)"] },
+  { startLat: 28.6, startLng: 77.2, endLat: 51.5, endLng: -0.1, color: ["rgba(56,189,248,0.4)", "rgba(16,185,129,0.2)"] },
+  { startLat: 35.6, startLng: 139.6, endLat: 37.7, endLng: -122.4, color: ["rgba(16,185,129,0.38)", "rgba(56,189,248,0.2)"] },
 ];
+
+/**
+ * Compute approximate night-side hemisphere polygon from current UTC time.
+ */
+function buildNightPolygon(now = new Date()) {
+  const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+  const dayOfYear = Math.floor((now - startOfYear) / 86400000) + 1;
+  // Solar declination approximation (degrees)
+  const decl = 23.44 * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
+  const utcHours =
+    now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
+  // Subsolar longitude, then antipode (midnight center)
+  const subsolarLon = -15 * (utcHours - 12);
+  const nightLat = -decl * (Math.PI / 180);
+  const nightLon = (((subsolarLon + 180 + 540) % 360) - 180) * (Math.PI / 180);
+
+  // Generate great-circle boundary 90° from antisolar point (terminator)
+  const ring = [];
+  for (let i = 0; i <= 72; i++) {
+    const bearing = (i / 72) * Math.PI * 2;
+    const sinLat = Math.cos(nightLat) * Math.cos(bearing);
+    const lat = Math.asin(Math.max(-1, Math.min(1, sinLat)));
+    const y = Math.sin(bearing) * Math.sin(Math.PI / 2);
+    const x = -Math.sin(nightLat) * Math.cos(bearing);
+    const lon = nightLon + Math.atan2(y, x);
+    let lonDeg = (lon * 180) / Math.PI;
+    lonDeg = ((lonDeg + 540) % 360) - 180;
+    ring.push([Number(lonDeg.toFixed(2)), Number(((lat * 180) / Math.PI).toFixed(2))]);
+  }
+  return {
+    type: "Feature",
+    properties: { name: "Night Side" },
+    geometry: {
+      type: "Polygon",
+      coordinates: [ring],
+    },
+  };
+}
 
 export default function MapView({
   predictions,
@@ -18,6 +56,15 @@ export default function MapView({
   loading = false,
   earthquakes = [],
   satellites = [],
+  flights = [],
+  wildfires = [],
+  news = [],
+  cables = [],
+  hubs = [],
+  capitals = [],
+  heatmapPoints = [],
+  showSolarTerminator = false,
+  showConfidenceArcs = false,
 }) {
   const containerRef = useRef(null);
   const globeRef = useRef(null);
@@ -57,7 +104,7 @@ export default function MapView({
           onMapClickRef.current(lat, lng);
         }
       })
-      // GPU-instanced points (predictions + earthquakes = 1 draw call, zero DOM lag)
+      // GPU-instanced points (earthquakes, flights, wildfires, news, hubs, capitals, predictions)
       .pointLat("lat")
       .pointLng("lng")
       .pointColor("color")
@@ -66,7 +113,7 @@ export default function MapView({
       .pointLabel("label")
       .pointsTransitionDuration(0)
       .pointsMerge(false)
-      // Arc line between #1 prediction and actual pin
+      // Arc lines (ambient orbits + prediction<->actual + confidence arcs)
       .arcStartLat("startLat")
       .arcStartLng("startLng")
       .arcEndLat("endLat")
@@ -77,7 +124,31 @@ export default function MapView({
       .arcDashLength(0.45)
       .arcDashGap(0.3)
       .arcDashAnimateTime(1600)
-      // Only a tiny handful of HTML markers (predictions + actual + ISS)
+      // Submarine fiber cables (pathsData)
+      .pathPoints("coords")
+      .pathPointLat((pt) => pt[0])
+      .pathPointLng((pt) => pt[1])
+      .pathColor((d) => d.color || "rgba(56, 189, 248, 0.55)")
+      .pathStroke(1.1)
+      .pathDashLength(0.8)
+      .pathDashGap(0.2)
+      .pathDashAnimateTime(0)
+      .pathLabel((d) => d.name)
+      .pathTransitionDuration(0)
+      // Solar terminator night hemisphere polygon
+      .polygonCapColor(() => "rgba(2, 6, 23, 0.52)")
+      .polygonSideColor(() => "rgba(0, 0, 0, 0)")
+      .polygonStrokeColor(() => "rgba(56, 189, 248, 0.35)")
+      .polygonAltitude(0.003)
+      .polygonsTransitionDuration(0)
+      // Heatmap / scan cluster pulsing rings
+      .ringLat("lat")
+      .ringLng("lng")
+      .ringColor("color")
+      .ringMaxRadius("maxR")
+      .ringPropagationSpeed("speed")
+      .ringRepeatPeriod("period")
+      // Minimal HTML markers (predictions, actual pin, satellites)
       .htmlElementsData([])
       .htmlLat("lat")
       .htmlLng("lng")
@@ -86,7 +157,9 @@ export default function MapView({
         if (d.type === "actual") {
           el.innerHTML = `<div class="actual-pin" title="Actual Location"></div>`;
         } else if (d.type === "sat") {
-          el.innerHTML = `<div style="padding:2px 6px;border-radius:4px;background:#09090b;border:1px solid #38bdf8;color:#e4e4e7;font-family:ui-monospace,monospace;font-size:9px;font-weight:600;white-space:nowrap;" title="${d.label}">ISS</div>`;
+          const isIss = d.name?.includes("ISS");
+          const border = isIss ? "#38bdf8" : "#a1a1aa";
+          el.innerHTML = `<div style="padding:1px 5px;border-radius:4px;background:#09090b;border:1px solid ${border};color:#e4e4e7;font-family:ui-monospace,monospace;font-size:8px;font-weight:600;white-space:nowrap;" title="${d.label}">${d.short}</div>`;
         } else if (d.rank === 1) {
           el.innerHTML = `<div class="pulse-pin" title="#1 Prediction (${d.pct}%)"><div class="ring"></div><div class="core"></div></div>`;
         } else {
@@ -102,7 +175,6 @@ export default function MapView({
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1));
     }
 
-    // Snappy zoom settings — low damping so wheel zoom responds instantaneously
     const controls = globe.controls();
     controls.enableDamping = true;
     controls.dampingFactor = 0.2;
@@ -153,12 +225,49 @@ export default function MapView({
     globe.controls().autoRotate = autoRotate && predictions.length === 0;
   }, [autoRotate, predictions.length]);
 
-  // Update GPU points, minimal HTML markers, and arc
+  // Solar terminator night shadow polygon
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    if (!showSolarTerminator) {
+      globe.polygonsData([]);
+      return;
+    }
+    const update = () => {
+      globeRef.current?.polygonsData([buildNightPolygon(new Date())]);
+    };
+    update();
+    const id = setInterval(update, 60000);
+    return () => clearInterval(id);
+  }, [showSolarTerminator]);
+
+  // Submarine cables pathsData
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    globe.pathsData(cables || []);
+  }, [cables]);
+
+  // Scan heatmap ringsData
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    const rings = (heatmapPoints || []).map((pt) => ({
+      lat: pt.lat,
+      lng: pt.lon,
+      maxR: 4.5,
+      speed: 1.8,
+      period: 1200,
+      color: () => "rgba(16, 185, 129, 0.7)",
+    }));
+    globe.ringsData(rings);
+  }, [heatmapPoints]);
+
+  // Update GPU points, minimal HTML markers, and arcs
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
 
-    // Minimal DOM markers: only predictions, actual pin, and ISS
     const markers = predictions.map((p) => ({
       type: "pred",
       rank: p.rank,
@@ -176,17 +285,19 @@ export default function MapView({
         pct: "100",
       });
     }
+
     satellites.forEach((sat) => {
       markers.push({
         type: "sat",
+        name: sat.name,
+        short: sat.name?.includes("ISS") ? "ISS" : sat.name?.slice(0, 6),
         lat: sat.lat,
         lng: sat.lon,
-        label: `${sat.name} (${sat.altitude_km} km alt)`,
+        label: `${sat.name} (${sat.altitude_km} km alt · ${sat.source || "live"})`,
       });
     });
     globe.htmlElementsData(markers);
 
-    // GPU-rendered pillars for predictions + earthquakes (no DOM thrashing on zoom!)
     const gpuPoints = predictions.map((p) => ({
       lat: p.lat,
       lng: p.lon,
@@ -208,6 +319,61 @@ export default function MapView({
       });
     });
 
+    flights.forEach((fl) => {
+      gpuPoints.push({
+        lat: fl.lat,
+        lng: fl.lon,
+        altitude: 0.035,
+        radius: 0.14,
+        color: "#7dd3fc",
+        label: `✈ ${fl.callsign} (${fl.country}) · ${fl.altitude_m}m`,
+      });
+    });
+
+    wildfires.forEach((ev) => {
+      gpuPoints.push({
+        lat: ev.lat,
+        lng: ev.lon,
+        altitude: 0.08,
+        radius: 0.24,
+        color: "#ef4444",
+        label: `🔥 ${ev.category}: ${ev.title}`,
+      });
+    });
+
+    news.forEach((n) => {
+      gpuPoints.push({
+        lat: n.lat,
+        lng: n.lon,
+        altitude: 0.07,
+        radius: 0.2,
+        color: "#c084fc",
+        label: `📰 ${n.name} (${n.count})`,
+      });
+    });
+
+    hubs.forEach((h) => {
+      gpuPoints.push({
+        lat: h.lat,
+        lng: h.lon,
+        altitude: 0.025,
+        radius: 0.2,
+        color: h.kind === "port" ? "#2dd4bf" : "#38bdf8",
+        label: `${h.kind === "port" ? "⚓" : "🛫"} ${h.name}`,
+      });
+    });
+
+    capitals.forEach((c) => {
+      gpuPoints.push({
+        lat: c.lat,
+        lng: c.lon,
+        altitude: 0.04,
+        radius: 0.2,
+        color: "#f4f4f5",
+        label: `★ ${c.city}, ${c.country}`,
+      });
+    });
+
     globe.pointsData(gpuPoints);
 
     const arcs = [...AMBIENT_ORBITS];
@@ -219,6 +385,17 @@ export default function MapView({
         endLng: actual.lon,
         color: ["#38bdf8", "#10b981"],
       });
+    }
+    if (showConfidenceArcs && predictions.length > 1) {
+      for (let i = 0; i < predictions.length - 1; i++) {
+        arcs.push({
+          startLat: predictions[i].lat,
+          startLng: predictions[i].lon,
+          endLat: predictions[i + 1].lat,
+          endLng: predictions[i + 1].lon,
+          color: ["rgba(56,189,248,0.9)", "rgba(16,185,129,0.75)"],
+        });
+      }
     }
     globe.arcsData(arcs);
 
@@ -232,7 +409,19 @@ export default function MapView({
         950
       );
     }
-  }, [predictions, actual, loading, earthquakes, satellites]);
+  }, [
+    predictions,
+    actual,
+    loading,
+    earthquakes,
+    satellites,
+    flights,
+    wildfires,
+    news,
+    hubs,
+    capitals,
+    showConfidenceArcs,
+  ]);
 
   // Fly to a specific selected prediction
   useEffect(() => {

@@ -14,7 +14,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from geo_utils import INDIA_CENTER, extract_exif_gps, haversine_km
-from layers import get_earthquakes, get_iss_position, get_nearby_landmarks
+from layers import (
+    get_capitals,
+    get_earthquakes,
+    get_eonet_events,
+    get_flights,
+    get_gdelt_incidents,
+    get_hubs,
+    get_nearby_landmarks,
+    get_nearest_capital,
+    get_satellites,
+    get_submarine_cables,
+    get_weather_at,
+)
 from predictor import LocationPredictor
 
 app = FastAPI(title="Location Detector API (India-First)", version="1.0.0")
@@ -132,18 +144,37 @@ def _extract_exif_info(image_path: Path) -> Dict[str, Optional[str]]:
 @app.get("/api/layers/{layer_name}")
 def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float] = None):
     name = layer_name.lower().strip()
-    if name == "earthquakes":
-        items = get_earthquakes()
-        return {"layer": "earthquakes", "count": len(items), "items": items}
-    if name == "satellites":
-        items = get_iss_position()
-        return {"layer": "satellites", "count": len(items), "items": items}
+    handlers = {
+        "earthquakes": get_earthquakes,
+        "satellites": get_satellites,
+        "flights": get_flights,
+        "wildfires": get_eonet_events,
+        "news": get_gdelt_incidents,
+        "cables": get_submarine_cables,
+        "hubs": get_hubs,
+        "capitals": get_capitals,
+    }
+    if name in handlers:
+        items = handlers[name]()
+        return {"layer": name, "count": len(items), "items": items}
     if name == "landmarks":
         if lat is None or lon is None:
             raise HTTPException(status_code=400, detail="lat and lon required for landmarks")
         items = get_nearby_landmarks(lat, lon)
         return {"layer": "landmarks", "count": len(items), "items": items}
     raise HTTPException(status_code=404, detail=f"Unknown layer '{layer_name}'")
+
+
+@app.get("/api/point-intel")
+def point_intel(lat: float, lon: float):
+    """Return live weather, nearest capital, approximate local time, and place name at (lat, lon)."""
+    return {
+        "lat": round(lat, 5),
+        "lon": round(lon, 5),
+        "capital": get_nearest_capital(lat, lon),
+        "weather": get_weather_at(lat, lon),
+        "place_name": _reverse_geocode(lat, lon),
+    }
 
 
 @app.post("/api/predict")

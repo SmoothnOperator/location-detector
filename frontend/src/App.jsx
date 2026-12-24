@@ -24,6 +24,15 @@ import {
   Play,
   Compass,
   Landmark,
+  Plane,
+  Flame,
+  Newspaper,
+  Cable,
+  Anchor,
+  Building2,
+  CloudSun,
+  GitBranch,
+  Radar,
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
@@ -81,12 +90,28 @@ export default function App() {
   const [activeLayers, setActiveLayers] = useState({
     earthquakes: false,
     satellites: false,
+    flights: false,
+    wildfires: false,
+    news: false,
+    cables: false,
+    hubs: false,
+    capitals: false,
+    solarTerminator: false,
+    heatmap: false,
+    confidenceArcs: true,
   });
   const [layerData, setLayerData] = useState({
     earthquakes: [],
     satellites: [],
+    flights: [],
+    wildfires: [],
+    news: [],
+    cables: [],
+    hubs: [],
+    capitals: [],
   });
   const [layerLoading, setLayerLoading] = useState({});
+  const [pointIntel, setPointIntel] = useState(null);
 
   const [exifInfo, setExifInfo] = useState(null);
   const [exifGps, setExifGps] = useState(null);
@@ -193,6 +218,18 @@ export default function App() {
       } else {
         pushLog(`Actual pin set: ${lat.toFixed(4)}, ${lon.toFixed(4)}`);
       }
+      // Fetch live weather, nearest capital, and local time at clicked pin
+      fetch(`/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((info) => {
+          if (info) {
+            setPointIntel(info);
+            pushLog(
+              `Intel: ${info.capital?.nearest_capital || "Pin"} (${info.capital?.approx_local_time || ""})`
+            );
+          }
+        })
+        .catch(() => {});
     },
     [predictions, pushLog]
   );
@@ -313,11 +350,17 @@ export default function App() {
     pushLog(`Exported ${filename}`);
   };
 
+  const LOCAL_ONLY_LAYERS = new Set(["solarTerminator", "heatmap", "confidenceArcs"]);
+
   const handleToggleLayer = async (layerId) => {
     const nextState = !activeLayers[layerId];
     setActiveLayers((prev) => ({ ...prev, [layerId]: nextState }));
     if (!nextState) {
       pushLog(`Layer disabled: ${layerId}`);
+      return;
+    }
+    if (LOCAL_ONLY_LAYERS.has(layerId)) {
+      pushLog(`Layer enabled: ${layerId}`);
       return;
     }
     setLayerLoading((prev) => ({ ...prev, [layerId]: true }));
@@ -333,6 +376,10 @@ export default function App() {
       setLayerLoading((prev) => ({ ...prev, [layerId]: false }));
     }
   };
+
+  const heatmapPoints = history
+    .map((h) => h?.predictions?.[0])
+    .filter((p) => p && typeof p.lat === "number" && typeof p.lon === "number");
 
   const selectTab = (id) => {
     if (drawerOpen && activeTab === id) {
@@ -391,6 +438,15 @@ export default function App() {
         loading={loading}
         earthquakes={activeLayers.earthquakes ? layerData.earthquakes : []}
         satellites={activeLayers.satellites ? layerData.satellites : []}
+        flights={activeLayers.flights ? layerData.flights : []}
+        wildfires={activeLayers.wildfires ? layerData.wildfires : []}
+        news={activeLayers.news ? layerData.news : []}
+        cables={activeLayers.cables ? layerData.cables : []}
+        hubs={activeLayers.hubs ? layerData.hubs : []}
+        capitals={activeLayers.capitals ? layerData.capitals : []}
+        heatmapPoints={activeLayers.heatmap ? heatmapPoints : []}
+        showSolarTerminator={activeLayers.solarTerminator}
+        showConfidenceArcs={activeLayers.confidenceArcs}
       />
 
       {/* Left Slim Icon Rail */}
@@ -943,6 +999,56 @@ export default function App() {
                       </motion.div>
                     )}
 
+                    {/* Pin Weather, Nearest Capital & Local Time Intel */}
+                    {pointIntel && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-lg border border-sky-500/25 bg-zinc-900/60 p-3"
+                      >
+                        <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-sky-300">
+                          <span className="flex items-center gap-1.5">
+                            <CloudSun className="h-3.5 w-3.5" />
+                            Point Intelligence
+                          </span>
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            {pointIntel.capital?.approx_local_time}{" "}
+                            {pointIntel.capital?.approx_utc_offset}
+                          </span>
+                        </div>
+                        <div className="space-y-1 font-mono text-[11px] text-zinc-300">
+                          {pointIntel.place_name && (
+                            <div className="truncate text-zinc-100">
+                              {pointIntel.place_name}
+                            </div>
+                          )}
+                          {pointIntel.capital && (
+                            <div className="text-zinc-400">
+                              Capital: {pointIntel.capital.nearest_capital},{" "}
+                              {pointIntel.capital.country} (
+                              {pointIntel.capital.distance_km} km)
+                            </div>
+                          )}
+                          {pointIntel.weather && (
+                            <div className="grid grid-cols-3 gap-1 pt-1 text-[10px]">
+                              <div className="rounded bg-zinc-950/70 px-1.5 py-1 text-center">
+                                <span className="text-zinc-500">TEMP </span>
+                                {pointIntel.weather.temp_c}°C
+                              </div>
+                              <div className="rounded bg-zinc-950/70 px-1.5 py-1 text-center">
+                                <span className="text-zinc-500">WIND </span>
+                                {pointIntel.weather.wind_kmh}
+                              </div>
+                              <div className="rounded bg-zinc-950/70 px-1.5 py-1 text-center">
+                                <span className="text-zinc-500">RAIN </span>
+                                {pointIntel.weather.precip_mm}mm
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </motion.div>
+                    )}
+
                     {/* EXIF Metadata */}
                     {exifInfo && (
                       <motion.div
@@ -992,9 +1098,25 @@ export default function App() {
                   >
                     <div className="space-y-2">
                       <div className="text-[11px] font-medium text-zinc-400">
-                        Live Data Feeds
+                        Live Tracking &amp; Events
                       </div>
                       {[
+                        {
+                          id: "flights",
+                          label: "Live Flights (OpenSky)",
+                          desc: "Global real-time aircraft",
+                          icon: Plane,
+                          count: layerData.flights.length,
+                          accent: "text-sky-300",
+                        },
+                        {
+                          id: "wildfires",
+                          label: "Wildfires & Events (NASA)",
+                          desc: "Active fires, storms, volcanoes",
+                          icon: Flame,
+                          count: layerData.wildfires.length,
+                          accent: "text-red-400",
+                        },
                         {
                           id: "earthquakes",
                           label: "USGS Earthquakes (M4.5+)",
@@ -1004,11 +1126,67 @@ export default function App() {
                           accent: "text-amber-400",
                         },
                         {
+                          id: "news",
+                          label: "Global News (GDELT)",
+                          desc: "24h georeferenced incidents",
+                          icon: Newspaper,
+                          count: layerData.news.length,
+                          accent: "text-purple-400",
+                        },
+                        {
                           id: "satellites",
-                          label: "ISS Live Position",
-                          desc: "Real-time orbital telemetry",
+                          label: "Satellites (ISS + Orbit)",
+                          desc: "Live ISS + 6 orbital tracks",
                           icon: Satellite,
                           count: layerData.satellites.length,
+                          accent: "text-sky-400",
+                        },
+                        {
+                          id: "cables",
+                          label: "Submarine Fiber Cables",
+                          desc: "Undersea internet routes",
+                          icon: Cable,
+                          count: layerData.cables.length,
+                          accent: "text-cyan-400",
+                        },
+                        {
+                          id: "hubs",
+                          label: "Airports & Sea Ports",
+                          desc: "Major global transit hubs",
+                          icon: Anchor,
+                          count: layerData.hubs.length,
+                          accent: "text-teal-400",
+                        },
+                        {
+                          id: "capitals",
+                          label: "World Capitals & TZ",
+                          desc: "Capital pins + local time",
+                          icon: Building2,
+                          count: layerData.capitals.length,
+                          accent: "text-zinc-200",
+                        },
+                        {
+                          id: "solarTerminator",
+                          label: "Solar Day/Night Shadow",
+                          desc: "Live UTC terminator overlay",
+                          icon: CloudSun,
+                          count: "LIVE",
+                          accent: "text-amber-300",
+                        },
+                        {
+                          id: "heatmap",
+                          label: "Scan History Heatmap",
+                          desc: "Pulse rings at saved scans",
+                          icon: Radar,
+                          count: heatmapPoints.length,
+                          accent: "text-emerald-400",
+                        },
+                        {
+                          id: "confidenceArcs",
+                          label: "Confidence Arcs (#1→#K)",
+                          desc: "Link candidate guesses",
+                          icon: GitBranch,
+                          count: Math.max(0, predictions.length - 1),
                           accent: "text-sky-400",
                         },
                       ].map((item) => {
