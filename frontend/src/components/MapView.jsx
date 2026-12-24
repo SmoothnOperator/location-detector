@@ -115,11 +115,39 @@ export default function MapView({
       .arcDashLength(0.5)
       .arcDashGap(0.3)
       .arcDashAnimateTime(1500)
-      // India border polygon
-      .polygonCapColor(() => "rgba(0, 240, 255, 0.05)")
-      .polygonSideColor(() => "rgba(0, 240, 255, 0.14)")
-      .polygonStrokeColor(() => palette.accent)
-      .polygonAltitude(0.008)
+      // Country border polygons (all countries, with India highlighted)
+      .polygonCapColor((feat) => {
+        const isIndia =
+          feat?.properties?.ADMIN === "India" ||
+          feat?.properties?.name === "India" ||
+          feat?.properties?.ISO_A3 === "IND";
+        return isIndia
+          ? "rgba(0, 240, 255, 0.09)"
+          : "rgba(0, 240, 255, 0.015)";
+      })
+      .polygonSideColor((feat) => {
+        const isIndia =
+          feat?.properties?.ADMIN === "India" ||
+          feat?.properties?.name === "India" ||
+          feat?.properties?.ISO_A3 === "IND";
+        return isIndia
+          ? "rgba(0, 240, 255, 0.2)"
+          : "rgba(0, 240, 255, 0.04)";
+      })
+      .polygonStrokeColor((feat) => {
+        const isIndia =
+          feat?.properties?.ADMIN === "India" ||
+          feat?.properties?.name === "India" ||
+          feat?.properties?.ISO_A3 === "IND";
+        return isIndia ? palette.accent : "rgba(0, 240, 255, 0.28)";
+      })
+      .polygonAltitude((feat) => {
+        const isIndia =
+          feat?.properties?.ADMIN === "India" ||
+          feat?.properties?.name === "India" ||
+          feat?.properties?.ISO_A3 === "IND";
+        return isIndia ? 0.012 : 0.004;
+      })
       // Crisp HTML markers on the globe surface
       .htmlElementsData([])
       .htmlLat("lat")
@@ -177,20 +205,14 @@ export default function MapView({
       }
     );
 
-    // Fetch India GeoJSON border outline and highlight it
+    // Fetch all countries GeoJSON borders and highlight India
     fetch(
       "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson"
     )
       .then((res) => res.json())
       .then((countries) => {
-        const india = (countries.features || []).filter(
-          (f) =>
-            f.properties?.ADMIN === "India" ||
-            f.properties?.name === "India" ||
-            f.properties?.ISO_A3 === "IND"
-        );
-        if (india.length > 0 && globeRef.current) {
-          globeRef.current.polygonsData(india);
+        if (countries.features?.length > 0 && globeRef.current) {
+          globeRef.current.polygonsData(countries.features);
         }
       })
       .catch(() => {
