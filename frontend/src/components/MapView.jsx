@@ -5,6 +5,10 @@ import { Plus, Minus, RotateCcw, Pause, Play } from "lucide-react";
 
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.15 };
 
+// Real satellite imagery tiles (Esri World Imagery — ArcGIS uses {z}/{y}/{x})
+const ESRI_SATELLITE_TILE = (x, y, l) =>
+  `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${l}/${y}/${x}`;
+
 // Native WebGL text labels across all continents & oceans (rendered on GPU canvas — crisp & smooth)
 const WORLD_LABELS = [
   // Asia
@@ -160,8 +164,13 @@ export default function MapView({
   const globeRef = useRef(null);
   const cloudsRef = useRef(null);
   const cloudsRafRef = useRef(null);
+  const skinRef = useRef(globeSkin);
   const onMapClickRef = useRef(onMapClick);
   const [autoRotate, setAutoRotate] = React.useState(true);
+
+  useEffect(() => {
+    skinRef.current = globeSkin;
+  }, [globeSkin]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -187,13 +196,15 @@ export default function MapView({
       .globeImageUrl(
         "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg"
       )
+      .globeTileEngineUrl(ESRI_SATELLITE_TILE)
+      .globeTileEngineMaxLevel(17)
       .bumpImageUrl(
         "https://unpkg.com/three-globe/example/img/earth-topology.png"
       )
       .showAtmosphere(true)
       .atmosphereColor("#60a5fa")
       .atmosphereAltitude(0.18)
-      .showGraticules(true)
+      .showGraticules(false)
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
           onMapClickRef.current(lat, lng);
@@ -317,8 +328,16 @@ export default function MapView({
         scene.add(clouds);
         cloudsRef.current = clouds;
         const spinClouds = () => {
-          if (cloudsRef.current) {
+          if (cloudsRef.current && globeRef.current) {
             cloudsRef.current.rotation.y += 0.00022;
+            // Fade clouds out smoothly when zoomed in close (Google Earth behavior)
+            const alt = globeRef.current.pointOfView()?.altitude ?? 2;
+            const targetOpacity =
+              skinRef.current === "night"
+                ? 0.08
+                : Math.max(0, Math.min(0.32, (alt - 0.55) * 0.35));
+            cloudsRef.current.material.opacity = targetOpacity;
+            cloudsRef.current.visible = targetOpacity > 0.01;
           }
           cloudsRafRef.current = requestAnimationFrame(spinClouds);
         };
@@ -329,9 +348,9 @@ export default function MapView({
     const controls = globe.controls();
     controls.enableDamping = true;
     controls.dampingFactor = 0.2;
-    controls.zoomSpeed = 0.75;
+    controls.zoomSpeed = 0.78;
     controls.rotateSpeed = 0.65;
-    controls.minDistance = 132;
+    controls.minDistance = 104;
     controls.maxDistance = 480;
     controls.autoRotate = true;
     controls.autoRotateSpeed = 0.4;
@@ -358,17 +377,21 @@ export default function MapView({
     };
   }, []);
 
-  // Switch Day / Night Earth texture
+  // Switch Google-Earth Satellite Tiles (Day) vs NASA City Lights (Night)
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
-    const imgUrl =
-      globeSkin === "night"
-        ? "https://unpkg.com/three-globe/example/img/earth-night.jpg"
-        : "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg";
-    globe.globeImageUrl(imgUrl);
-    if (cloudsRef.current) {
-      cloudsRef.current.material.opacity = globeSkin === "night" ? 0.12 : 0.36;
+    if (globeSkin === "night") {
+      globe
+        .globeTileEngineUrl(null)
+        .globeImageUrl("https://unpkg.com/three-globe/example/img/earth-night.jpg")
+        .showGraticules(true);
+    } else {
+      globe
+        .globeImageUrl("https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg")
+        .globeTileEngineUrl(ESRI_SATELLITE_TILE)
+        .globeTileEngineMaxLevel(17)
+        .showGraticules(false);
     }
   }, [globeSkin]);
 
@@ -640,7 +663,7 @@ export default function MapView({
     const globe = globeRef.current;
     if (!globe) return;
     const pov = globe.pointOfView();
-    const nextAlt = Math.max(0.32, Math.min(3.0, pov.altitude * factor));
+    const nextAlt = Math.max(0.04, Math.min(3.0, pov.altitude * factor));
     globe.pointOfView({ ...pov, altitude: nextAlt }, 260);
   };
 
