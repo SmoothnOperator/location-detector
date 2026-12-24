@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 import LayerPanel from "./components/LayerPanel.jsx";
+import IntroSplash from "./components/IntroSplash.jsx";
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0088;
@@ -46,6 +47,7 @@ function formatZuluTime(date) {
 const HISTORY_KEY = "geo_detector_history_v1";
 
 export default function App() {
+  const [showIntro, setShowIntro] = useState(true);
   const [theme, setTheme] = useState("default");
   const [globeSkin, setGlobeSkin] = useState("day");
   const [clock, setClock] = useState(() => formatZuluTime(new Date()));
@@ -310,6 +312,9 @@ export default function App() {
       data-theme={theme === "default" ? undefined : theme}
       className="relative h-screen w-screen overflow-hidden bg-[#070b12] text-slate-100"
     >
+      {/* Cyber Intro Splash Logo */}
+      {showIntro && <IntroSplash onFinish={() => setShowIntro(false)} />}
+
       {/* Subtle CRT scanline overlay */}
       <div className="scanline-overlay" />
 
@@ -367,6 +372,14 @@ export default function App() {
               DEV: <strong className="text-[#00ff88]">{device}</strong>
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setShowIntro(true)}
+            className="rounded border border-[#00ff88]/50 px-2 py-0.5 text-[9px] font-bold tracking-wider text-[#00ff88] transition hover:bg-[#00ff88]/15"
+            title="Replay Intro Logo"
+          >
+            INTRO
+          </button>
           <div className="flex items-center gap-1">
             <span className="mr-1 hidden text-[9px] uppercase text-slate-500 sm:inline">
               GLOBE:
