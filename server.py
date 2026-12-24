@@ -56,9 +56,20 @@ def _accuracy_tier(error_km: float) -> str:
 def health():
     import torch
 
+    cuda_ok = torch.cuda.is_available()
+    gpu_name = torch.cuda.get_device_name(0) if cuda_ok else None
+    vram_gb = (
+        round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 1)
+        if cuda_ok
+        else None
+    )
+
     return {
         "status": "ok",
-        "device": "cuda" if torch.cuda.is_available() else "cpu",
+        "device": "cuda" if cuda_ok else "cpu",
+        "gpu_name": gpu_name,
+        "vram_gb": vram_gb,
+        "cuda_version": torch.version.cuda,
         "loaded_regions": list(_PREDICTORS.keys()),
         "india_center": INDIA_CENTER,
     }

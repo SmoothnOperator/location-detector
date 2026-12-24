@@ -39,6 +39,8 @@ class LocationPredictor:
         self._torch = torch
         self.model = GeoCLIP().to(self.device)
         self.model.eval()
+        if self.device == "cuda":
+            torch.backends.cudnn.benchmark = True
 
         # Filter GeoCLIP's candidate GPS gallery to India when region == "india"
         if self.region == "india":
@@ -83,8 +85,16 @@ class LocationPredictor:
             else:
                 raise TypeError("image must be a file path or PIL.Image.Image")
 
-            with torch.no_grad():
-                top_pred_gps, top_pred_prob = self.model.predict(image_path, top_k=top_k)
+            with torch.inference_mode():
+                if self.device == "cuda":
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        top_pred_gps, top_pred_prob = self.model.predict(
+                            image_path, top_k=top_k
+                        )
+                else:
+                    top_pred_gps, top_pred_prob = self.model.predict(
+                        image_path, top_k=top_k
+                    )
 
             results: List[Prediction] = []
             for gps, prob in zip(top_pred_gps, top_pred_prob):

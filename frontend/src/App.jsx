@@ -85,6 +85,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [device, setDevice] = useState("");
+  const [gpuName, setGpuName] = useState("");
   const [copiedRank, setCopiedRank] = useState(null);
   const [selectedRank, setSelectedRank] = useState(null);
 
@@ -116,7 +117,16 @@ export default function App() {
       .then((data) => {
         const dev = (data.device || "cpu").toUpperCase();
         setDevice(dev);
-        pushLog(`Inference engine online (${dev})`);
+        if (data.gpu_name) {
+          setGpuName(data.gpu_name.replace("NVIDIA GeForce ", ""));
+          pushLog(
+            `Inference engine online (${dev} · ${data.gpu_name}${
+              data.vram_gb ? ` ${data.vram_gb}GB` : ""
+            })`
+          );
+        } else {
+          pushLog(`Inference engine online (${dev})`);
+        }
       })
       .catch(() => {
         pushLog("Warning: backend API unreachable");
@@ -986,8 +996,8 @@ export default function App() {
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
           <span className="font-semibold text-zinc-100">GeoDetector</span>
           {device && (
-            <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 ring-1 ring-zinc-800">
-              {device}
+            <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 ring-1 ring-zinc-800">
+              {gpuName ? `${device} · ${gpuName}` : device}
             </span>
           )}
         </div>
