@@ -115,39 +115,24 @@ export default function MapView({
       .arcDashLength(0.5)
       .arcDashGap(0.3)
       .arcDashAnimateTime(1500)
-      // Country border polygons (all countries, with India highlighted)
+      // Lightweight flat country border outlines (no heavy 3D side walls)
       .polygonCapColor((feat) => {
         const isIndia =
           feat?.properties?.ADMIN === "India" ||
           feat?.properties?.name === "India" ||
           feat?.properties?.ISO_A3 === "IND";
-        return isIndia
-          ? "rgba(0, 240, 255, 0.09)"
-          : "rgba(0, 240, 255, 0.015)";
+        return isIndia ? "rgba(0, 240, 255, 0.08)" : "rgba(0, 0, 0, 0)";
       })
-      .polygonSideColor((feat) => {
-        const isIndia =
-          feat?.properties?.ADMIN === "India" ||
-          feat?.properties?.name === "India" ||
-          feat?.properties?.ISO_A3 === "IND";
-        return isIndia
-          ? "rgba(0, 240, 255, 0.2)"
-          : "rgba(0, 240, 255, 0.04)";
-      })
+      .polygonSideColor(() => "rgba(0, 0, 0, 0)")
       .polygonStrokeColor((feat) => {
         const isIndia =
           feat?.properties?.ADMIN === "India" ||
           feat?.properties?.name === "India" ||
           feat?.properties?.ISO_A3 === "IND";
-        return isIndia ? palette.accent : "rgba(0, 240, 255, 0.28)";
+        return isIndia ? palette.accent : "rgba(0, 240, 255, 0.22)";
       })
-      .polygonAltitude((feat) => {
-        const isIndia =
-          feat?.properties?.ADMIN === "India" ||
-          feat?.properties?.name === "India" ||
-          feat?.properties?.ISO_A3 === "IND";
-        return isIndia ? 0.012 : 0.004;
-      })
+      .polygonAltitude(0.002)
+      .polygonsTransitionDuration(0)
       // Crisp HTML markers on the globe surface
       .htmlElementsData([])
       .htmlLat("lat")
@@ -178,17 +163,23 @@ export default function MapView({
       }
     );
 
-    // Drifting 3D cloud layer above Earth
+    // Cap pixel ratio for smooth 60 FPS on laptop GPUs
+    const renderer = globe.renderer();
+    if (renderer) {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    }
+
+    // Drifting 3D cloud layer above Earth (lightweight 32x32 sphere)
     const CLOUDS_RADIUS = globe.getGlobeRadius() * 1.012;
     new THREE.TextureLoader().load(
       "https://unpkg.com/three-globe/example/img/earth-clouds.png",
       (cloudsTexture) => {
         const clouds = new THREE.Mesh(
-          new THREE.SphereGeometry(CLOUDS_RADIUS, 64, 64),
+          new THREE.SphereGeometry(CLOUDS_RADIUS, 32, 32),
           new THREE.MeshPhongMaterial({
             map: cloudsTexture,
             transparent: true,
-            opacity: 0.35,
+            opacity: 0.3,
             depthWrite: false,
           })
         );
@@ -197,7 +188,7 @@ export default function MapView({
 
         const animateClouds = () => {
           if (cloudsRef.current) {
-            cloudsRef.current.rotation.y += 0.00025;
+            cloudsRef.current.rotation.y += 0.0002;
           }
           rafRef.current = requestAnimationFrame(animateClouds);
         };
