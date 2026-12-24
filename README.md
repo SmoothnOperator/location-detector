@@ -4,6 +4,8 @@ Predict GPS coordinates (`lat`, `lon`) from a single photo and score predictions
 
 Built **India-first** by constraining the pretrained **GeoCLIP** candidate gallery to India (`lat: 6.5°N – 35.5°N`, `lon: 68.0°E – 97.5°E`), with a one-flag switch to expand to the whole world (`--region world`).
 
+---
+
 ## Setup
 
 > Note: If you are on Python 3.14 and encounter missing wheels for `torch` / `geoclip`, create a Python 3.11 or 3.12 virtual environment.
