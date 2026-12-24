@@ -9,7 +9,7 @@ const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.15 };
 const ESRI_SATELLITE_TILE = (x, y, l) =>
   `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${l}/${y}/${x}`;
 
-// High-DPI Google Earth Classic label sprite generator (Roboto + Roboto Italic for oceans)
+// High-DPI Space Grotesk label sprite generator
 const _labelTexCache = new Map();
 function createEarthLabelSprite(d) {
   const isOcean = d.text.includes("OCEAN");
@@ -20,8 +20,8 @@ function createEarthLabelSprite(d) {
     const ctx = canvas.getContext("2d");
     const fontSize = isOcean ? 46 : 36;
     const fontSpec = isOcean
-      ? `italic 400 ${fontSize}px "Roboto", system-ui, sans-serif`
-      : `500 ${fontSize}px "Roboto", system-ui, sans-serif`;
+      ? `500 ${fontSize}px "Space Grotesk", system-ui, sans-serif`
+      : `600 ${fontSize}px "Space Grotesk", system-ui, sans-serif`;
     ctx.font = fontSpec;
     const labelText = isOcean ? d.text.split("").join(" ") : d.text;
     const padX = isOcean ? 18 : 30;
@@ -279,7 +279,7 @@ export default function MapView({
       .customThreeObjectUpdate((obj, d) => {
         Object.assign(
           obj.position,
-          globe.getCoords(d.lat, d.lng, d.text.includes("OCEAN") ? 0.01 : 0.018)
+          globe.getCoords(d.lat, d.lng, d.text.includes("OCEAN") ? 0.012 : 0.026)
         );
       })
       // GPU-instanced points
