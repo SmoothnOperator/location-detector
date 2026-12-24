@@ -2,35 +2,124 @@ import React, { useEffect, useRef } from "react";
 import Globe from "globe.gl";
 import { Plus, Minus, RotateCcw, Pause, Play } from "lucide-react";
 
-const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.25 };
+const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.15 };
 
-const AMBIENT_ORBITS = [
-  { startLat: 28.6, startLng: 77.2, endLat: 51.5, endLng: -0.1, color: ["rgba(56,189,248,0.4)", "rgba(16,185,129,0.2)"] },
-  { startLat: 35.6, startLng: 139.6, endLat: 37.7, endLng: -122.4, color: ["rgba(16,185,129,0.38)", "rgba(56,189,248,0.2)"] },
+// Native WebGL text labels across all continents & oceans (rendered on GPU canvas — crisp & smooth)
+const WORLD_LABELS = [
+  // Asia
+  { text: "NEW DELHI", lat: 28.61, lng: 77.21, size: 0.72, color: "#38bdf8" },
+  { text: "MUMBAI", lat: 19.07, lng: 72.87, size: 0.52, color: "#e4e4e7" },
+  { text: "BENGALURU", lat: 12.97, lng: 77.59, size: 0.48, color: "#e4e4e7" },
+  { text: "KOLKATA", lat: 22.57, lng: 88.36, size: 0.45, color: "#e4e4e7" },
+  { text: "DUBAI", lat: 25.2, lng: 55.27, size: 0.58, color: "#10b981" },
+  { text: "RIYADH", lat: 24.71, lng: 46.67, size: 0.46, color: "#a1a1aa" },
+  { text: "TEHRAN", lat: 35.69, lng: 51.39, size: 0.45, color: "#a1a1aa" },
+  { text: "KARACHI", lat: 24.86, lng: 67.0, size: 0.42, color: "#a1a1aa" },
+  { text: "DHAKA", lat: 23.81, lng: 90.41, size: 0.44, color: "#a1a1aa" },
+  { text: "BANGKOK", lat: 13.75, lng: 100.5, size: 0.5, color: "#e4e4e7" },
+  { text: "SINGAPORE", lat: 1.35, lng: 103.82, size: 0.58, color: "#10b981" },
+  { text: "JAKARTA", lat: -6.2, lng: 106.84, size: 0.5, color: "#e4e4e7" },
+  { text: "MANILA", lat: 14.59, lng: 120.98, size: 0.44, color: "#a1a1aa" },
+  { text: "HONG KONG", lat: 22.32, lng: 114.17, size: 0.48, color: "#e4e4e7" },
+  { text: "SHANGHAI", lat: 31.23, lng: 121.47, size: 0.58, color: "#38bdf8" },
+  { text: "BEIJING", lat: 39.9, lng: 116.4, size: 0.65, color: "#38bdf8" },
+  { text: "SEOUL", lat: 37.56, lng: 126.97, size: 0.5, color: "#e4e4e7" },
+  { text: "TOKYO", lat: 35.67, lng: 139.65, size: 0.68, color: "#38bdf8" },
+  // Europe
+  { text: "LONDON", lat: 51.5, lng: -0.12, size: 0.68, color: "#38bdf8" },
+  { text: "PARIS", lat: 48.85, lng: 2.35, size: 0.58, color: "#e4e4e7" },
+  { text: "MADRID", lat: 40.41, lng: -3.7, size: 0.48, color: "#a1a1aa" },
+  { text: "BERLIN", lat: 52.52, lng: 13.4, size: 0.55, color: "#e4e4e7" },
+  { text: "ROME", lat: 41.9, lng: 12.49, size: 0.48, color: "#e4e4e7" },
+  { text: "ISTANBUL", lat: 41.0, lng: 28.97, size: 0.52, color: "#10b981" },
+  { text: "MOSCOW", lat: 55.75, lng: 37.61, size: 0.66, color: "#38bdf8" },
+  { text: "STOCKHOLM", lat: 59.33, lng: 18.06, size: 0.42, color: "#a1a1aa" },
+  { text: "KYIV", lat: 50.45, lng: 30.52, size: 0.44, color: "#a1a1aa" },
+  // Africa
+  { text: "CAIRO", lat: 30.04, lng: 31.23, size: 0.58, color: "#10b981" },
+  { text: "LAGOS", lat: 6.52, lng: 3.37, size: 0.52, color: "#e4e4e7" },
+  { text: "NAIROBI", lat: -1.29, lng: 36.82, size: 0.5, color: "#e4e4e7" },
+  { text: "JOHANNESBURG", lat: -26.2, lng: 28.04, size: 0.56, color: "#38bdf8" },
+  { text: "CAPE TOWN", lat: -33.92, lng: 18.42, size: 0.44, color: "#a1a1aa" },
+  { text: "CASABLANCA", lat: 33.57, lng: -7.58, size: 0.42, color: "#a1a1aa" },
+  { text: "ADDIS ABABA", lat: 9.03, lng: 38.74, size: 0.42, color: "#a1a1aa" },
+  // North America
+  { text: "NEW YORK", lat: 40.71, lng: -74.0, size: 0.72, color: "#38bdf8" },
+  { text: "WASHINGTON", lat: 38.9, lng: -77.03, size: 0.52, color: "#e4e4e7" },
+  { text: "TORONTO", lat: 43.65, lng: -79.38, size: 0.52, color: "#e4e4e7" },
+  { text: "CHICAGO", lat: 41.87, lng: -87.62, size: 0.52, color: "#e4e4e7" },
+  { text: "MIAMI", lat: 25.76, lng: -80.19, size: 0.48, color: "#10b981" },
+  { text: "MEXICO CITY", lat: 19.43, lng: -99.13, size: 0.56, color: "#e4e4e7" },
+  { text: "LOS ANGELES", lat: 34.05, lng: -118.24, size: 0.62, color: "#38bdf8" },
+  { text: "SAN FRANCISCO", lat: 37.77, lng: -122.42, size: 0.5, color: "#10b981" },
+  { text: "ANCHORAGE", lat: 61.21, lng: -149.9, size: 0.4, color: "#a1a1aa" },
+  // South America
+  { text: "BOGOTÁ", lat: 4.71, lng: -74.07, size: 0.46, color: "#a1a1aa" },
+  { text: "LIMA", lat: -12.04, lng: -77.04, size: 0.48, color: "#e4e4e7" },
+  { text: "BRASÍLIA", lat: -15.79, lng: -47.88, size: 0.5, color: "#e4e4e7" },
+  { text: "SÃO PAULO", lat: -23.55, lng: -46.63, size: 0.64, color: "#38bdf8" },
+  { text: "BUENOS AIRES", lat: -34.6, lng: -58.38, size: 0.56, color: "#e4e4e7" },
+  { text: "SANTIAGO", lat: -33.44, lng: -70.66, size: 0.46, color: "#a1a1aa" },
+  // Oceania
+  { text: "SYDNEY", lat: -33.86, lng: 151.2, size: 0.66, color: "#38bdf8" },
+  { text: "MELBOURNE", lat: -37.81, lng: 144.96, size: 0.46, color: "#a1a1aa" },
+  { text: "PERTH", lat: -31.95, lng: 115.86, size: 0.44, color: "#a1a1aa" },
+  { text: "AUCKLAND", lat: -36.85, lng: 174.76, size: 0.48, color: "#e4e4e7" },
+  // Continents & Oceans (large subtle markers)
+  { text: "PACIFIC OCEAN", lat: 8, lng: -155, size: 1.15, color: "rgba(125,211,252,0.42)" },
+  { text: "ATLANTIC OCEAN", lat: 24, lng: -42, size: 1.1, color: "rgba(125,211,252,0.42)" },
+  { text: "INDIAN OCEAN", lat: -18, lng: 76, size: 1.1, color: "rgba(125,211,252,0.42)" },
+  { text: "ARCTIC OCEAN", lat: 79, lng: 10, size: 0.85, color: "rgba(125,211,252,0.36)" },
 ];
 
-/**
- * Compute approximate night-side hemisphere polygon from current UTC time.
- */
+// Continuous animated orbital data arcs crisscrossing every continent
+const AMBIENT_ORBITS = [
+  { startLat: 28.61, startLng: 77.21, endLat: 51.5, endLng: -0.12, color: ["#38bdf8", "#10b981"] },
+  { startLat: 28.61, startLng: 77.21, endLat: 35.67, endLng: 139.65, color: ["#10b981", "#38bdf8"] },
+  { startLat: 28.61, startLng: 77.21, endLat: -33.86, endLng: 151.2, color: ["#38bdf8", "#f59e0b"] },
+  { startLat: 28.61, startLng: 77.21, endLat: 25.2, endLng: 55.27, color: ["#10b981", "#38bdf8"] },
+  { startLat: 51.5, startLng: -0.12, endLat: 40.71, endLng: -74.0, color: ["#38bdf8", "#c084fc"] },
+  { startLat: 40.71, startLng: -74.0, endLat: 34.05, endLng: -118.24, color: ["#10b981", "#38bdf8"] },
+  { startLat: 35.67, startLng: 139.65, endLat: 37.77, endLng: -122.42, color: ["#38bdf8", "#10b981"] },
+  { startLat: 1.35, startLng: 103.82, endLat: -33.86, endLng: 151.2, color: ["#10b981", "#38bdf8"] },
+  { startLat: 40.71, startLng: -74.0, endLat: -23.55, endLng: -46.63, color: ["#38bdf8", "#10b981"] },
+  { startLat: 48.85, startLng: 2.35, endLat: 30.04, endLng: 31.23, color: ["#c084fc", "#38bdf8"] },
+  { startLat: 30.04, startLng: 31.23, endLat: -26.2, endLng: 28.04, color: ["#f59e0b", "#10b981"] },
+  { startLat: 55.75, startLng: 37.61, endLat: 39.9, endLng: 116.4, color: ["#38bdf8", "#10b981"] },
+  { startLat: -23.55, startLng: -46.63, endLat: -26.2, endLng: 28.04, color: ["#10b981", "#c084fc"] },
+  { startLat: 19.07, startLng: 72.87, endLat: 1.35, endLng: 103.82, color: ["#38bdf8", "#10b981"] },
+];
+
+// Live pulsing radar rings across major world hubs
+const AMBIENT_HUB_RINGS = [
+  { lat: 28.61, lng: 77.21, maxR: 5.5, speed: 2.2, period: 1400, color: () => "rgba(56,189,248,0.85)" },
+  { lat: 51.5, lng: -0.12, maxR: 4.5, speed: 1.8, period: 1700, color: () => "rgba(16,185,129,0.75)" },
+  { lat: 40.71, lng: -74.0, maxR: 5.0, speed: 2.0, period: 1500, color: () => "rgba(56,189,248,0.8)" },
+  { lat: 35.67, lng: 139.65, maxR: 4.5, speed: 2.1, period: 1600, color: () => "rgba(192,132,252,0.75)" },
+  { lat: 1.35, lng: 103.82, maxR: 4.0, speed: 1.9, period: 1800, color: () => "rgba(16,185,129,0.75)" },
+  { lat: -33.86, lng: 151.2, maxR: 4.0, speed: 1.7, period: 2000, color: () => "rgba(56,189,248,0.7)" },
+  { lat: -23.55, lng: -46.63, maxR: 4.2, speed: 1.8, period: 1900, color: () => "rgba(245,158,11,0.7)" },
+  { lat: 30.04, lng: 31.23, maxR: 3.8, speed: 1.8, period: 2100, color: () => "rgba(16,185,129,0.7)" },
+  { lat: -26.2, lng: 28.04, maxR: 3.8, speed: 1.6, period: 2200, color: () => "rgba(56,189,248,0.7)" },
+  { lat: 55.75, lng: 37.61, maxR: 4.0, speed: 1.7, period: 2100, color: () => "rgba(192,132,252,0.65)" },
+];
+
 function buildNightPolygon(now = new Date()) {
   const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
   const dayOfYear = Math.floor((now - startOfYear) / 86400000) + 1;
-  // Solar declination approximation (degrees)
   const decl = 23.44 * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
   const utcHours =
     now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
-  // Subsolar longitude, then antipode (midnight center)
   const subsolarLon = -15 * (utcHours - 12);
   const nightLat = -decl * (Math.PI / 180);
   const nightLon = (((subsolarLon + 180 + 540) % 360) - 180) * (Math.PI / 180);
 
-  // Generate great-circle boundary 90° from antisolar point (terminator)
   const ring = [];
   for (let i = 0; i <= 72; i++) {
     const bearing = (i / 72) * Math.PI * 2;
     const sinLat = Math.cos(nightLat) * Math.cos(bearing);
     const lat = Math.asin(Math.max(-1, Math.min(1, sinLat)));
-    const y = Math.sin(bearing) * Math.sin(Math.PI / 2);
+    const y = Math.sin(bearing);
     const x = -Math.sin(nightLat) * Math.cos(bearing);
     const lon = nightLon + Math.atan2(y, x);
     let lonDeg = (lon * 180) / Math.PI;
@@ -75,7 +164,7 @@ export default function MapView({
     onMapClickRef.current = onMapClick;
   }, [onMapClick]);
 
-  // Initialize high-FPS 3D Globe configured for RTX / high-performance GPU
+  // Initialize lively 3D Globe filled with names, radar rings, arcs & orbital grid
   useEffect(() => {
     if (!containerRef.current || globeRef.current) return;
 
@@ -97,14 +186,24 @@ export default function MapView({
       )
       .showAtmosphere(true)
       .atmosphereColor("#38bdf8")
-      .atmosphereAltitude(0.1)
-      .showGraticules(false)
+      .atmosphereAltitude(0.16)
+      .showGraticules(true)
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
           onMapClickRef.current(lat, lng);
         }
       })
-      // GPU-instanced points (earthquakes, flights, wildfires, news, hubs, capitals, predictions)
+      // Native GPU city, capital & ocean names across the globe
+      .labelsData(WORLD_LABELS)
+      .labelLat("lat")
+      .labelLng("lng")
+      .labelText("text")
+      .labelSize("size")
+      .labelDotRadius((d) => (d.text.includes("OCEAN") ? 0 : 0.28))
+      .labelColor("color")
+      .labelResolution(2)
+      .labelAltitude(0.012)
+      // GPU-instanced points
       .pointLat("lat")
       .pointLng("lng")
       .pointColor("color")
@@ -113,35 +212,36 @@ export default function MapView({
       .pointLabel("label")
       .pointsTransitionDuration(0)
       .pointsMerge(false)
-      // Arc lines (ambient orbits + prediction<->actual + confidence arcs)
+      // Animated global data arcs
       .arcStartLat("startLat")
       .arcStartLng("startLng")
       .arcEndLat("endLat")
       .arcEndLng("endLng")
       .arcColor("color")
-      .arcAltitude(0.14)
-      .arcStroke(0.55)
+      .arcAltitude((d) => d.altitude || 0.22)
+      .arcStroke(0.6)
       .arcDashLength(0.45)
-      .arcDashGap(0.3)
-      .arcDashAnimateTime(1600)
-      // Submarine fiber cables (pathsData)
+      .arcDashGap(0.28)
+      .arcDashAnimateTime((d) => d.speed || 2200)
+      // Animated submarine fiber cables with flowing pulse
       .pathPoints("coords")
       .pathPointLat((pt) => pt[0])
       .pathPointLng((pt) => pt[1])
-      .pathColor((d) => d.color || "rgba(56, 189, 248, 0.55)")
-      .pathStroke(1.1)
-      .pathDashLength(0.8)
-      .pathDashGap(0.2)
-      .pathDashAnimateTime(0)
+      .pathColor((d) => d.color || "rgba(56, 189, 248, 0.7)")
+      .pathStroke(1.2)
+      .pathDashLength(0.35)
+      .pathDashGap(0.15)
+      .pathDashAnimateTime(4500)
       .pathLabel((d) => d.name)
       .pathTransitionDuration(0)
       // Solar terminator night hemisphere polygon
       .polygonCapColor(() => "rgba(2, 6, 23, 0.52)")
       .polygonSideColor(() => "rgba(0, 0, 0, 0)")
-      .polygonStrokeColor(() => "rgba(56, 189, 248, 0.35)")
+      .polygonStrokeColor(() => "rgba(56, 189, 248, 0.4)")
       .polygonAltitude(0.003)
       .polygonsTransitionDuration(0)
-      // Heatmap / scan cluster pulsing rings
+      // Live expanding radar pulse rings
+      .ringsData(AMBIENT_HUB_RINGS)
       .ringLat("lat")
       .ringLng("lng")
       .ringColor("color")
@@ -183,7 +283,7 @@ export default function MapView({
     controls.minDistance = 132;
     controls.maxDistance = 480;
     controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.35;
+    controls.autoRotateSpeed = 0.4;
 
     globe.pointOfView(WORLD_POV, 0);
     globeRef.current = globe;
@@ -209,12 +309,10 @@ export default function MapView({
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
-
     const imgUrl =
       globeSkin === "night"
         ? "https://unpkg.com/three-globe/example/img/earth-night.jpg"
         : "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg";
-
     globe.globeImageUrl(imgUrl);
   }, [globeSkin]);
 
@@ -248,22 +346,35 @@ export default function MapView({
     globe.pathsData(cables || []);
   }, [cables]);
 
-  // Scan heatmap ringsData
+  // Combine ambient radar rings + scan heatmap rings + #1 prediction ring
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
-    const rings = (heatmapPoints || []).map((pt) => ({
-      lat: pt.lat,
-      lng: pt.lon,
-      maxR: 4.5,
-      speed: 1.8,
-      period: 1200,
-      color: () => "rgba(16, 185, 129, 0.7)",
-    }));
+    const rings = [...AMBIENT_HUB_RINGS];
+    (heatmapPoints || []).forEach((pt) => {
+      rings.push({
+        lat: pt.lat,
+        lng: pt.lon,
+        maxR: 6.0,
+        speed: 2.4,
+        period: 1000,
+        color: () => "rgba(16, 185, 129, 0.9)",
+      });
+    });
+    if (predictions.length > 0) {
+      rings.push({
+        lat: predictions[0].lat,
+        lng: predictions[0].lon,
+        maxR: 7.5,
+        speed: 2.8,
+        period: 900,
+        color: () => "#38bdf8",
+      });
+    }
     globe.ringsData(rings);
-  }, [heatmapPoints]);
+  }, [heatmapPoints, predictions]);
 
-  // Update GPU points, minimal HTML markers, and arcs
+  // Update GPU points, HTML markers, labels (including live predicted place/capitals), and animated arcs
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
@@ -298,11 +409,35 @@ export default function MapView({
     });
     globe.htmlElementsData(markers);
 
+    // Extra dynamic labels for toggled capitals or hubs
+    const dynamicLabels = [...WORLD_LABELS];
+    capitals.forEach((c) => {
+      if (!WORLD_LABELS.some((l) => l.text === c.city.toUpperCase())) {
+        dynamicLabels.push({
+          text: c.city.toUpperCase(),
+          lat: c.lat,
+          lng: c.lon,
+          size: 0.44,
+          color: "#f4f4f5",
+        });
+      }
+    });
+    hubs.forEach((h) => {
+      dynamicLabels.push({
+        text: h.name.split("—")[0].trim(),
+        lat: h.lat,
+        lng: h.lon,
+        size: 0.34,
+        color: h.kind === "port" ? "#2dd4bf" : "#7dd3fc",
+      });
+    });
+    globe.labelsData(dynamicLabels);
+
     const gpuPoints = predictions.map((p) => ({
       lat: p.lat,
       lng: p.lon,
-      altitude: p.rank === 1 ? 0.22 : 0.06,
-      radius: p.rank === 1 ? 0.28 : 0.16,
+      altitude: p.rank === 1 ? 0.24 : 0.08,
+      radius: p.rank === 1 ? 0.3 : 0.18,
       color: p.rank === 1 ? "#38bdf8" : "#10b981",
       label: `#${p.rank} (${(p.probability * 100).toFixed(1)}%)`,
     }));
@@ -376,7 +511,12 @@ export default function MapView({
 
     globe.pointsData(gpuPoints);
 
-    const arcs = [...AMBIENT_ORBITS];
+    const arcs = AMBIENT_ORBITS.map((a, idx) => ({
+      ...a,
+      altitude: 0.16 + (idx % 3) * 0.08,
+      speed: 1700 + (idx % 4) * 450,
+    }));
+
     if (actual && predictions.length > 0) {
       arcs.push({
         startLat: predictions[0].lat,
@@ -384,6 +524,8 @@ export default function MapView({
         endLat: actual.lat,
         endLng: actual.lon,
         color: ["#38bdf8", "#10b981"],
+        altitude: 0.18,
+        speed: 1200,
       });
     }
     if (showConfidenceArcs && predictions.length > 1) {
@@ -393,7 +535,9 @@ export default function MapView({
           startLng: predictions[i].lon,
           endLat: predictions[i + 1].lat,
           endLng: predictions[i + 1].lon,
-          color: ["rgba(56,189,248,0.9)", "rgba(16,185,129,0.75)"],
+          color: ["rgba(56,189,248,0.95)", "rgba(16,185,129,0.8)"],
+          altitude: 0.15,
+          speed: 1400,
         });
       }
     }
