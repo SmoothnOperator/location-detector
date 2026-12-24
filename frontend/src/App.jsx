@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { motion, AnimatePresence } from "framer-motion";
 import {
   MapPin,
   Upload,
@@ -51,6 +52,8 @@ function formatUtc(date) {
 }
 
 const HISTORY_KEY = "geo_detector_history_v1";
+
+const springSnappy = { type: "spring", stiffness: 360, damping: 30 };
 
 export default function App() {
   const [showIntro, setShowIntro] = useState(true);
@@ -364,7 +367,11 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
-      {showIntro && <IntroSplash onFinish={() => setShowIntro(false)} />}
+      <AnimatePresence>
+        {showIntro && (
+          <IntroSplash key="intro" onFinish={() => setShowIntro(false)} />
+        )}
+      </AnimatePresence>
 
       {/* Full-viewport 3D Globe */}
       <MapView
@@ -384,51 +391,68 @@ export default function App() {
         className="fixed left-0 top-0 bottom-0 z-[1020] flex w-[52px] flex-col items-center justify-between border-r border-zinc-800 bg-zinc-950/95 py-3"
       >
         <div className="flex flex-col items-center gap-2">
-          {/* Brand emblem */}
-          <div
+          <motion.div
+            whileHover={{ rotate: 90 }}
+            transition={{ type: "spring", stiffness: 260, damping: 18 }}
             className="mb-2 flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-sky-400"
             title="GeoDetector"
           >
             <Compass className="h-4 w-4" />
-          </div>
+          </motion.div>
 
           {railTabs.map((t) => {
             const Icon = t.icon;
             const isActive = drawerOpen && activeTab === t.id;
             return (
-              <button
+              <motion.button
                 key={t.id}
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => selectTab(t.id)}
                 title={t.label}
-                className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
+                className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
                   isActive
-                    ? "bg-zinc-800 text-zinc-50 ring-1 ring-zinc-700"
+                    ? "text-zinc-50"
                     : "text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
                 }`}
               >
-                <Icon className="h-4 w-4" />
-                {t.badge !== null && t.badge !== undefined && (
-                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-semibold text-zinc-950">
-                    {t.badge}
-                  </span>
+                {isActive && (
+                  <motion.span
+                    layoutId="rail-active-pill"
+                    transition={springSnappy}
+                    className="absolute inset-0 rounded-lg bg-zinc-800 ring-1 ring-zinc-700"
+                  />
                 )}
-              </button>
+                <Icon className="relative z-10 h-4 w-4" />
+                {t.badge !== null && t.badge !== undefined && (
+                  <motion.span
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    transition={springSnappy}
+                    className="absolute -right-0.5 -top-0.5 z-20 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-semibold text-zinc-950"
+                  >
+                    {t.badge}
+                  </motion.span>
+                )}
+              </motion.button>
             );
           })}
         </div>
 
         <div className="flex flex-col items-center gap-2">
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.08 }}
+            whileTap={{ scale: 0.92 }}
             onClick={() => setShowIntro(true)}
             title="Replay intro"
             className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-900 hover:text-emerald-400"
           >
             <Play className="h-4 w-4" />
-          </button>
-          <button
+          </motion.button>
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.92 }}
             onClick={() => setDrawerOpen((v) => !v)}
             title={drawerOpen ? "Collapse drawer" : "Expand drawer"}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
@@ -438,562 +462,705 @@ export default function App() {
             ) : (
               <PanelLeftOpen className="h-4 w-4" />
             )}
-          </button>
+          </motion.button>
         </div>
       </nav>
 
-      {/* Collapsible Side Drawer */}
-      {drawerOpen && (
-        <aside className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col border-r border-zinc-800 bg-zinc-950/95">
-          {/* Drawer Header */}
-          <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold tracking-wide text-zinc-100">
-                {tabTitles[activeTab]}
-              </span>
-              {activeTab === "locate" && (
-                <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 ring-1 ring-zinc-800">
-                  WORLD
+      {/* Collapsible Side Drawer with slide animation */}
+      <AnimatePresence initial={false}>
+        {drawerOpen && (
+          <motion.aside
+            key="side-drawer"
+            initial={{ x: -350, opacity: 0.6 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: -350, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 320, damping: 32 }}
+            className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col border-r border-zinc-800 bg-zinc-950/95"
+          >
+            {/* Drawer Header */}
+            <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold tracking-wide text-zinc-100">
+                  {tabTitles[activeTab]}
                 </span>
-              )}
+                {activeTab === "locate" && (
+                  <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 ring-1 ring-zinc-800">
+                    WORLD
+                  </span>
+                )}
+              </div>
+              <motion.button
+                whileTap={{ scale: 0.88 }}
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="rounded p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                title="Close drawer"
+              >
+                <X className="h-4 w-4" />
+              </motion.button>
             </div>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="rounded p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
-              title="Close drawer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
 
-          {/* Drawer Content */}
-          <div className="slim-scroll flex-1 space-y-4 overflow-y-auto p-4">
-            {activeTab === "locate" && (
-              <>
-                {/* Upload zone */}
-                <label
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={handleDrop}
-                  className="group relative flex cursor-pointer flex-col items-center justify-center overflow-hidden rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 transition hover:border-zinc-500 hover:bg-zinc-900"
-                >
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => onFileSelected(e.target.files?.[0])}
-                  />
-                  {previewUrl ? (
-                    <div className="relative w-full">
-                      <img
-                        src={previewUrl}
-                        alt="Target preview"
-                        className="h-40 w-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          setFile(null);
-                          setPreviewUrl(null);
-                          setImageUrl("");
-                          setPredictions([]);
-                          setPlaceName("");
-                          setLandmarks([]);
-                          setExifInfo(null);
-                          setExifGps(null);
-                          setActual(null);
-                          setErrorKm(null);
-                        }}
-                        className="absolute right-2 top-2 rounded-md border border-zinc-700 bg-zinc-950/90 p-1 text-zinc-300 transition hover:border-rose-500/70 hover:text-rose-400"
-                        title="Remove image"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
-                      <Upload className="h-5 w-5 text-zinc-400 transition group-hover:text-zinc-200" />
-                      <div className="text-xs font-medium text-zinc-200">
-                        Drop image or click to upload
-                      </div>
-                      <div className="font-mono text-[10px] text-zinc-500">
-                        JPG · PNG · WEBP · Ctrl+V
-                      </div>
-                    </div>
-                  )}
-                </label>
-
-                {/* URL input */}
-                <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 focus-within:border-zinc-600">
-                  <Link2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                  <input
-                    type="url"
-                    value={imageUrl}
-                    onChange={(e) => {
-                      setImageUrl(e.target.value);
-                      if (e.target.value.trim()) {
-                        setFile(null);
-                        setPreviewUrl(e.target.value.trim());
-                      }
-                    }}
-                    placeholder="Or paste an image URL"
-                    className="w-full bg-transparent text-xs text-zinc-200 placeholder-zinc-500 outline-none"
-                  />
-                </div>
-
-                {/* Top-K */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-zinc-400">Candidate predictions</span>
-                    <span className="font-mono text-xs font-medium text-zinc-200">
-                      {topK}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="1"
-                    max="10"
-                    value={topK}
-                    onChange={(e) => setTopK(Number(e.target.value))}
-                    className="w-full accent-sky-400"
-                  />
-                </div>
-
-                {/* Primary CTA */}
-                <button
-                  type="button"
-                  onClick={handlePredict}
-                  disabled={loading}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-100 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Analyzing image...
-                    </>
-                  ) : (
-                    <>
-                      <Crosshair className="h-3.5 w-3.5" />
-                      Locate Photo
-                    </>
-                  )}
-                </button>
-
-                {/* Minimal KPI strip */}
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { label: "Top Conf", value: topConf },
-                    {
-                      label: "Error (km)",
-                      value: errorKm !== null ? errorKm : "—",
-                    },
-                    { label: "Device", value: device || "—" },
-                  ].map((k) => (
-                    <div
-                      key={k.label}
-                      className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2"
+            {/* Animated Tab Content */}
+            <div className="slim-scroll flex-1 overflow-y-auto p-4">
+              <AnimatePresence mode="wait">
+                {activeTab === "locate" && (
+                  <motion.div
+                    key="tab-locate"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-4"
+                  >
+                    {/* Upload zone with animated laser scan overlay */}
+                    <label
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={handleDrop}
+                      className="group relative flex cursor-pointer flex-col items-center justify-center overflow-hidden rounded-lg border border-dashed border-zinc-700 bg-zinc-900/50 transition hover:border-zinc-500 hover:bg-zinc-900"
                     >
-                      <div className="text-[10px] text-zinc-500">{k.label}</div>
-                      <div className="mt-0.5 truncate font-mono text-xs font-semibold text-zinc-100">
-                        {k.value}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => onFileSelected(e.target.files?.[0])}
+                      />
+                      {previewUrl ? (
+                        <div className="relative h-40 w-full overflow-hidden">
+                          <motion.img
+                            initial={{ scale: 1.05, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ duration: 0.3 }}
+                            src={previewUrl}
+                            alt="Target preview"
+                            className="h-full w-full object-cover"
+                          />
+                          {loading && (
+                            <div className="pointer-events-none absolute inset-0 bg-zinc-950/35">
+                              <div className="scan-laser-line" />
+                            </div>
+                          )}
+                          <motion.button
+                            whileTap={{ scale: 0.88 }}
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              setFile(null);
+                              setPreviewUrl(null);
+                              setImageUrl("");
+                              setPredictions([]);
+                              setPlaceName("");
+                              setLandmarks([]);
+                              setExifInfo(null);
+                              setExifGps(null);
+                              setActual(null);
+                              setErrorKm(null);
+                            }}
+                            className="absolute right-2 top-2 rounded-md border border-zinc-700 bg-zinc-950/90 p-1 text-zinc-300 transition hover:border-rose-500/70 hover:text-rose-400"
+                            title="Remove image"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </motion.button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
+                          <motion.div
+                            animate={{ y: [0, -3, 0] }}
+                            transition={{
+                              duration: 2.6,
+                              repeat: Infinity,
+                              ease: "easeInOut",
+                            }}
+                          >
+                            <Upload className="h-5 w-5 text-zinc-400 transition group-hover:text-sky-400" />
+                          </motion.div>
+                          <div className="text-xs font-medium text-zinc-200">
+                            Drop image or click to upload
+                          </div>
+                          <div className="font-mono text-[10px] text-zinc-500">
+                            JPG · PNG · WEBP · Ctrl+V
+                          </div>
+                        </div>
+                      )}
+                    </label>
 
-                {errorMsg && (
-                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                    {errorMsg}
-                  </div>
-                )}
-
-                {/* Detected location */}
-                {placeName && (
-                  <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2.5">
-                    <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                      Estimated Location
+                    {/* URL input */}
+                    <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 transition focus-within:border-zinc-600">
+                      <Link2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                      <input
+                        type="url"
+                        value={imageUrl}
+                        onChange={(e) => {
+                          setImageUrl(e.target.value);
+                          if (e.target.value.trim()) {
+                            setFile(null);
+                            setPreviewUrl(e.target.value.trim());
+                          }
+                        }}
+                        placeholder="Or paste an image URL"
+                        className="w-full bg-transparent text-xs text-zinc-200 placeholder-zinc-500 outline-none"
+                      />
                     </div>
-                    <div className="mt-1 text-sm font-medium text-emerald-300">
-                      {placeName}
-                    </div>
-                  </div>
-                )}
 
-                {/* Distance error card */}
-                {errorKm !== null && (
-                  <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2.5">
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wider text-zinc-500">
-                        Distance Error
-                      </div>
-                      <div className="font-mono text-lg font-semibold text-zinc-100">
-                        {errorKm.toLocaleString()}{" "}
-                        <span className="text-xs font-normal text-zinc-400">
-                          km
+                    {/* Top-K */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-zinc-400">
+                          Candidate predictions
+                        </span>
+                        <span className="font-mono text-xs font-medium text-zinc-200">
+                          {topK}
                         </span>
                       </div>
-                    </div>
-                    <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                      {getTier(errorKm)}
-                    </span>
-                  </div>
-                )}
-
-                {/* Ranked results */}
-                {predictions.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-                        <MapPin className="h-3.5 w-3.5 text-sky-400" />
-                        Predictions
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => exportReport("json")}
-                          className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100"
-                        >
-                          <Download className="h-2.5 w-2.5" />
-                          JSON
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => exportReport("csv")}
-                          className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100"
-                        >
-                          <Download className="h-2.5 w-2.5" />
-                          CSV
-                        </button>
-                      </div>
+                      <input
+                        type="range"
+                        min="1"
+                        max="10"
+                        value={topK}
+                        onChange={(e) => setTopK(Number(e.target.value))}
+                        className="w-full accent-sky-400"
+                      />
                     </div>
 
-                    <div className="space-y-1.5">
-                      {predictions.map((p) => {
-                        const pct = p.probability * 100;
-                        const isTop = p.rank === 1;
-                        return (
-                          <div
-                            key={p.rank}
-                            onClick={() => setSelectedRank(p.rank)}
-                            className={`cursor-pointer rounded-lg border p-2.5 transition ${
-                              isTop
-                                ? "border-sky-500/40 bg-sky-500/5"
-                                : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${
-                                    isTop
-                                      ? "bg-sky-400 text-zinc-950"
-                                      : "bg-zinc-800 text-zinc-300"
-                                  }`}
-                                >
-                                  {p.rank}
-                                </span>
-                                <span className="truncate font-mono text-xs text-zinc-200">
-                                  {p.lat.toFixed(4)}, {p.lon.toFixed(4)}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-0.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    copyCoords(p);
-                                  }}
-                                  className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                                  title="Copy coordinates"
-                                >
-                                  {copiedRank === p.rank ? (
-                                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                                <a
-                                  href={p.google_maps_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-                                  title="Open in Google Maps"
-                                >
-                                  <ExternalLink className="h-3.5 w-3.5" />
-                                </a>
-                              </div>
+                    {/* Primary CTA */}
+                    <motion.button
+                      whileHover={{ scale: 1.015 }}
+                      whileTap={{ scale: 0.975 }}
+                      type="button"
+                      onClick={handlePredict}
+                      disabled={loading}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-100 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {loading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Analyzing image...
+                        </>
+                      ) : (
+                        <>
+                          <Crosshair className="h-3.5 w-3.5" />
+                          Locate Photo
+                        </>
+                      )}
+                    </motion.button>
+
+                    {/* KPI strip */}
+                    <div className="grid grid-cols-3 gap-2">
+                      {[
+                        { label: "Top Conf", value: topConf },
+                        {
+                          label: "Error (km)",
+                          value: errorKm !== null ? errorKm : "—",
+                        },
+                        { label: "Device", value: gpuName || device || "—" },
+                      ].map((k, idx) => (
+                        <motion.div
+                          key={k.label}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ delay: idx * 0.05 }}
+                          className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2"
+                        >
+                          <div className="text-[10px] text-zinc-500">
+                            {k.label}
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-xs font-semibold text-zinc-100">
+                            {k.value}
+                          </div>
+                        </motion.div>
+                      ))}
+                    </div>
+
+                    <AnimatePresence>
+                      {errorMsg && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+                        >
+                          {errorMsg}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Detected location */}
+                    <AnimatePresence>
+                      {placeName && (
+                        <motion.div
+                          key={placeName}
+                          initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={springSnappy}
+                          className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2.5"
+                        >
+                          <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                            Estimated Location
+                          </div>
+                          <div className="mt-1 text-sm font-medium text-emerald-300">
+                            {placeName}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Distance error card */}
+                    <AnimatePresence>
+                      {errorKm !== null && (
+                        <motion.div
+                          initial={{ opacity: 0, scale: 0.96 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0 }}
+                          transition={springSnappy}
+                          className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2.5"
+                        >
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                              Distance Error
                             </div>
-                            <div className="mt-2 flex items-center gap-2">
-                              <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
-                                <div
-                                  className="h-full rounded-full transition-all"
-                                  style={{
-                                    width: `${Math.max(4, Math.min(100, pct))}%`,
-                                    backgroundColor: isTop
-                                      ? "#38bdf8"
-                                      : "#10b981",
-                                  }}
-                                />
-                              </div>
-                              <span className="font-mono text-[10px] text-zinc-400">
-                                {pct.toFixed(1)}%
+                            <div className="font-mono text-lg font-semibold text-zinc-100">
+                              {errorKm.toLocaleString()}{" "}
+                              <span className="text-xs font-normal text-zinc-400">
+                                km
                               </span>
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Nearby Landmarks */}
-                {landmarks.length > 0 && (
-                  <div className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 p-3">
-                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-                      <Landmark className="h-3.5 w-3.5 text-zinc-500" />
-                      Nearby Landmarks (10 km)
-                    </div>
-                    <div className="space-y-1">
-                      {landmarks.map((lm, i) => (
-                        <div
-                          key={i}
-                          className="flex items-center justify-between gap-2 text-xs"
-                        >
-                          <span className="truncate text-zinc-200">
-                            {lm.name}
+                          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                            {getTier(errorKm)}
                           </span>
-                          <span className="shrink-0 font-mono text-[9px] uppercase text-zinc-500">
-                            {lm.kind}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Ranked results with staggered reveals & animated bars */}
+                    {predictions.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                            <MapPin className="h-3.5 w-3.5 text-sky-400" />
+                            Predictions
                           </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* EXIF Metadata */}
-                {exifInfo && (
-                  <div className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 p-3">
-                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-                      <Camera className="h-3.5 w-3.5 text-zinc-500" />
-                      Image Metadata
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-zinc-300">
-                      <div>
-                        <span className="text-zinc-500">RES </span>
-                        {exifInfo.resolution || "N/A"}
-                      </div>
-                      <div>
-                        <span className="text-zinc-500">GPS </span>
-                        {exifGps ? "Embedded" : "None"}
-                      </div>
-                      {exifInfo.camera && (
-                        <div className="col-span-2 truncate">
-                          <span className="text-zinc-500">CAM </span>
-                          {exifInfo.camera}
-                        </div>
-                      )}
-                      {exifInfo.datetime && (
-                        <div className="col-span-2 truncate">
-                          <span className="text-zinc-500">DATE </span>
-                          {exifInfo.datetime}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-            {activeTab === "layers" && (
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <div className="text-[11px] font-medium text-zinc-400">
-                    Live Data Feeds
-                  </div>
-                  {[
-                    {
-                      id: "earthquakes",
-                      label: "USGS Earthquakes (M4.5+)",
-                      desc: "Past 24h seismic events",
-                      icon: Activity,
-                      count: layerData.earthquakes.length,
-                      accent: "text-amber-400",
-                    },
-                    {
-                      id: "satellites",
-                      label: "ISS Live Position",
-                      desc: "Real-time orbital telemetry",
-                      icon: Satellite,
-                      count: layerData.satellites.length,
-                      accent: "text-sky-400",
-                    },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    const active = Boolean(activeLayers[item.id]);
-                    const isBusy = Boolean(layerLoading[item.id]);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleToggleLayer(item.id)}
-                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left transition ${
-                          active
-                            ? "border-sky-500/40 bg-sky-500/10"
-                            : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-700"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Icon className={`h-4 w-4 shrink-0 ${item.accent}`} />
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-zinc-100">
-                              {item.label}
-                            </div>
-                            <div className="truncate text-[10px] text-zinc-500">
-                              {item.desc}
-                            </div>
+                          <div className="flex items-center gap-1">
+                            <motion.button
+                              whileTap={{ scale: 0.92 }}
+                              type="button"
+                              onClick={() => exportReport("json")}
+                              className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100"
+                            >
+                              <Download className="h-2.5 w-2.5" />
+                              JSON
+                            </motion.button>
+                            <motion.button
+                              whileTap={{ scale: 0.92 }}
+                              type="button"
+                              onClick={() => exportReport("csv")}
+                              className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400 transition hover:border-zinc-600 hover:text-zinc-100"
+                            >
+                              <Download className="h-2.5 w-2.5" />
+                              CSV
+                            </motion.button>
                           </div>
                         </div>
-                        <span className="ml-2 shrink-0 font-mono text-[10px] font-semibold text-zinc-400">
-                          {isBusy ? "..." : active ? item.count : "OFF"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
 
-                <div className="space-y-2 border-t border-zinc-800 pt-4">
-                  <div className="text-[11px] font-medium text-zinc-400">
-                    Globe Surface
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { id: "day", label: "Day", icon: Sun },
-                      { id: "night", label: "Night", icon: Moon },
-                    ].map((s) => {
-                      const Icon = s.icon;
-                      const active = globeSkin === s.id;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => setGlobeSkin(s.id)}
-                          className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium transition ${
-                            active
-                              ? "border-zinc-600 bg-zinc-800 text-zinc-50"
-                              : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                          {s.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
+                        <div className="space-y-1.5">
+                          {predictions.map((p, idx) => {
+                            const pct = p.probability * 100;
+                            const isTop = p.rank === 1;
+                            return (
+                              <motion.div
+                                key={`${p.rank}-${p.lat}`}
+                                initial={{ opacity: 0, x: -12 }}
+                                animate={{ opacity: 1, x: 0 }}
+                                transition={{
+                                  duration: 0.25,
+                                  delay: idx * 0.055,
+                                }}
+                                whileHover={{ x: 3 }}
+                                onClick={() => setSelectedRank(p.rank)}
+                                className={`cursor-pointer rounded-lg border p-2.5 transition-colors ${
+                                  isTop
+                                    ? "border-sky-500/40 bg-sky-500/5"
+                                    : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <span
+                                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${
+                                        isTop
+                                          ? "bg-sky-400 text-zinc-950"
+                                          : "bg-zinc-800 text-zinc-300"
+                                      }`}
+                                    >
+                                      {p.rank}
+                                    </span>
+                                    <span className="truncate font-mono text-xs text-zinc-200">
+                                      {p.lat.toFixed(4)}, {p.lon.toFixed(4)}
+                                    </span>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    <motion.button
+                                      whileTap={{ scale: 0.85 }}
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        copyCoords(p);
+                                      }}
+                                      className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                                      title="Copy coordinates"
+                                    >
+                                      {copiedRank === p.rank ? (
+                                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                      ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                      )}
+                                    </motion.button>
+                                    <a
+                                      href={p.google_maps_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                                      title="Open in Google Maps"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                    </a>
+                                  </div>
+                                </div>
+                                <div className="mt-2 flex items-center gap-2">
+                                  <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                                    <motion.div
+                                      initial={{ width: 0 }}
+                                      animate={{
+                                        width: `${Math.max(
+                                          4,
+                                          Math.min(100, pct)
+                                        )}%`,
+                                      }}
+                                      transition={{
+                                        duration: 0.65,
+                                        delay: 0.1 + idx * 0.06,
+                                        ease: "easeOut",
+                                      }}
+                                      className="h-full rounded-full"
+                                      style={{
+                                        backgroundColor: isTop
+                                          ? "#38bdf8"
+                                          : "#10b981",
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="font-mono text-[10px] text-zinc-400">
+                                    {pct.toFixed(1)}%
+                                  </span>
+                                </div>
+                              </motion.div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
-            {activeTab === "history" && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-zinc-400">
-                    Saved Scans ({history.length})
-                  </span>
-                  {history.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHistory([]);
-                        localStorage.removeItem(HISTORY_KEY);
-                        pushLog("Cleared scan history");
-                      }}
-                      className="text-[11px] text-zinc-500 transition hover:text-rose-400"
-                    >
-                      Clear all
-                    </button>
-                  )}
-                </div>
-
-                {history.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
-                    No scans yet. Locate a photo to save it here.
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {history.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setPredictions(item.predictions);
-                          setPlaceName(item.label);
-                          setErrorKm(item.errorKm ?? null);
-                          setActiveTab("locate");
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-3 py-2 text-left transition hover:border-zinc-700 hover:bg-zinc-900"
+                    {/* Nearby Landmarks */}
+                    {landmarks.length > 0 && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 p-3"
                       >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-zinc-200">
-                            {item.label}
+                        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                          <Landmark className="h-3.5 w-3.5 text-zinc-500" />
+                          Nearby Landmarks (10 km)
+                        </div>
+                        <div className="space-y-1">
+                          {landmarks.map((lm, i) => (
+                            <motion.div
+                              key={i}
+                              initial={{ opacity: 0, x: -6 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={{ delay: i * 0.04 }}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="truncate text-zinc-200">
+                                {lm.name}
+                              </span>
+                              <span className="shrink-0 font-mono text-[9px] uppercase text-zinc-500">
+                                {lm.kind}
+                              </span>
+                            </motion.div>
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {/* EXIF Metadata */}
+                    {exifInfo && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 p-3"
+                      >
+                        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                          <Camera className="h-3.5 w-3.5 text-zinc-500" />
+                          Image Metadata
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-zinc-300">
+                          <div>
+                            <span className="text-zinc-500">RES </span>
+                            {exifInfo.resolution || "N/A"}
                           </div>
-                          {item.errorKm !== null && (
-                            <div className="font-mono text-[10px] text-emerald-400">
-                              Error: {item.errorKm} km
+                          <div>
+                            <span className="text-zinc-500">GPS </span>
+                            {exifGps ? "Embedded" : "None"}
+                          </div>
+                          {exifInfo.camera && (
+                            <div className="col-span-2 truncate">
+                              <span className="text-zinc-500">CAM </span>
+                              {exifInfo.camera}
+                            </div>
+                          )}
+                          {exifInfo.datetime && (
+                            <div className="col-span-2 truncate">
+                              <span className="text-zinc-500">DATE </span>
+                              {exifInfo.datetime}
                             </div>
                           )}
                         </div>
-                        <span className="ml-2 shrink-0 font-mono text-[10px] text-zinc-500">
-                          {item.ts}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                      </motion.div>
+                    )}
+                  </motion.div>
                 )}
-              </div>
-            )}
 
-            {activeTab === "log" && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-zinc-400">
-                    Session Events
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setLogs([])}
-                    className="text-[11px] text-zinc-500 transition hover:text-zinc-200"
+                {activeTab === "layers" && (
+                  <motion.div
+                    key="tab-layers"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-4"
                   >
-                    Clear
-                  </button>
-                </div>
-                <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
-                  {logs.length === 0 ? (
-                    <span className="text-zinc-500">No events logged.</span>
-                  ) : (
-                    logs.map((line, i) => (
-                      <div key={i} className="break-words">
-                        {line}
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-medium text-zinc-400">
+                        Live Data Feeds
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </aside>
-      )}
+                      {[
+                        {
+                          id: "earthquakes",
+                          label: "USGS Earthquakes (M4.5+)",
+                          desc: "Past 24h seismic events",
+                          icon: Activity,
+                          count: layerData.earthquakes.length,
+                          accent: "text-amber-400",
+                        },
+                        {
+                          id: "satellites",
+                          label: "ISS Live Position",
+                          desc: "Real-time orbital telemetry",
+                          icon: Satellite,
+                          count: layerData.satellites.length,
+                          accent: "text-sky-400",
+                        },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        const active = Boolean(activeLayers[item.id]);
+                        const isBusy = Boolean(layerLoading[item.id]);
+                        return (
+                          <motion.button
+                            key={item.id}
+                            whileHover={{ scale: 1.01 }}
+                            whileTap={{ scale: 0.98 }}
+                            type="button"
+                            onClick={() => handleToggleLayer(item.id)}
+                            className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                              active
+                                ? "border-sky-500/40 bg-sky-500/10"
+                                : "border-zinc-800 bg-zinc-900/50 hover:border-zinc-700"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <Icon
+                                className={`h-4 w-4 shrink-0 ${item.accent}`}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-medium text-zinc-100">
+                                  {item.label}
+                                </div>
+                                <div className="truncate text-[10px] text-zinc-500">
+                                  {item.desc}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="ml-2 shrink-0 font-mono text-[10px] font-semibold text-zinc-400">
+                              {isBusy ? "..." : active ? item.count : "OFF"}
+                            </span>
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-2 border-t border-zinc-800 pt-4">
+                      <div className="text-[11px] font-medium text-zinc-400">
+                        Globe Surface
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          { id: "day", label: "Day", icon: Sun },
+                          { id: "night", label: "Night", icon: Moon },
+                        ].map((s) => {
+                          const Icon = s.icon;
+                          const active = globeSkin === s.id;
+                          return (
+                            <motion.button
+                              key={s.id}
+                              whileTap={{ scale: 0.96 }}
+                              type="button"
+                              onClick={() => setGlobeSkin(s.id)}
+                              className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium transition-colors ${
+                                active
+                                  ? "border-zinc-600 bg-zinc-800 text-zinc-50"
+                                  : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5" />
+                              {s.label}
+                            </motion.button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+
+                {activeTab === "history" && (
+                  <motion.div
+                    key="tab-history"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-zinc-400">
+                        Saved Scans ({history.length})
+                      </span>
+                      {history.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHistory([]);
+                            localStorage.removeItem(HISTORY_KEY);
+                            pushLog("Cleared scan history");
+                          }}
+                          className="text-[11px] text-zinc-500 transition hover:text-rose-400"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+
+                    {history.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
+                        No scans yet. Locate a photo to save it here.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {history.map((item, idx) => (
+                          <motion.button
+                            key={item.id}
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: idx * 0.04 }}
+                            whileHover={{ x: 2 }}
+                            whileTap={{ scale: 0.985 }}
+                            type="button"
+                            onClick={() => {
+                              setPredictions(item.predictions);
+                              setPlaceName(item.label);
+                              setErrorKm(item.errorKm ?? null);
+                              setActiveTab("locate");
+                            }}
+                            className="flex w-full items-center justify-between rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-3 py-2 text-left transition-colors hover:border-zinc-700 hover:bg-zinc-900"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-zinc-200">
+                                {item.label}
+                              </div>
+                              {item.errorKm !== null && (
+                                <div className="font-mono text-[10px] text-emerald-400">
+                                  Error: {item.errorKm} km
+                                </div>
+                              )}
+                            </div>
+                            <span className="ml-2 shrink-0 font-mono text-[10px] text-zinc-500">
+                              {item.ts}
+                            </span>
+                          </motion.button>
+                        ))}
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+
+                {activeTab === "log" && (
+                  <motion.div
+                    key="tab-log"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-zinc-400">
+                        Session Events
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLogs([])}
+                        className="text-[11px] text-zinc-500 transition hover:text-zinc-200"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+                      {logs.length === 0 ? (
+                        <span className="text-zinc-500">No events logged.</span>
+                      ) : (
+                        logs.map((line, i) => (
+                          <motion.div
+                            key={`${i}-${line}`}
+                            initial={{ opacity: 0, x: -4 }}
+                            animate={{ opacity: 1, x: 0 }}
+                            transition={{ duration: 0.18 }}
+                            className="break-words"
+                          >
+                            {line}
+                          </motion.div>
+                        ))
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       {/* Minimal Top Floating Status Bar */}
-      <div
-        className={`pointer-events-none fixed top-3 right-3 z-[1000] flex items-center gap-2 transition-all ${
-          drawerOpen ? "left-[404px]" : "left-[64px]"
-        }`}
+      <motion.div
+        animate={{ left: drawerOpen ? 404 : 64 }}
+        transition={{ type: "spring", stiffness: 320, damping: 32 }}
+        className="pointer-events-none fixed top-3 right-3 z-[1000] flex items-center gap-2"
       >
         <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs shadow-lg">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <motion.span
+            animate={{ opacity: [1, 0.35, 1] }}
+            transition={{ duration: 2, repeat: Infinity }}
+            className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+          />
           <span className="font-semibold text-zinc-100">GeoDetector</span>
           {device && (
             <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 ring-1 ring-zinc-800">
@@ -1010,8 +1177,9 @@ export default function App() {
             ].map((s) => {
               const Icon = s.icon;
               return (
-                <button
+                <motion.button
                   key={s.id}
+                  whileTap={{ scale: 0.94 }}
                   type="button"
                   onClick={() => setGlobeSkin(s.id)}
                   className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
@@ -1022,7 +1190,7 @@ export default function App() {
                 >
                   <Icon className="h-3 w-3" />
                   {s.label}
-                </button>
+                </motion.button>
               );
             })}
           </div>
@@ -1031,16 +1199,16 @@ export default function App() {
             {clock}
           </div>
         </div>
-      </div>
+      </motion.div>
 
       {/* Subtle bottom-left interaction hint */}
-      <div
-        className={`pointer-events-none fixed bottom-4 z-[1000] hidden rounded-md border border-zinc-800 bg-zinc-950/85 px-2.5 py-1 font-mono text-[10px] text-zinc-500 transition-all md:block ${
-          drawerOpen ? "left-[408px]" : "left-[68px]"
-        }`}
+      <motion.div
+        animate={{ left: drawerOpen ? 408 : 68 }}
+        transition={{ type: "spring", stiffness: 320, damping: 32 }}
+        className="pointer-events-none fixed bottom-4 z-[1000] hidden rounded-md border border-zinc-800 bg-zinc-950/85 px-2.5 py-1 font-mono text-[10px] text-zinc-500 md:block"
       >
         Click globe to drop actual pin · Ctrl+V to paste image
-      </div>
+      </motion.div>
     </div>
   );
 }

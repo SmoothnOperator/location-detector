@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { motion } from "framer-motion";
 
 export default function IntroSplash({ onFinish }) {
   const [progress, setProgress] = useState(0);
@@ -31,7 +32,7 @@ export default function IntroSplash({ onFinish }) {
 
   useEffect(() => {
     if (!fading) return;
-    const t = setTimeout(() => onFinish?.(), 450);
+    const t = setTimeout(() => onFinish?.(), 420);
     return () => clearTimeout(t);
   }, [fading, onFinish]);
 
@@ -51,16 +52,25 @@ export default function IntroSplash({ onFinish }) {
       : "READY";
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 1 }}
+      animate={{ opacity: fading ? 0 : 1, scale: fading ? 1.03 : 1 }}
+      transition={{ duration: 0.4, ease: "easeInOut" }}
       onClick={dismiss}
-      className={`intro-splash ${fading ? "intro-splash-fade" : ""}`}
+      className="intro-splash"
+      style={{ pointerEvents: fading ? "none" : "auto" }}
       role="dialog"
       aria-label="GeoDetector Intro"
     >
       <div className="intro-grid-bg" />
 
       <div className="intro-center">
-        <div className="intro-logo-wrap">
+        <motion.div
+          initial={{ scale: 0.72, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ type: "spring", stiffness: 180, damping: 18 }}
+          className="intro-logo-wrap"
+        >
           <div className="intro-ring-outer" />
           <div className="intro-ring-inner" />
           <div className="intro-core">
@@ -77,48 +87,54 @@ export default function IntroSplash({ onFinish }) {
                 fill="rgba(24, 24, 27, 0.5)"
               />
               <circle cx="60" cy="60" r="28" stroke="#f4f4f5" strokeWidth="1.5" />
-              <ellipse
-                cx="60"
-                cy="60"
-                rx="13"
-                ry="28"
-                stroke="#71717a"
-                strokeWidth="1"
-              />
-              <ellipse
-                cx="60"
-                cy="60"
-                rx="28"
-                ry="10"
-                stroke="#71717a"
-                strokeWidth="1"
-              />
+              <ellipse cx="60" cy="60" rx="13" ry="28" stroke="#71717a" strokeWidth="1" />
+              <ellipse cx="60" cy="60" rx="28" ry="10" stroke="#71717a" strokeWidth="1" />
               <path
                 d="M60 22V32M60 88V98M22 60H32M88 60H98"
                 stroke="#38bdf8"
                 strokeWidth="1.5"
                 strokeLinecap="round"
               />
-              <path
+              <motion.path
+                initial={{ pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={{ duration: 0.9, delay: 0.15, ease: "easeOut" }}
                 d="M60 42C54.2 42 49.5 46.7 49.5 52.5C49.5 60 60 72 60 72C60 72 70.5 60 70.5 52.5C70.5 46.7 65.8 42 60 42Z"
                 fill="rgba(16, 185, 129, 0.2)"
                 stroke="#10b981"
                 strokeWidth="1.6"
                 strokeLinejoin="round"
               />
-              <circle cx="60" cy="52.5" r="3.5" fill="#f4f4f5" />
+              <motion.circle
+                initial={{ scale: 0 }}
+                animate={{ scale: [0, 1.3, 1] }}
+                transition={{ duration: 0.5, delay: 0.5 }}
+                cx="60"
+                cy="52.5"
+                r="3.5"
+                fill="#f4f4f5"
+              />
             </svg>
           </div>
-        </div>
+        </motion.div>
 
-        <div>
+        <motion.div
+          initial={{ y: 14, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          transition={{ duration: 0.45, delay: 0.18 }}
+        >
           <h1 className="intro-title">GEODETECTOR</h1>
           <div className="intro-subtitle">
             VISUAL GEOLOCATION &amp; OSINT WORKSPACE
           </div>
-        </div>
+        </motion.div>
 
-        <div className="intro-progress-wrap">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.3 }}
+          className="intro-progress-wrap"
+        >
           <div className="intro-progress-track">
             <div
               className="intro-progress-fill"
@@ -129,9 +145,11 @@ export default function IntroSplash({ onFinish }) {
             <span>{statusText}</span>
             <span>{progress}%</span>
           </div>
-        </div>
+        </motion.div>
 
-        <button
+        <motion.button
+          whileHover={{ scale: 1.04 }}
+          whileTap={{ scale: 0.96 }}
           type="button"
           onClick={(e) => {
             e.stopPropagation();
@@ -140,8 +158,8 @@ export default function IntroSplash({ onFinish }) {
           className="intro-skip-btn"
         >
           SKIP [ESC]
-        </button>
+        </motion.button>
       </div>
-    </div>
+    </motion.div>
   );
 }

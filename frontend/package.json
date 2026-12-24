@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "framer-motion": "^15.0.3",
     "globe.gl": "^2.46.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.469.0",
