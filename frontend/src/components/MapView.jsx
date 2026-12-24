@@ -9,6 +9,69 @@ const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.15 };
 const ESRI_SATELLITE_TILE = (x, y, l) =>
   `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${l}/${y}/${x}`;
 
+// High-DPI Google Earth Classic label sprite generator (Roboto + Roboto Italic for oceans)
+const _labelTexCache = new Map();
+function createEarthLabelSprite(d) {
+  const isOcean = d.text.includes("OCEAN");
+  const key = `${d.text}|${d.color}|${isOcean ? 1 : 0}`;
+  let entry = _labelTexCache.get(key);
+  if (!entry) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const fontSize = isOcean ? 46 : 36;
+    const fontSpec = isOcean
+      ? `italic 400 ${fontSize}px "Roboto", system-ui, sans-serif`
+      : `500 ${fontSize}px "Roboto", system-ui, sans-serif`;
+    ctx.font = fontSpec;
+    const labelText = isOcean ? d.text.split("").join(" ") : d.text;
+    const padX = isOcean ? 18 : 30;
+    const textW = Math.ceil(ctx.measureText(labelText).width);
+    canvas.width = Math.max(64, textW + padX * 2);
+    canvas.height = isOcean ? 74 : 62;
+
+    ctx.font = fontSpec;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+
+    // Crisp subtle dark halo like Google Earth for readability over bright terrain & water
+    ctx.lineJoin = "round";
+    ctx.lineWidth = isOcean ? 4 : 6;
+    ctx.strokeStyle = isOcean ? "rgba(2, 6, 23, 0.55)" : "rgba(2, 6, 23, 0.85)";
+    ctx.strokeText(labelText, canvas.width / 2, canvas.height / 2);
+
+    ctx.fillStyle = isOcean ? "rgba(203, 213, 225, 0.78)" : d.color || "#f4f4f5";
+    ctx.fillText(labelText, canvas.width / 2, canvas.height / 2);
+
+    if (!isOcean) {
+      // Tiny Google Earth city dot
+      ctx.beginPath();
+      ctx.arc(14, canvas.height / 2, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = d.color || "#ffffff";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(2, 6, 23, 0.9)";
+      ctx.stroke();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.anisotropy = 4;
+    entry = { texture, aspect: canvas.width / canvas.height };
+    _labelTexCache.set(key, entry);
+  }
+
+  const mat = new THREE.SpriteMaterial({
+    map: entry.texture,
+    transparent: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  const h = (d.size || 0.5) * (isOcean ? 6.2 : 4.2);
+  sprite.scale.set(h * entry.aspect, h, 1);
+  return sprite;
+}
+
 // Native WebGL text labels across all continents & oceans (rendered on GPU canvas — crisp & smooth)
 const WORLD_LABELS = [
   // Asia
@@ -210,16 +273,15 @@ export default function MapView({
           onMapClickRef.current(lat, lng);
         }
       })
-      // Native GPU city, capital & ocean names across the globe
-      .labelsData(WORLD_LABELS)
-      .labelLat("lat")
-      .labelLng("lng")
-      .labelText("text")
-      .labelSize("size")
-      .labelDotRadius((d) => (d.text.includes("OCEAN") ? 0 : 0.28))
-      .labelColor("color")
-      .labelResolution(2)
-      .labelAltitude(0.012)
+      // Crisp Google Earth Classic Roboto / Roboto Italic sprites (zero blocky 3D mesh text)
+      .customLayerData(WORLD_LABELS)
+      .customThreeObject((d) => createEarthLabelSprite(d))
+      .customThreeObjectUpdate((obj, d) => {
+        Object.assign(
+          obj.position,
+          globe.getCoords(d.lat, d.lng, d.text.includes("OCEAN") ? 0.01 : 0.018)
+        );
+      })
       // GPU-instanced points
       .pointLat("lat")
       .pointLng("lng")
@@ -510,7 +572,7 @@ export default function MapView({
         color: h.kind === "port" ? "#2dd4bf" : "#7dd3fc",
       });
     });
-    globe.labelsData(dynamicLabels);
+    globe.customLayerData(dynamicLabels);
 
     const gpuPoints = predictions.map((p) => ({
       lat: p.lat,
