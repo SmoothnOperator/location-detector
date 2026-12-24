@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
+import DecryptedText from "./reactbits/DecryptedText.jsx";
+import ShinyText from "./reactbits/ShinyText.jsx";
 
 export default function IntroSplash({ onFinish }) {
   const [progress, setProgress] = useState(0);
@@ -123,9 +125,14 @@ export default function IntroSplash({ onFinish }) {
           animate={{ y: 0, opacity: 1 }}
           transition={{ duration: 0.45, delay: 0.18 }}
         >
-          <h1 className="intro-title">GEODETECTOR</h1>
+          <h1 className="intro-title">
+            <DecryptedText text="GEODETECTOR" speed={42} maxIterations={12} />
+          </h1>
           <div className="intro-subtitle">
-            VISUAL GEOLOCATION &amp; OSINT WORKSPACE
+            <ShinyText
+              text="VISUAL GEOLOCATION & OSINT WORKSPACE"
+              speed={3.2}
+            />
           </div>
         </motion.div>
 

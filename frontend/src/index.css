@@ -330,3 +330,80 @@
     opacity: 0;
   }
 }
+
+/* ============================================================
+   React Bits Animations (ShinyText & StarBorder)
+   ============================================================ */
+.rb-shiny-text {
+  color: rgba(244, 244, 245, 0.72);
+  background: linear-gradient(
+    120deg,
+    rgba(255, 255, 255, 0) 38%,
+    rgba(255, 255, 255, 0.92) 50%,
+    rgba(255, 255, 255, 0) 62%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  display: inline-block;
+}
+
+.rb-shiny-animate {
+  animation: rb-shine 4s linear infinite;
+}
+
+@keyframes rb-shine {
+  0% {
+    background-position: 120%;
+  }
+  100% {
+    background-position: -120%;
+  }
+}
+
+.rb-star-border {
+  position: relative;
+  border-radius: 0.55rem;
+  overflow: hidden;
+  padding: 1px;
+  background: rgba(39, 39, 42, 0.9);
+}
+
+.rb-star-glow-top,
+.rb-star-glow-bottom {
+  position: absolute;
+  width: 240%;
+  height: 160%;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.rb-star-glow-top {
+  top: -70%;
+  left: -140%;
+  animation: rb-star-move-top linear infinite alternate;
+}
+
+.rb-star-glow-bottom {
+  bottom: -70%;
+  right: -140%;
+  animation: rb-star-move-bottom linear infinite alternate;
+}
+
+@keyframes rb-star-move-top {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(65%);
+  }
+}
+
+@keyframes rb-star-move-bottom {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-65%);
+  }
+}

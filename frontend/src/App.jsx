@@ -27,6 +27,12 @@ import {
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
+import ClickSpark from "./components/reactbits/ClickSpark.jsx";
+import DecryptedText from "./components/reactbits/DecryptedText.jsx";
+import ShinyText from "./components/reactbits/ShinyText.jsx";
+import SpotlightCard from "./components/reactbits/SpotlightCard.jsx";
+import CountUp from "./components/reactbits/CountUp.jsx";
+import StarBorder from "./components/reactbits/StarBorder.jsx";
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0088;
@@ -366,7 +372,8 @@ export default function App() {
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
+    <ClickSpark sparkColor="#38bdf8" sparkSize={8} sparkRadius={18} sparkCount={8}>
+      <div className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
       <AnimatePresence>
         {showIntro && (
           <IntroSplash key="intro" onFinish={() => setShowIntro(false)} />
@@ -621,53 +628,62 @@ export default function App() {
                       />
                     </div>
 
-                    {/* Primary CTA */}
-                    <motion.button
-                      whileHover={{ scale: 1.015 }}
-                      whileTap={{ scale: 0.975 }}
-                      type="button"
-                      onClick={handlePredict}
-                      disabled={loading}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-100 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {loading ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Analyzing image...
-                        </>
-                      ) : (
-                        <>
-                          <Crosshair className="h-3.5 w-3.5" />
-                          Locate Photo
-                        </>
-                      )}
-                    </motion.button>
+                    {/* Primary CTA wrapped in React Bits StarBorder */}
+                    <StarBorder color="#38bdf8" speed="4.5s">
+                      <motion.button
+                        whileHover={{ scale: 1.01 }}
+                        whileTap={{ scale: 0.98 }}
+                        type="button"
+                        onClick={handlePredict}
+                        disabled={loading}
+                        className="flex w-full items-center justify-center gap-2 rounded-[7px] bg-zinc-950 py-2.5 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-900 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {loading ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                            <ShinyText text="Analyzing image..." speed={2.2} />
+                          </>
+                        ) : (
+                          <>
+                            <Crosshair className="h-3.5 w-3.5 text-sky-400" />
+                            <ShinyText text="Locate Photo" speed={3.8} />
+                          </>
+                        )}
+                      </motion.button>
+                    </StarBorder>
 
-                    {/* KPI strip */}
+                    {/* KPI strip with SpotlightCard & CountUp */}
                     <div className="grid grid-cols-3 gap-2">
-                      {[
-                        { label: "Top Conf", value: topConf },
-                        {
-                          label: "Error (km)",
-                          value: errorKm !== null ? errorKm : "—",
-                        },
-                        { label: "Device", value: gpuName || device || "—" },
-                      ].map((k, idx) => (
-                        <motion.div
-                          key={k.label}
-                          initial={{ opacity: 0, y: 8 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ delay: idx * 0.05 }}
-                          className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2"
-                        >
-                          <div className="text-[10px] text-zinc-500">
-                            {k.label}
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-xs font-semibold text-zinc-100">
-                            {k.value}
-                          </div>
-                        </motion.div>
-                      ))}
+                      <SpotlightCard className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2">
+                        <div className="text-[10px] text-zinc-500">Top Conf</div>
+                        <div className="mt-0.5 truncate font-mono text-xs font-semibold text-zinc-100">
+                          {predictions[0] ? (
+                            <CountUp
+                              to={predictions[0].probability * 100}
+                              decimals={1}
+                              suffix="%"
+                            />
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </SpotlightCard>
+                      <SpotlightCard className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2">
+                        <div className="text-[10px] text-zinc-500">Error (km)</div>
+                        <div className="mt-0.5 truncate font-mono text-xs font-semibold text-zinc-100">
+                          {errorKm !== null ? (
+                            <CountUp to={errorKm} decimals={1} />
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </SpotlightCard>
+                      <SpotlightCard className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2">
+                        <div className="text-[10px] text-zinc-500">Device</div>
+                        <div className="mt-0.5 truncate font-mono text-xs font-semibold text-zinc-100">
+                          {gpuName || device || "—"}
+                        </div>
+                      </SpotlightCard>
                     </div>
 
                     <AnimatePresence>
@@ -698,7 +714,11 @@ export default function App() {
                             Estimated Location
                           </div>
                           <div className="mt-1 text-sm font-medium text-emerald-300">
-                            {placeName}
+                            <DecryptedText
+                              text={placeName}
+                              speed={26}
+                              maxIterations={12}
+                            />
                           </div>
                         </motion.div>
                       )}
@@ -719,7 +739,7 @@ export default function App() {
                               Distance Error
                             </div>
                             <div className="font-mono text-lg font-semibold text-zinc-100">
-                              {errorKm.toLocaleString()}{" "}
+                              <CountUp to={errorKm} decimals={2} />{" "}
                               <span className="text-xs font-normal text-zinc-400">
                                 km
                               </span>
@@ -777,12 +797,20 @@ export default function App() {
                                 }}
                                 whileHover={{ x: 3 }}
                                 onClick={() => setSelectedRank(p.rank)}
-                                className={`cursor-pointer rounded-lg border p-2.5 transition-colors ${
-                                  isTop
-                                    ? "border-sky-500/40 bg-sky-500/5"
-                                    : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
-                                }`}
+                                className="cursor-pointer"
                               >
+                                <SpotlightCard
+                                  spotlightColor={
+                                    isTop
+                                      ? "rgba(56, 189, 248, 0.18)"
+                                      : "rgba(16, 185, 129, 0.14)"
+                                  }
+                                  className={`rounded-lg border p-2.5 transition-colors ${
+                                    isTop
+                                      ? "border-sky-500/40 bg-sky-500/5"
+                                      : "border-zinc-800/90 bg-zinc-900/50 hover:border-zinc-700"
+                                  }`}
+                                >
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex min-w-0 items-center gap-2">
                                     <span
@@ -854,6 +882,7 @@ export default function App() {
                                     {pct.toFixed(1)}%
                                   </span>
                                 </div>
+                                </SpotlightCard>
                               </motion.div>
                             );
                           })}
@@ -1210,5 +1239,6 @@ export default function App() {
         Click globe to drop actual pin · Ctrl+V to paste image
       </motion.div>
     </div>
+    </ClickSpark>
   );
 }
