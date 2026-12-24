@@ -101,7 +101,7 @@ export default function MapView({
     controls.maxDistance = 520;
     controls.autoRotate = false;
 
-    globe.pointOfView(INDIA_POV, 900);
+    globe.pointOfView(WORLD_POV, 900);
     globeRef.current = globe;
 
     const handleResize = () => {
@@ -251,16 +251,11 @@ export default function MapView({
         </button>
         <button
           type="button"
-          onClick={() =>
-            globeRef.current?.pointOfView(
-              region === "india" ? INDIA_POV : WORLD_POV,
-              900
-            )
-          }
+          onClick={() => globeRef.current?.pointOfView(WORLD_POV, 900)}
           className="cyber-panel flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold text-[#00ff88] transition hover:brightness-125"
           title="Reset view"
         >
-          IN
+          RST
         </button>
       </div>
     </div>

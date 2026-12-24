@@ -51,7 +51,7 @@ export default function App() {
   const [file, setFile] = useState(null);
   const [imageUrl, setImageUrl] = useState("");
   const [previewUrl, setPreviewUrl] = useState(null);
-  const [region, setRegion] = useState("india");
+  const [region, setRegion] = useState("world");
   const [topK, setTopK] = useState(5);
   const [predictions, setPredictions] = useState([]);
   const [placeName, setPlaceName] = useState("");
@@ -73,7 +73,7 @@ export default function App() {
   });
   const [logs, setLogs] = useState([
     "> [SYS_INIT] GEO-LOCATOR COMMAND HUD v1.0 READY",
-    "> [SECTOR] INDIA BOUNDING BOX [6.5N-35.5N, 68.0E-97.5E]",
+    "> [SECTOR] GLOBAL COORDINATE GRID ACTIVE [WORLD]",
   ]);
 
   const pushLog = useCallback((line) => {
@@ -386,7 +386,7 @@ export default function App() {
               GEO-DETECTOR HUD
             </h1>
             <p className="font-mono text-[10px] text-slate-400">
-              INDIA-FIRST VISUAL GEOLOCATION
+              GLOBAL VISUAL GEOLOCATION
             </p>
           </div>
         </div>
@@ -458,34 +458,6 @@ export default function App() {
             placeholder="Or paste image URL..."
             className="w-full bg-transparent text-[11px] text-slate-200 placeholder-slate-600 outline-none"
           />
-        </div>
-
-        {/* Region Toggle */}
-        <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#050912]/80 p-1 font-mono">
-          <button
-            type="button"
-            onClick={() => setRegion("india")}
-            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-[11px] font-bold tracking-wider transition ${
-              region === "india"
-                ? "cyber-accent-bg"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Compass className="h-3.5 w-3.5" />
-            INDIA
-          </button>
-          <button
-            type="button"
-            onClick={() => setRegion("world")}
-            className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-[11px] font-bold tracking-wider transition ${
-              region === "world"
-                ? "cyber-accent-bg"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            WORLD
-          </button>
         </div>
 
         {/* Top-K Slider */}
