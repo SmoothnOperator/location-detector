@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import Globe from "globe.gl";
+import * as THREE from "three";
 import { Plus, Minus, RotateCcw, Pause, Play } from "lucide-react";
 
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.15 };
@@ -157,6 +158,8 @@ export default function MapView({
 }) {
   const containerRef = useRef(null);
   const globeRef = useRef(null);
+  const cloudsRef = useRef(null);
+  const cloudsRafRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
   const [autoRotate, setAutoRotate] = React.useState(true);
 
@@ -184,9 +187,12 @@ export default function MapView({
       .globeImageUrl(
         "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg"
       )
+      .bumpImageUrl(
+        "https://unpkg.com/three-globe/example/img/earth-topology.png"
+      )
       .showAtmosphere(true)
-      .atmosphereColor("#38bdf8")
-      .atmosphereAltitude(0.16)
+      .atmosphereColor("#60a5fa")
+      .atmosphereAltitude(0.18)
       .showGraticules(true)
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
@@ -272,8 +278,53 @@ export default function MapView({
 
     const renderer = globe.renderer();
     if (renderer) {
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     }
+
+    // Photorealistic ocean reflections, raised terrain, and sunlight shading
+    const globeMat = globe.globeMaterial();
+    globeMat.bumpScale = 8;
+    const loader = new THREE.TextureLoader();
+    loader.load(
+      "https://unpkg.com/three-globe/example/img/earth-water.png",
+      (waterTex) => {
+        globeMat.specularMap = waterTex;
+        globeMat.specular = new THREE.Color("#3b82f6");
+        globeMat.shininess = 22;
+      }
+    );
+
+    // Directional sunlight + cool space fill light for genuine spherical depth
+    const scene = globe.scene();
+    const sunLight = new THREE.DirectionalLight(0xfff7ed, 1.25);
+    sunLight.position.set(220, 120, 180);
+    scene.add(sunLight);
+
+    // Translucent drifting 3D cloud layer (lightweight 32x32 sphere)
+    const cloudRadius = globe.getGlobeRadius() * 1.011;
+    loader.load(
+      "https://unpkg.com/three-globe/example/img/earth-clouds.png",
+      (cloudsTex) => {
+        const clouds = new THREE.Mesh(
+          new THREE.SphereGeometry(cloudRadius, 32, 32),
+          new THREE.MeshPhongMaterial({
+            map: cloudsTex,
+            transparent: true,
+            opacity: globeSkin === "night" ? 0.12 : 0.36,
+            depthWrite: false,
+          })
+        );
+        scene.add(clouds);
+        cloudsRef.current = clouds;
+        const spinClouds = () => {
+          if (cloudsRef.current) {
+            cloudsRef.current.rotation.y += 0.00022;
+          }
+          cloudsRafRef.current = requestAnimationFrame(spinClouds);
+        };
+        spinClouds();
+      }
+    );
 
     const controls = globe.controls();
     controls.enableDamping = true;
@@ -298,6 +349,8 @@ export default function MapView({
 
     return () => {
       window.removeEventListener("resize", handleResize);
+      if (cloudsRafRef.current) cancelAnimationFrame(cloudsRafRef.current);
+      cloudsRef.current = null;
       globeRef.current = null;
       if (containerRef.current) {
         containerRef.current.innerHTML = "";
@@ -314,6 +367,9 @@ export default function MapView({
         ? "https://unpkg.com/three-globe/example/img/earth-night.jpg"
         : "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg";
     globe.globeImageUrl(imgUrl);
+    if (cloudsRef.current) {
+      cloudsRef.current.material.opacity = globeSkin === "night" ? 0.12 : 0.36;
+    }
   }, [globeSkin]);
 
   // Toggle continuous slow globe rotation
