@@ -1,8 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import Globe from "globe.gl";
-import * as THREE from "three";
 
-const INDIA_POV = { lat: 22.5, lng: 79.0, altitude: 1.15 };
+const INDIA_POV = { lat: 22.5, lng: 79.0, altitude: 1.25 };
 const WORLD_POV = { lat: 20.0, lng: 20.0, altitude: 2.3 };
 
 const THEME_COLORS = {
@@ -10,12 +9,6 @@ const THEME_COLORS = {
   amber: { accent: "#ffaa00", green: "#ffd700" },
   matrix: { accent: "#00ff66", green: "#00ff66" },
 };
-
-const ORBITAL_SCAN_ARCS = [
-  { startLat: 8, startLng: 68, endLat: 34, endLng: 96 },
-  { startLat: 34, startLng: 70, endLat: 10, endLng: 94 },
-  { startLat: 22, startLng: 65, endLat: 22, endLng: 99 },
-];
 
 export default function MapView({
   region,
@@ -29,8 +22,6 @@ export default function MapView({
 }) {
   const containerRef = useRef(null);
   const globeRef = useRef(null);
-  const cloudsRef = useRef(null);
-  const rafRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
   const palette = THEME_COLORS[theme] || THEME_COLORS.default;
 
@@ -38,7 +29,7 @@ export default function MapView({
     onMapClickRef.current = onMapClick;
   }, [onMapClick]);
 
-  // Initialize 3D Globe once
+  // Initialize ultra-smooth lightweight 3D Globe once
   useEffect(() => {
     if (!containerRef.current || globeRef.current) return;
 
@@ -52,65 +43,34 @@ export default function MapView({
       .globeImageUrl(
         "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg"
       )
-      .bumpImageUrl(
-        "https://unpkg.com/three-globe/example/img/earth-topology.png"
-      )
-      .backgroundImageUrl(
-        "https://unpkg.com/three-globe/example/img/night-sky.png"
-      )
       .showAtmosphere(true)
       .atmosphereColor(palette.accent)
-      .atmosphereAltitude(0.16)
+      .atmosphereAltitude(0.14)
       .showGraticules(false)
-      // Clicking the globe drops a ground-truth pin
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
           onMapClickRef.current(lat, lng);
         }
       })
-      // Vertical 3D target-lock beam (pointsData pillar)
+      // Lightweight vertical target-lock beam
       .pointLat("lat")
       .pointLng("lng")
       .pointColor("color")
       .pointAltitude("altitude")
       .pointRadius("radius")
-      // Pulsing radar rings at predicted locations
-      .ringLat("lat")
-      .ringLng("lng")
-      .ringColor("color")
-      .ringMaxRadius("maxR")
-      .ringPropagationSpeed("speed")
-      .ringRepeatPeriod("period")
-      // 3D arc lines (prediction <-> actual + orbital scan arcs)
+      .pointsTransitionDuration(300)
+      // Arc line between #1 prediction and actual pin
       .arcStartLat("startLat")
       .arcStartLng("startLng")
       .arcEndLat("endLat")
       .arcEndLng("endLng")
       .arcColor("color")
       .arcAltitude(0.14)
-      .arcStroke(0.65)
+      .arcStroke(0.6)
       .arcDashLength(0.5)
       .arcDashGap(0.3)
       .arcDashAnimateTime(1500)
-      // Lightweight flat country border outlines (no heavy 3D side walls)
-      .polygonCapColor((feat) => {
-        const isIndia =
-          feat?.properties?.ADMIN === "India" ||
-          feat?.properties?.name === "India" ||
-          feat?.properties?.ISO_A3 === "IND";
-        return isIndia ? "rgba(0, 240, 255, 0.08)" : "rgba(0, 0, 0, 0)";
-      })
-      .polygonSideColor(() => "rgba(0, 0, 0, 0)")
-      .polygonStrokeColor((feat) => {
-        const isIndia =
-          feat?.properties?.ADMIN === "India" ||
-          feat?.properties?.name === "India" ||
-          feat?.properties?.ISO_A3 === "IND";
-        return isIndia ? palette.accent : "rgba(0, 240, 255, 0.22)";
-      })
-      .polygonAltitude(0.002)
-      .polygonsTransitionDuration(0)
-      // Crisp HTML markers on the globe surface
+      // Crisp lightweight HTML markers
       .htmlElementsData([])
       .htmlLat("lat")
       .htmlLng("lng")
@@ -128,53 +88,20 @@ export default function MapView({
         return el;
       });
 
-    // Specular ocean reflection using earth-water mask
-    const globeMaterial = globe.globeMaterial();
-    globeMaterial.bumpScale = 6;
-    new THREE.TextureLoader().load(
-      "https://unpkg.com/three-globe/example/img/earth-water.png",
-      (texture) => {
-        globeMaterial.specularMap = texture;
-        globeMaterial.specular = new THREE.Color("#2b4f7c");
-        globeMaterial.shininess = 18;
-      }
-    );
-
-    // Force 1x pixel ratio for locked 60 FPS smooth rotation/zoom on laptop GPUs
+    // Lock pixel ratio at 1 for silky-smooth zero-lag rendering
     const renderer = globe.renderer();
     if (renderer) {
       renderer.setPixelRatio(1);
     }
 
-    // Fetch only India's border polygon for crisp outline at near-zero GPU cost
-    fetch(
-      "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson"
-    )
-      .then((res) => res.json())
-      .then((countries) => {
-        const india = (countries.features || []).filter(
-          (f) =>
-            f.properties?.ADMIN === "India" ||
-            f.properties?.name === "India" ||
-            f.properties?.ISO_A3 === "IND"
-        );
-        if (india.length > 0 && globeRef.current) {
-          globeRef.current.polygonsData(india);
-        }
-      })
-      .catch(() => {
-        // Silently ignore if offline
-      });
-
-    // Enable smooth Google-Earth-style zoom and drag
     const controls = globe.controls();
     controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.minDistance = 110;
-    controls.maxDistance = 550;
+    controls.dampingFactor = 0.12;
+    controls.minDistance = 115;
+    controls.maxDistance = 520;
     controls.autoRotate = false;
 
-    globe.pointOfView(INDIA_POV, 1200);
+    globe.pointOfView(INDIA_POV, 900);
     globeRef.current = globe;
 
     const handleResize = () => {
@@ -187,16 +114,14 @@ export default function MapView({
 
     return () => {
       window.removeEventListener("resize", handleResize);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
       globeRef.current = null;
-      cloudsRef.current = null;
       if (containerRef.current) {
         containerRef.current.innerHTML = "";
       }
     };
   }, []);
 
-  // Switch Day / Night Earth texture & theme accent
+  // Switch Day / Night Earth texture & accent color
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
@@ -206,24 +131,17 @@ export default function MapView({
         ? "https://unpkg.com/three-globe/example/img/earth-night.jpg"
         : "https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg";
 
-    globe
-      .globeImageUrl(imgUrl)
-      .atmosphereColor(palette.accent)
-      .polygonStrokeColor(() => palette.accent);
-
-    if (cloudsRef.current) {
-      cloudsRef.current.material.opacity = globeSkin === "night" ? 0.16 : 0.35;
-    }
+    globe.globeImageUrl(imgUrl).atmosphereColor(palette.accent);
   }, [globeSkin, palette.accent]);
 
   // Re-center when switching region with no predictions
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe || predictions.length > 0) return;
-    globe.pointOfView(region === "india" ? INDIA_POV : WORLD_POV, 1400);
+    globe.pointOfView(region === "india" ? INDIA_POV : WORLD_POV, 1000);
   }, [region, predictions.length]);
 
-  // Update markers, pulsing rings, target-lock beam, and arcs
+  // Update markers, target beam, and arc
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
@@ -247,75 +165,50 @@ export default function MapView({
     }
     globe.htmlElementsData(markers);
 
-    // Vertical glowing 3D pillar at #1 prediction (target-lock beam)
     const pillars = predictions.map((p) => ({
       lat: p.lat,
       lng: p.lon,
-      altitude: p.rank === 1 ? 0.28 : 0.06 + (1 / p.rank) * 0.06,
-      radius: p.rank === 1 ? 0.32 : 0.16,
+      altitude: p.rank === 1 ? 0.25 : 0.06,
+      radius: p.rank === 1 ? 0.3 : 0.16,
       color: p.rank === 1 ? palette.accent : palette.green,
     }));
     globe.pointsData(pillars);
 
-    const rings = predictions.map((p) => ({
-      lat: p.lat,
-      lng: p.lon,
-      maxR: p.rank === 1 ? 6 : 3,
-      speed: p.rank === 1 ? 2.6 : 1.5,
-      period: p.rank === 1 ? 850 : 1400,
-      color: () => (p.rank === 1 ? palette.accent : palette.green),
-    }));
-    if (actual) {
-      rings.push({
-        lat: actual.lat,
-        lng: actual.lon,
-        maxR: 5,
-        speed: 2,
-        period: 1100,
-        color: () => palette.green,
-      });
-    }
-    globe.ringsData(rings);
-
-    const arcs = [];
-    if (loading) {
-      ORBITAL_SCAN_ARCS.forEach((a) => {
-        arcs.push({ ...a, color: [palette.accent, palette.green] });
-      });
-    }
-    if (actual && predictions.length > 0) {
-      arcs.push({
-        startLat: predictions[0].lat,
-        startLng: predictions[0].lon,
-        endLat: actual.lat,
-        endLng: actual.lon,
-        color: [palette.accent, palette.green],
-      });
-    }
+    const arcs =
+      actual && predictions.length > 0
+        ? [
+            {
+              startLat: predictions[0].lat,
+              startLng: predictions[0].lon,
+              endLat: actual.lat,
+              endLng: actual.lon,
+              color: [palette.accent, palette.green],
+            },
+          ]
+        : [];
     globe.arcsData(arcs);
 
-    // Smooth Google-Earth fly-in zoom to #1 prediction
     if (predictions.length > 0 && !loading) {
       globe.pointOfView(
         {
           lat: predictions[0].lat,
           lng: predictions[0].lon,
-          altitude: region === "india" ? 0.42 : 0.72,
+          altitude: region === "india" ? 0.48 : 0.78,
         },
-        1800
+        1200
       );
     }
   }, [predictions, actual, region, loading, palette.accent, palette.green]);
 
-  // Fly to a specific selected prediction when clicked in sidebar
+  // Fly to a specific selected prediction
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe || !selectedRank) return;
     const target = predictions.find((p) => p.rank === selectedRank);
     if (target) {
       globe.pointOfView(
-        { lat: target.lat, lng: target.lon, altitude: 0.32 },
-        1400
+        { lat: target.lat, lng: target.lon, altitude: 0.36 },
+        1000
       );
     }
   }, [selectedRank, predictions]);
@@ -324,13 +217,19 @@ export default function MapView({
     const globe = globeRef.current;
     if (!globe) return;
     const pov = globe.pointOfView();
-    const nextAlt = Math.max(0.14, Math.min(3.2, pov.altitude * factor));
-    globe.pointOfView({ ...pov, altitude: nextAlt }, 450);
+    const nextAlt = Math.max(0.16, Math.min(3.0, pov.altitude * factor));
+    globe.pointOfView({ ...pov, altitude: nextAlt }, 350);
   };
 
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
+
+      {/* Zero-lag evolving cyber circuit rings (pure CSS GPU transform) */}
+      <div className="circuit-ring-wrap">
+        <div className="circuit-ring" />
+        <div className="circuit-ring-inner" />
+      </div>
 
       {/* Crisp Google-Earth-style zoom controls */}
       <div className="fixed bottom-4 right-4 z-[1000] flex flex-col gap-1.5 font-mono">
@@ -355,7 +254,7 @@ export default function MapView({
           onClick={() =>
             globeRef.current?.pointOfView(
               region === "india" ? INDIA_POV : WORLD_POV,
-              1200
+              900
             )
           }
           className="cyber-panel flex h-9 w-9 items-center justify-center rounded-lg text-[10px] font-bold text-[#00ff88] transition hover:brightness-125"

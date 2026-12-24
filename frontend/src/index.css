@@ -216,3 +216,49 @@
 .leaflet-container {
   background: #050912;
 }
+
+/* Lightweight pure-CSS evolving cyber circuit ring (zero WebGL cost) */
+.circuit-ring-wrap {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.circuit-ring {
+  width: min(72vmin, 640px);
+  height: min(72vmin, 640px);
+  border-radius: 9999px;
+  border: 1px dashed var(--border-glow);
+  opacity: 0.45;
+  animation: circuit-spin 48s linear infinite;
+  will-change: transform;
+}
+
+.circuit-ring-inner {
+  position: absolute;
+  width: min(64vmin, 560px);
+  height: min(64vmin, 560px);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  border-top-color: var(--accent);
+  border-bottom-color: var(--green);
+  opacity: 0.35;
+  animation: circuit-spin-rev 32s linear infinite;
+  will-change: transform;
+}
+
+@keyframes circuit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes circuit-spin-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
