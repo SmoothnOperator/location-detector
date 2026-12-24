@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import DecryptedText from "./reactbits/DecryptedText.jsx";
 import ShinyText from "./reactbits/ShinyText.jsx";
+import LightTunnel from "./reactbits/LightTunnel.jsx";
 
 export default function IntroSplash({ onFinish }) {
   const [progress, setProgress] = useState(0);
@@ -11,7 +12,7 @@ export default function IntroSplash({ onFinish }) {
 
   useEffect(() => {
     const start = performance.now();
-    const duration = 2200;
+    const duration = 3000;
     let frameId;
     let endTimer;
 
@@ -65,6 +66,41 @@ export default function IntroSplash({ onFinish }) {
       aria-label="GeoDetector Intro"
     >
       <div className="intro-grid-bg" />
+
+      {/* React Bits LightTunnel backdrop rushing inward toward the logo */}
+      <div className="pointer-events-none absolute inset-0 opacity-85">
+        <LightTunnel
+          cableColor="#ffffff"
+          pulseColor="#ffffff"
+          cableCount={56}
+          pulseDensity={0.5}
+          flowDirection="inward"
+          mouseInteraction
+          clickSurge
+          tunnelColor="#ffffff"
+          tunnelOpacity={0}
+          speed={0.1}
+          pulseSpeed={2}
+          pulseLength={0.28}
+          pulseBlend={0.6}
+          pulseWidth={1}
+          thickness={0.35}
+          rimWidth={0.15}
+          waviness={0.3}
+          sway={0.5}
+          bend={0.4}
+          glow={1}
+          size={1}
+          fadeNear={0.5}
+          fadeFar={2}
+          brightness={1}
+          colorVariance
+          grain={false}
+          mouseStrength={0.1}
+          intro
+          lightMode={false}
+        />
+      </div>
 
       <div className="intro-center">
         <motion.div
