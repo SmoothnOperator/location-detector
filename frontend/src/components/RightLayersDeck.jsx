@@ -5,7 +5,9 @@ import {
   Anchor,
   Building2,
   Cable,
+  Check,
   ChevronDown,
+  CloudRain,
   CloudSun,
   Flame,
   GitBranch,
@@ -14,21 +16,37 @@ import {
   Plane,
   Radar,
   Satellite,
+  Share2,
+  Ship,
   Sun,
+  Video,
+  Wind,
 } from "lucide-react";
 import AnimatedList from "./reactbits/AnimatedList.jsx";
 
 const springSnappy = { type: "spring", stiffness: 360, damping: 32 };
+
+const LAYER_PRESETS = [
+  { id: "disasters", label: "Disasters" },
+  { id: "airsea", label: "Air & Sea" },
+  { id: "full", label: "Full OSINT" },
+  { id: "clear", label: "Clear" },
+];
 
 export default function RightLayersDeck({
   activeLayers,
   layerData,
   layerLoading,
   onToggleLayer,
+  onApplyPreset,
+  onCopyShareUrl,
+  shareCopied = false,
+  aisConfigured = false,
   heatmapCount,
   confidenceArcCount,
   globeSkin,
   onChangeGlobeSkin,
+  rainFrameCount = 0,
 }) {
   const [openGroups, setOpenGroups] = useState({
     events: true,
@@ -51,7 +69,7 @@ export default function RightLayersDeck({
       title: "Live Events",
       dotColor: "bg-red-400",
       accentColor: "#f87171",
-      maxHeight: 240,
+      maxHeight: 280,
       items: [
         {
           id: "flights",
@@ -81,6 +99,13 @@ export default function RightLayersDeck({
           icon: <Newspaper className="h-3.5 w-3.5 text-purple-400" />,
           count: layerData.news.length,
         },
+        {
+          id: "cctv",
+          title: "CCTV Cams",
+          description: "Public directory",
+          icon: <Video className="h-3.5 w-3.5 text-emerald-400" />,
+          count: (layerData.cctv || []).length,
+        },
       ],
     },
     {
@@ -88,7 +113,7 @@ export default function RightLayersDeck({
       title: "Space & Infra",
       dotColor: "bg-sky-400",
       accentColor: "#38bdf8",
-      maxHeight: 240,
+      maxHeight: 280,
       items: [
         {
           id: "satellites",
@@ -96,6 +121,13 @@ export default function RightLayersDeck({
           description: "ISS + 6 orbits",
           icon: <Satellite className="h-3.5 w-3.5 text-sky-400" />,
           count: layerData.satellites.length,
+        },
+        {
+          id: "maritime",
+          title: "Maritime Lanes",
+          description: aisConfigured ? "AIS ready · Chokepoints" : "Curated chokepoints",
+          icon: <Ship className="h-3.5 w-3.5 text-teal-300" />,
+          count: (layerData.maritime || []).length,
         },
         {
           id: "cables",
@@ -125,8 +157,22 @@ export default function RightLayersDeck({
       title: "Overlays & View",
       dotColor: "bg-emerald-400",
       accentColor: "#10b981",
-      maxHeight: 210,
+      maxHeight: 260,
       items: [
+        {
+          id: "weather_grid",
+          title: "Wind Vectors",
+          description: "Open-Meteo live",
+          icon: <Wind className="h-3.5 w-3.5 text-sky-300" />,
+          count: (layerData.weather_grid || []).length,
+        },
+        {
+          id: "rainRadar",
+          title: "Rain Radar",
+          description: "RainViewer live",
+          icon: <CloudRain className="h-3.5 w-3.5 text-blue-400" />,
+          count: rainFrameCount > 0 ? `${rainFrameCount}f` : "LIVE",
+        },
         {
           id: "solarTerminator",
           title: "Solar Shadow",
@@ -153,7 +199,58 @@ export default function RightLayersDeck({
   ];
 
   return (
-    <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1000] flex w-[264px] flex-col gap-2.5 overflow-y-auto pr-0.5">
+    <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1000] flex w-[268px] flex-col gap-2 overflow-y-auto pr-0.5">
+      {/* Compact Presets & Shareable ?layers= Bar */}
+      {(onApplyPreset || onCopyShareUrl) && (
+        <motion.div
+          initial={{ opacity: 0, x: 16 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={springSnappy}
+          className="shrink-0 rounded-2xl border border-zinc-800/90 bg-zinc-950/92 p-2 shadow-xl"
+        >
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+              Presets
+            </span>
+            {onCopyShareUrl && (
+              <button
+                type="button"
+                onClick={onCopyShareUrl}
+                className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/70 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 transition hover:border-sky-500/50 hover:text-sky-300"
+                title="Copy shareable URL with active layers"
+              >
+                {shareCopied ? (
+                  <>
+                    <Check className="h-2.5 w-2.5 text-emerald-400" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-2.5 w-2.5" />
+                    Share
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {LAYER_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onApplyPreset?.(preset.id)}
+                className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
+                  preset.id === "clear"
+                    ? "border-zinc-800 bg-zinc-900/40 text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                    : "border-zinc-800 bg-zinc-900/70 text-zinc-200 hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-200"
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </motion.div>
+      )}
       {groups.map((group) => {
         const isOpen = openGroups[group.key];
         const activeCount = group.items.filter((i) => activeLayers[i.id]).length;

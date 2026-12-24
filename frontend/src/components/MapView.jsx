@@ -204,6 +204,83 @@ function buildNightPolygon(now = new Date()) {
   };
 }
 
+// RainViewer Web Mercator (4x4 zoom-2) -> Equirectangular canvas reprojection cache
+const _rainTextureCache = new Map();
+function buildRainTexture(frame) {
+  if (!frame?.host || !frame?.path) return Promise.resolve(null);
+  const key = `${frame.host}${frame.path}`;
+  if (_rainTextureCache.has(key)) return Promise.resolve(_rainTextureCache.get(key));
+
+  const z = 2;
+  const grid = 1 << z; // 4
+  const tileSize = 256;
+  const mercSize = grid * tileSize; // 1024
+  const outW = 1024;
+  const outH = 512;
+
+  const mercCanvas = document.createElement("canvas");
+  mercCanvas.width = mercSize;
+  mercCanvas.height = mercSize;
+  const mctx = mercCanvas.getContext("2d");
+
+  const jobs = [];
+  for (let x = 0; x < grid; x++) {
+    for (let y = 0; y < grid; y++) {
+      jobs.push(
+        new Promise((resolve) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => {
+            mctx.drawImage(img, x * tileSize, y * tileSize, tileSize, tileSize);
+            resolve(true);
+          };
+          img.onerror = () => resolve(false);
+          img.src = `${frame.host}${frame.path}/${tileSize}/${z}/${x}/${y}/2/1_1.png`;
+        })
+      );
+    }
+  }
+
+  return Promise.all(jobs).then(() => {
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const octx = outCanvas.getContext("2d");
+
+    for (let ey = 0; ey < outH; ey++) {
+      const latDeg = 90 - ((ey + 0.5) / outH) * 180;
+      if (latDeg > 85.0511 || latDeg < -85.0511) continue;
+      const latRad = (latDeg * Math.PI) / 180;
+      const mercY =
+        (1 - Math.log(Math.tan(Math.PI / 4 + latRad / 2)) / Math.PI) / 2;
+      const sy = Math.min(mercSize - 1, Math.max(0, Math.floor(mercY * mercSize)));
+      octx.drawImage(mercCanvas, 0, sy, mercSize, 1, 0, ey, outW, 1);
+    }
+
+    const tex = new THREE.CanvasTexture(outCanvas);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+
+    // Keep cache compact (max 14 frames)
+    if (_rainTextureCache.size >= 14) {
+      const oldestKey = _rainTextureCache.keys().next().value;
+      const oldTex = _rainTextureCache.get(oldestKey);
+      oldTex?.dispose?.();
+      _rainTextureCache.delete(oldestKey);
+    }
+    _rainTextureCache.set(key, tex);
+    return tex;
+  });
+}
+
+function windColor(kmh) {
+  const speed = Number(kmh) || 0;
+  if (speed > 30) return ["rgba(245, 158, 11, 0.35)", "#f59e0b"];
+  if (speed >= 15) return ["rgba(16, 185, 129, 0.35)", "#10b981"];
+  return ["rgba(56, 189, 248, 0.32)", "#38bdf8"];
+}
+
 export default function MapView({
   predictions,
   actual,
@@ -219,6 +296,11 @@ export default function MapView({
   cables = [],
   hubs = [],
   capitals = [],
+  maritime = [],
+  cctv = [],
+  weatherGrid = [],
+  rainFrame = null,
+  onSelectCctv = null,
   heatmapPoints = [],
   showSolarTerminator = false,
   showConfidenceArcs = false,
@@ -231,9 +313,11 @@ export default function MapView({
   const containerRef = useRef(null);
   const globeRef = useRef(null);
   const cloudsRef = useRef(null);
+  const rainMeshRef = useRef(null);
   const cloudsRafRef = useRef(null);
   const skinRef = useRef(globeSkin);
   const onMapClickRef = useRef(onMapClick);
+  const onSelectCctvRef = useRef(onSelectCctv);
   const [autoRotate, setAutoRotate] = React.useState(true);
 
   useEffect(() => {
@@ -243,6 +327,10 @@ export default function MapView({
   useEffect(() => {
     onMapClickRef.current = onMapClick;
   }, [onMapClick]);
+
+  useEffect(() => {
+    onSelectCctvRef.current = onSelectCctv;
+  }, [onSelectCctv]);
 
   // Initialize lively 3D Globe filled with names, radar rings, arcs & orbital grid
   useEffect(() => {
@@ -302,10 +390,10 @@ export default function MapView({
       .arcEndLat("endLat")
       .arcEndLng("endLng")
       .arcColor("color")
-      .arcAltitude((d) => d.altitude || 0.22)
-      .arcStroke(0.6)
-      .arcDashLength(0.45)
-      .arcDashGap(0.28)
+      .arcAltitude((d) => d.altitude ?? 0.22)
+      .arcStroke((d) => d.stroke ?? 0.6)
+      .arcDashLength((d) => d.dashLen ?? 0.45)
+      .arcDashGap((d) => d.dashGap ?? 0.28)
       .arcDashAnimateTime((d) => d.speed || 2200)
       // Animated submarine fiber cables with flowing pulse
       .pathPoints("coords")
@@ -344,6 +432,12 @@ export default function MapView({
           const isIss = d.name?.includes("ISS");
           const border = isIss ? "#38bdf8" : "#a1a1aa";
           el.innerHTML = `<div style="padding:1px 5px;border-radius:4px;background:#09090b;border:1px solid ${border};color:#e4e4e7;font-family:ui-monospace,monospace;font-size:8px;font-weight:600;white-space:nowrap;" title="${d.label}">${d.short}</div>`;
+        } else if (d.type === "cctv") {
+          el.innerHTML = `<button type="button" style="padding:1px 5px;border-radius:4px;background:#052e16;border:1px solid #10b981;color:#6ee7b7;font-family:ui-monospace,monospace;font-size:8px;font-weight:700;white-space:nowrap;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.6);" title="${d.label}">CAM</button>`;
+          el.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            onSelectCctvRef.current?.(d.cam);
+          });
         } else if (d.rank === 1) {
           el.innerHTML = `<div class="pulse-pin" title="#1 Prediction (${d.pct}%)"><div class="ring"></div><div class="core"></div></div>`;
         } else {
@@ -377,6 +471,21 @@ export default function MapView({
     const sunLight = new THREE.DirectionalLight(0xfff7ed, 1.25);
     sunLight.position.set(220, 120, 180);
     scene.add(sunLight);
+
+    // Translucent RainViewer radar overlay sphere (aligned to three-globe's prime meridian)
+    const rainRadius = globe.getGlobeRadius() * 1.007;
+    const rainMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(rainRadius, 48, 32),
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      })
+    );
+    rainMesh.rotation.y = -Math.PI / 2;
+    rainMesh.visible = false;
+    scene.add(rainMesh);
+    rainMeshRef.current = rainMesh;
 
     // Translucent drifting 3D cloud layer (lightweight 32x32 sphere)
     const cloudRadius = globe.getGlobeRadius() * 1.011;
@@ -437,6 +546,7 @@ export default function MapView({
       window.removeEventListener("resize", handleResize);
       if (cloudsRafRef.current) cancelAnimationFrame(cloudsRafRef.current);
       cloudsRef.current = null;
+      rainMeshRef.current = null;
       globeRef.current = null;
       if (containerRef.current) {
         containerRef.current.innerHTML = "";
@@ -461,6 +571,32 @@ export default function MapView({
         .showGraticules(false);
     }
   }, [globeSkin]);
+
+  // Live RainViewer radar overlay sphere update
+  useEffect(() => {
+    const mesh = rainMeshRef.current;
+    if (!mesh) return;
+    if (!rainFrame?.path) {
+      mesh.visible = false;
+      return;
+    }
+    let cancelled = false;
+    buildRainTexture(rainFrame)
+      .then((tex) => {
+        if (cancelled || !rainMeshRef.current || !tex) return;
+        rainMeshRef.current.material.map = tex;
+        rainMeshRef.current.material.needsUpdate = true;
+        rainMeshRef.current.visible = true;
+      })
+      .catch(() => {
+        if (!cancelled && rainMeshRef.current) {
+          rainMeshRef.current.visible = false;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rainFrame]);
 
   // Toggle continuous slow globe rotation
   useEffect(() => {
@@ -571,9 +707,19 @@ export default function MapView({
         label: `${sat.name} (${sat.altitude_km} km alt · ${sat.source || "live"})`,
       });
     });
+
+    cctv.forEach((cam) => {
+      markers.push({
+        type: "cctv",
+        lat: cam.lat,
+        lng: cam.lon,
+        cam,
+        label: `Live Cam: ${cam.name} (${cam.city || "Public"})`,
+      });
+    });
     globe.htmlElementsData(markers);
 
-    // Extra dynamic labels for toggled capitals or hubs
+    // Extra dynamic labels for toggled capitals, hubs, or maritime chokepoints
     const dynamicLabels = [...WORLD_LABELS];
     capitals.forEach((c) => {
       if (!WORLD_LABELS.some((l) => l.text === c.city.toUpperCase())) {
@@ -593,6 +739,15 @@ export default function MapView({
         lng: h.lon,
         size: 0.34,
         color: h.kind === "port" ? "#2dd4bf" : "#7dd3fc",
+      });
+    });
+    maritime.forEach((m) => {
+      dynamicLabels.push({
+        text: m.name.toUpperCase(),
+        lat: m.lat,
+        lng: m.lon,
+        size: 0.34,
+        color: "#2dd4bf",
       });
     });
     globe.customLayerData(dynamicLabels);
@@ -673,6 +828,30 @@ export default function MapView({
       });
     });
 
+    maritime.forEach((m) => {
+      gpuPoints.push({
+        lat: m.lat,
+        lng: m.lon,
+        altitude: 0.03,
+        radius: 0.26,
+        color: "#14b8a6",
+        label: `⚓ ${m.name} (${m.kind} · ${m.source || "curated"})`,
+      });
+    });
+
+    weatherGrid.forEach((w) => {
+      const spd = Number(w.wind_kmh) || 0;
+      const col = spd > 30 ? "#f59e0b" : spd >= 15 ? "#10b981" : "#38bdf8";
+      gpuPoints.push({
+        lat: w.lat,
+        lng: w.lon,
+        altitude: 0.03,
+        radius: 0.2,
+        color: col,
+        label: `🌬 ${w.city}: ${w.temp_c ?? "?"}°C · ${w.wind_kmh ?? "?"} km/h · ${w.precip_mm ?? 0}mm`,
+      });
+    });
+
     rulerPoints.forEach((pt, idx) => {
       gpuPoints.push({
         lat: pt.lat,
@@ -716,6 +895,30 @@ export default function MapView({
         });
       }
     }
+    // Animated directional wind vectors across the live Open-Meteo 12-city weather grid
+    weatherGrid.forEach((w) => {
+      const spd = Number(w.wind_kmh);
+      const fromDeg = Number(w.wind_dir_deg);
+      if (!Number.isFinite(spd) || !Number.isFinite(fromDeg)) return;
+      const towardRad = (((fromDeg + 180) % 360) * Math.PI) / 180;
+      const lenDeg = Math.min(8.0, Math.max(2.8, 2.4 + spd * 0.14));
+      const endLat = Math.max(-82, Math.min(82, w.lat + Math.cos(towardRad) * lenDeg));
+      const cosLat = Math.max(0.25, Math.cos((w.lat * Math.PI) / 180));
+      const endLng = w.lon + (Math.sin(towardRad) * lenDeg) / cosLat;
+      arcs.push({
+        startLat: w.lat,
+        startLng: w.lon,
+        endLat,
+        endLng,
+        color: windColor(spd),
+        altitude: 0.035,
+        stroke: 0.95,
+        dashLen: 0.55,
+        dashGap: 0.35,
+        speed: Math.max(550, Math.round(2000 - spd * 35)),
+      });
+    });
+
     if (rulerPoints.length === 2) {
       arcs.push({
         startLat: rulerPoints[0].lat,
@@ -750,6 +953,9 @@ export default function MapView({
     news,
     hubs,
     capitals,
+    maritime,
+    cctv,
+    weatherGrid,
     showConfidenceArcs,
     rulerPoints,
   ]);

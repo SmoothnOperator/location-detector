@@ -32,9 +32,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from backend_data import (
+    ais_configured,
     clear_scans,
     get_cctv_feeds,
     get_data_summary,
+    get_live_news,
     get_maritime,
     get_weather_grid,
     list_scans,
@@ -313,6 +315,7 @@ def health():
         "vram_gb": vram_gb,
         "cuda_version": torch.version.cuda,
         "ocr_available": is_ocr_available(),
+        "ais_configured": ais_configured(),
         "loaded_regions": list(_PREDICTORS.keys()),
         "uptime_s": round(time.time() - _START_TIME, 1),
         "total_inferences": total,
@@ -336,11 +339,15 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         "maritime": get_maritime,
         "cctv": get_cctv_feeds,
         "weather_grid": get_weather_grid,
+        "live_news": get_live_news,
     }
     if name in handlers:
         items = handlers[name]()
         save_layer_snapshot(name, items)
-        return {"layer": name, "count": len(items), "items": items}
+        payload = {"layer": name, "count": len(items), "items": items}
+        if name == "maritime":
+            payload["ais_configured"] = ais_configured()
+        return payload
     if name == "landmarks":
         if lat is None or lon is None:
             raise HTTPException(status_code=400, detail="lat and lon required for landmarks")

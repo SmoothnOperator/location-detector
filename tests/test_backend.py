@@ -97,9 +97,37 @@ class TestSQLitePersistence(unittest.TestCase):
         self.assertEqual(len(after), before + 1)
         self.assertEqual(after[0]["place_name"], "Test City")
         # Clean up test row only
+        from contextlib import closing
+
         with bd._DB_LOCK:
-            with bd._connect() as conn:
+            with closing(bd._connect()) as conn, conn:
                 conn.execute("DELETE FROM scans WHERE id = ?", (sid,))
+
+
+class TestLiveNewsParser(unittest.TestCase):
+    def test_parse_rss_and_geocode(self):
+        sample = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <item>
+            <title>Major storm hits Tokyo coastal districts</title>
+            <description>Authorities in Japan issue warnings.</description>
+            <link>https://example.com/tokyo-storm</link>
+            <pubDate>Thu, 24 Dec 2026 12:00:00 GMT</pubDate>
+          </item>
+          <item>
+            <title>Global market summary</title>
+            <description>Analysts review quarterly earnings.</description>
+            <link>https://example.com/markets</link>
+            <pubDate>Thu, 24 Dec 2026 11:00:00 GMT</pubDate>
+          </item>
+        </channel></rss>"""
+        parsed = bd._parse_rss_items(sample, "TestRSS", limit=10)
+        self.assertEqual(len(parsed), 2)
+        self.assertTrue(parsed[0]["geocoded"])
+        self.assertEqual(parsed[0]["location"], "Tokyo")
+        self.assertAlmostEqual(parsed[0]["lat"], 35.68, places=1)
+        self.assertFalse(parsed[1]["geocoded"])
+        self.assertIsNone(parsed[1]["lat"])
 
 
 class TestApiEndpoints(unittest.TestCase):
@@ -115,6 +143,8 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("uptime_s", body)
         self.assertIn("total_inferences", body)
         self.assertIn("ocr_available", body)
+        self.assertIn("ais_configured", body)
+        self.assertIsInstance(body["ais_configured"], bool)
 
     def test_data_summary_and_local_layers(self):
         res = self.client.get("/api/data/summary")
@@ -124,7 +154,35 @@ class TestApiEndpoints(unittest.TestCase):
         for layer_name in ("hubs", "capitals", "maritime", "cctv"):
             lr = self.client.get(f"/api/layers/{layer_name}")
             self.assertEqual(lr.status_code, 200)
-            self.assertGreater(lr.json()["count"], 0)
+            body = lr.json()
+            self.assertGreater(body["count"], 0)
+            if layer_name == "maritime":
+                self.assertIn("ais_configured", body)
+
+    def test_live_news_endpoint_contract(self):
+        from unittest.mock import patch
+
+        fake = [
+            {
+                "id": "mock-1",
+                "title": "Test headline in London",
+                "summary": "Summary",
+                "link": "https://example.com/1",
+                "published": "",
+                "source": "BBC World",
+                "location": "London",
+                "lat": 51.51,
+                "lon": -0.13,
+                "geocoded": True,
+            }
+        ]
+        with patch.object(server, "get_live_news", return_value=fake):
+            res = self.client.get("/api/layers/live_news")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["layer"], "live_news")
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["items"][0]["location"], "London")
 
     def test_predict_rejects_bad_upload(self):
         res = self.client.post(

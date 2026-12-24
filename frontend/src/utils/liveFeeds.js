@@ -92,6 +92,34 @@ const FALLBACK_CABLES = [
   { name: "SAFE (Africa-India)", color: "#f59e0b", coords: [[-33.9, 18.4], [-20.2, 57.5], [10.0, 76.2]] },
 ];
 
+export const MARITIME_CHOKEPOINTS = [
+  { id: "malacca", name: "Strait of Malacca", lat: 2.5, lon: 101.2, kind: "strait", source: "curated-chokepoints" },
+  { id: "suez", name: "Suez Canal", lat: 30.5852, lon: 32.2654, kind: "canal", source: "curated-chokepoints" },
+  { id: "hormuz", name: "Strait of Hormuz", lat: 26.5667, lon: 56.25, kind: "strait", source: "curated-chokepoints" },
+  { id: "bab-el-mandeb", name: "Bab el-Mandeb", lat: 12.58, lon: 43.33, kind: "strait", source: "curated-chokepoints" },
+  { id: "panama", name: "Panama Canal", lat: 9.1012, lon: -79.6967, kind: "canal", source: "curated-chokepoints" },
+  { id: "english-channel", name: "English Channel", lat: 50.85, lon: 1.35, kind: "lane", source: "curated-chokepoints" },
+  { id: "gibraltar", name: "Strait of Gibraltar", lat: 35.98, lon: -5.45, kind: "strait", source: "curated-chokepoints" },
+  { id: "bosphorus", name: "Bosphorus Strait", lat: 41.12, lon: 29.08, kind: "strait", source: "curated-chokepoints" },
+  { id: "south-china-sea", name: "South China Sea Lane", lat: 14.5, lon: 114.5, kind: "lane", source: "curated-chokepoints" },
+  { id: "cape-good-hope", name: "Cape of Good Hope", lat: -34.35, lon: 18.47, kind: "cape", source: "curated-chokepoints" },
+];
+
+export const WEATHER_STATIONS = [
+  { city: "New Delhi", lat: 28.61, lon: 77.21 },
+  { city: "Mumbai", lat: 19.08, lon: 72.88 },
+  { city: "London", lat: 51.51, lon: -0.13 },
+  { city: "Paris", lat: 48.86, lon: 2.35 },
+  { city: "New York", lat: 40.71, lon: -74.01 },
+  { city: "Los Angeles", lat: 34.05, lon: -118.24 },
+  { city: "Tokyo", lat: 35.68, lon: 139.65 },
+  { city: "Singapore", lat: 1.35, lon: 103.82 },
+  { city: "Sydney", lat: -33.87, lon: 151.21 },
+  { city: "Cairo", lat: 30.04, lon: 31.24 },
+  { city: "Johannesburg", lat: -26.20, lon: 28.04 },
+  { city: "São Paulo", lat: -23.55, lon: -46.63 },
+];
+
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0088;
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -144,7 +172,11 @@ export async function fetchLayerLive(layerId) {
   try {
     const data = await fetchJsonSafe(`${base}/api/layers/${layerId}`, 4500);
     if (data && Array.isArray(data.items) && data.items.length > 0) {
-      return { items: data.items, source: "backend" };
+      return {
+        items: data.items,
+        source: "backend",
+        aisConfigured: Boolean(data.ais_configured),
+      };
     }
   } catch {
     // Fall through to 24/7 direct browser APIs
@@ -156,6 +188,54 @@ export async function fetchLayerLive(layerId) {
   }
   if (layerId === "capitals") {
     return { items: WORLD_CAPITALS, source: "builtin" };
+  }
+  if (layerId === "maritime") {
+    return { items: MARITIME_CHOKEPOINTS, source: "curated-chokepoints", aisConfigured: false };
+  }
+  if (layerId === "cctv") {
+    return { items: PUBLIC_CCTV_FEEDS, source: "public-directory" };
+  }
+  if (layerId === "weather_grid") {
+    const lats = WEATHER_STATIONS.map((s) => s.lat).join(",");
+    const lons = WEATHER_STATIONS.map((s) => s.lon).join(",");
+    const raw = await fetchJsonSafe(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&current=temperature_2m,wind_speed_10m,wind_direction_10m,precipitation`,
+      8000
+    );
+    const rows = Array.isArray(raw) ? raw : [raw];
+    const items = WEATHER_STATIONS.map((st, idx) => {
+      const cur = rows[idx]?.current || {};
+      return {
+        city: st.city,
+        lat: st.lat,
+        lon: st.lon,
+        temp_c: cur.temperature_2m,
+        wind_kmh: cur.wind_speed_10m,
+        wind_dir_deg: cur.wind_direction_10m,
+        precip_mm: cur.precipitation,
+        source: "open-meteo-direct",
+      };
+    });
+    return { items, source: "open-meteo-direct" };
+  }
+  if (layerId === "live_news") {
+    const raw = await fetchJsonSafe(
+      "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_month.geojson",
+      7000
+    );
+    const items = (raw.features || []).slice(0, 20).map((f) => ({
+      id: f.id,
+      title: f.properties?.title || f.properties?.place || "Significant global event",
+      summary: `Magnitude ${f.properties?.mag ?? "?"} event reported via USGS.`,
+      link: f.properties?.url || "",
+      published: f.properties?.time ? new Date(f.properties.time).toUTCString() : "",
+      source: "usgs-significant",
+      location: f.properties?.place || "Global",
+      lat: Number(f.geometry.coordinates[1]),
+      lon: Number(f.geometry.coordinates[0]),
+      geocoded: true,
+    }));
+    return { items, source: "usgs-significant" };
   }
   if (layerId === "earthquakes") {
     const raw = await fetchJsonSafe(
@@ -357,16 +437,34 @@ export function setApiBase(url) {
   }
 }
 
-const PUBLIC_CCTV_FEEDS = [
-  { name: "Times Square Live (NYC)", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/" },
-  { name: "Abbey Road Crossing (London)", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/" },
-  { name: "Shibuya Crossing (Tokyo)", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html" },
-  { name: "Eiffel Tower Cam (Paris)", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/" },
-  { name: "Dubai Marina Live", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html" },
-  { name: "Grand Canal (Venice)", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html" },
-  { name: "Marina Bay (Singapore)", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/" },
-  { name: "Sydney Harbour Live", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/" },
+export const PUBLIC_CCTV_FEEDS = [
+  { id: "nyc-times-sq", name: "Times Square Live (NYC)", city: "New York", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/", source: "public-directory" },
+  { id: "london-abbey", name: "Abbey Road Crossing (London)", city: "London", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/", source: "public-directory" },
+  { id: "tokyo-shibuya", name: "Shibuya Crossing (Tokyo)", city: "Tokyo", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", source: "public-directory" },
+  { id: "paris-eiffel", name: "Eiffel Tower Cam (Paris)", city: "Paris", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/", source: "public-directory" },
+  { id: "dubai-marina", name: "Dubai Marina Live", city: "Dubai", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", source: "public-directory" },
+  { id: "venice-canal", name: "Grand Canal (Venice)", city: "Venice", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", source: "public-directory" },
+  { id: "singapore-bay", name: "Marina Bay (Singapore)", city: "Singapore", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/", source: "public-directory" },
+  { id: "sydney-harbour", name: "Sydney Harbour Live", city: "Sydney", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/", source: "public-directory" },
 ];
+
+export async function fetchRainRadarFrames() {
+  const data = await fetchJsonSafe("https://api.rainviewer.com/public/weather-maps.json", 8000);
+  const host = data?.host || "https://tilecache.rainviewer.com";
+  const past = (data?.radar?.past || []).map((f) => ({
+    time: f.time,
+    path: f.path,
+    host,
+    kind: "past",
+  }));
+  const nowcast = (data?.radar?.nowcast || []).map((f) => ({
+    time: f.time,
+    path: f.path,
+    host,
+    kind: "nowcast",
+  }));
+  return { host, frames: [...past, ...nowcast] };
+}
 
 export function getNearestCctv(lat, lon) {
   let best = PUBLIC_CCTV_FEEDS[0];

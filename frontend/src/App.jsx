@@ -21,7 +21,9 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
   Play,
+  RefreshCw,
   Compass,
   Landmark,
   Plane,
@@ -49,6 +51,7 @@ import {
   fetchCountryBorder,
   fetchLayerLive,
   fetchPointIntelLive,
+  fetchRainRadarFrames,
   getApiBase,
   getNearestCctv,
   searchPlaceLive,
@@ -87,6 +90,46 @@ function formatUtc(date) {
 
 const HISTORY_KEY = "geo_detector_history_v1";
 
+const VALID_URL_LAYERS = [
+  "flights",
+  "wildfires",
+  "earthquakes",
+  "news",
+  "cctv",
+  "satellites",
+  "maritime",
+  "cables",
+  "hubs",
+  "capitals",
+  "weather_grid",
+  "rainRadar",
+  "solarTerminator",
+  "heatmap",
+  "confidenceArcs",
+];
+
+const PRESET_MAP = {
+  disasters: ["earthquakes", "wildfires", "news", "rainRadar"],
+  airsea: ["flights", "maritime", "satellites", "weather_grid"],
+  full: [
+    "flights",
+    "wildfires",
+    "earthquakes",
+    "news",
+    "cctv",
+    "satellites",
+    "maritime",
+    "cables",
+    "hubs",
+    "capitals",
+    "weather_grid",
+    "rainRadar",
+    "solarTerminator",
+    "confidenceArcs",
+  ],
+  clear: [],
+};
+
 const springSnappy = { type: "spring", stiffness: 360, damping: 30 };
 
 export default function App() {
@@ -111,9 +154,13 @@ export default function App() {
     flights: false,
     wildfires: false,
     news: false,
+    cctv: false,
+    maritime: false,
     cables: false,
     hubs: false,
     capitals: false,
+    weather_grid: false,
+    rainRadar: false,
     solarTerminator: false,
     heatmap: false,
     confidenceArcs: true,
@@ -124,11 +171,23 @@ export default function App() {
     flights: [],
     wildfires: [],
     news: [],
+    cctv: [],
+    maritime: [],
     cables: [],
     hubs: [],
     capitals: [],
+    weather_grid: [],
+    live_news: [],
   });
   const [layerLoading, setLayerLoading] = useState({});
+  const [aisConfigured, setAisConfigured] = useState(false);
+  const [rainFrames, setRainFrames] = useState([]);
+  const [rainIndex, setRainIndex] = useState(0);
+  const [rainPlaying, setRainPlaying] = useState(true);
+  const [selectedCctv, setSelectedCctv] = useState(null);
+  const [liveNewsSource, setLiveNewsSource] = useState("");
+  const [liveNewsLoading, setLiveNewsLoading] = useState(false);
+  const [urlHydrated, setUrlHydrated] = useState(false);
   const [pointIntel, setPointIntel] = useState(null);
   const [ocrText, setOcrText] = useState([]);
   const [flyTarget, setFlyTarget] = useState(null);
@@ -198,12 +257,14 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Read shareable URL params (?lat=...&lng=...&z=...) on load
+  // Read shareable URL params (?lat=...&lng=...&z=...&layers=...) on load
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const lat = Number(params.get("lat"));
     const lng = Number(params.get("lng"));
     const z = Number(params.get("z"));
+    const layersParam = params.get("layers");
+
     if (
       params.has("lat") &&
       params.has("lng") &&
@@ -224,7 +285,62 @@ export default function App() {
         })
         .catch(() => {});
     }
+
+    if (layersParam !== null) {
+      const requested = layersParam
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => VALID_URL_LAYERS.includes(s));
+      if (requested.length > 0) {
+        setShowIntro(false);
+        setActiveLayers((prev) => {
+          const next = { ...prev };
+          for (const id of VALID_URL_LAYERS) {
+            next[id] = requested.includes(id);
+          }
+          return next;
+        });
+        requested.forEach((id) => {
+          if (id === "rainRadar") {
+            fetchRainRadarFrames()
+              .then(({ frames }) => {
+                setRainFrames(frames);
+                setRainIndex(Math.max(0, frames.length - 1));
+              })
+              .catch(() => {});
+          } else if (!["solarTerminator", "heatmap", "confidenceArcs"].includes(id)) {
+            setLayerLoading((prev) => ({ ...prev, [id]: true }));
+            fetchLayerLive(id)
+              .then(({ items, aisConfigured: aisOk }) => {
+                setLayerData((prev) => ({ ...prev, [id]: items }));
+                if (id === "maritime" && typeof aisOk === "boolean") {
+                  setAisConfigured(aisOk);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                setLayerLoading((prev) => ({ ...prev, [id]: false }));
+              });
+          }
+        });
+      }
+    }
+    setUrlHydrated(true);
   }, []);
+
+  // Sync active layers into the URL query string (?layers=...) without page reload
+  useEffect(() => {
+    if (!urlHydrated) return;
+    const url = new URL(window.location.href);
+    const activeIds = VALID_URL_LAYERS.filter((id) => activeLayers[id]);
+    const isDefaultOnly = activeIds.length === 1 && activeIds[0] === "confidenceArcs";
+    if (activeIds.length === 0 || isDefaultOnly) {
+      url.searchParams.delete("layers");
+    } else {
+      url.searchParams.set("layers", activeIds.join(","));
+    }
+    window.history.replaceState({}, "", url.toString());
+  }, [activeLayers, urlHydrated]);
 
   // Highlight border polygon for the single clicked or detected country
   useEffect(() => {
@@ -244,6 +360,9 @@ export default function App() {
       .then((data) => {
         const dev = (data.device || "cpu").toUpperCase();
         setDevice(dev);
+        if (typeof data.ais_configured === "boolean") {
+          setAisConfigured(data.ais_configured);
+        }
         if (data.gpu_name) {
           setGpuName(data.gpu_name.replace("NVIDIA GeForce ", ""));
           pushLog(
@@ -369,13 +488,49 @@ export default function App() {
   };
 
   const copyShareUrl = (lat, lon) => {
-    const baseUrl = `${window.location.origin}${window.location.pathname}`;
-    const url = `${baseUrl}?lat=${lat.toFixed(5)}&lng=${lon.toFixed(5)}&z=0.45`;
-    navigator.clipboard.writeText(url);
+    const url = new URL(window.location.href);
+    url.searchParams.set("lat", lat.toFixed(5));
+    url.searchParams.set("lng", lon.toFixed(5));
+    url.searchParams.set("z", "0.45");
+    navigator.clipboard.writeText(url.toString());
     setShareCopied(true);
     pushLog("Copied shareable globe link");
     setTimeout(() => setShareCopied(false), 1600);
   };
+
+  const copyShareLayersUrl = () => {
+    const url = new URL(window.location.href);
+    const activeIds = VALID_URL_LAYERS.filter((id) => activeLayers[id]);
+    if (activeIds.length > 0) {
+      url.searchParams.set("layers", activeIds.join(","));
+    } else {
+      url.searchParams.delete("layers");
+    }
+    navigator.clipboard.writeText(url.toString());
+    setShareCopied(true);
+    pushLog(`Copied ?layers= URL (${activeIds.length} active)`);
+    setTimeout(() => setShareCopied(false), 1600);
+  };
+
+  const loadLiveNews = useCallback(async () => {
+    setLiveNewsLoading(true);
+    try {
+      const { items, source } = await fetchLayerLive("live_news");
+      setLayerData((prev) => ({ ...prev, live_news: items }));
+      setLiveNewsSource(source === "backend" ? "BBC & Al Jazeera RSS" : "USGS Significant");
+      pushLog(`Live News updated (${items.length} · ${source})`);
+    } catch {
+      pushLog("Warning: failed to load live news");
+    } finally {
+      setLiveNewsLoading(false);
+    }
+  }, [pushLog]);
+
+  useEffect(() => {
+    if (activeTab === "news" && layerData.live_news.length === 0 && !liveNewsLoading) {
+      loadLiveNews();
+    }
+  }, [activeTab, layerData.live_news.length, liveNewsLoading, loadLiveNews]);
 
   const testAndSaveApiBase = async () => {
     const cleaned = apiUrlInput.trim().replace(/\/+$/, "");
@@ -520,11 +675,30 @@ export default function App() {
 
   const LOCAL_ONLY_LAYERS = new Set(["solarTerminator", "heatmap", "confidenceArcs"]);
 
+  const loadRainRadar = useCallback(async () => {
+    setLayerLoading((prev) => ({ ...prev, rainRadar: true }));
+    try {
+      const { frames } = await fetchRainRadarFrames();
+      setRainFrames(frames);
+      setRainIndex(Math.max(0, frames.length - 1));
+      setRainPlaying(true);
+      pushLog(`Rain radar loaded (${frames.length} RainViewer frames)`);
+    } catch {
+      pushLog("Warning: failed to load RainViewer radar");
+    } finally {
+      setLayerLoading((prev) => ({ ...prev, rainRadar: false }));
+    }
+  }, [pushLog]);
+
   const handleToggleLayer = async (layerId) => {
     const nextState = !activeLayers[layerId];
     setActiveLayers((prev) => ({ ...prev, [layerId]: nextState }));
     if (!nextState) {
       pushLog(`Layer disabled: ${layerId}`);
+      return;
+    }
+    if (layerId === "rainRadar") {
+      await loadRainRadar();
       return;
     }
     if (LOCAL_ONLY_LAYERS.has(layerId)) {
@@ -533,8 +707,11 @@ export default function App() {
     }
     setLayerLoading((prev) => ({ ...prev, [layerId]: true }));
     try {
-      const { items, source } = await fetchLayerLive(layerId);
+      const { items, source, aisConfigured: aisOk } = await fetchLayerLive(layerId);
       setLayerData((prev) => ({ ...prev, [layerId]: items }));
+      if (layerId === "maritime" && typeof aisOk === "boolean") {
+        setAisConfigured(aisOk);
+      }
       pushLog(`Layer loaded: ${layerId} (${items.length} · ${source})`);
     } catch {
       pushLog(`Warning: failed to load ${layerId}`);
@@ -543,12 +720,61 @@ export default function App() {
     }
   };
 
+  const handleApplyPreset = async (presetId) => {
+    const targetIds = PRESET_MAP[presetId] || [];
+    const targetSet = new Set(targetIds);
+    setActiveLayers((prev) => {
+      const next = { ...prev };
+      for (const id of VALID_URL_LAYERS) {
+        next[id] = targetSet.has(id);
+      }
+      return next;
+    });
+    if (targetIds.length === 0) {
+      pushLog("Cleared all OSINT layers");
+      return;
+    }
+    pushLog(`Preset active: ${presetId} (${targetIds.length} layers)`);
+    for (const id of targetIds) {
+      if (id === "rainRadar") {
+        loadRainRadar();
+      } else if (!LOCAL_ONLY_LAYERS.has(id)) {
+        setLayerLoading((prev) => ({ ...prev, [id]: true }));
+        fetchLayerLive(id)
+          .then(({ items, aisConfigured: aisOk }) => {
+            setLayerData((prev) => ({ ...prev, [id]: items }));
+            if (id === "maritime" && typeof aisOk === "boolean") {
+              setAisConfigured(aisOk);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            setLayerLoading((prev) => ({ ...prev, [id]: false }));
+          });
+      }
+    }
+  };
+
+  // Advance RainViewer timeline scrubber when playing
+  useEffect(() => {
+    if (!activeLayers.rainRadar || !rainPlaying || rainFrames.length < 2) return;
+    const id = setInterval(() => {
+      setRainIndex((prev) => (prev + 1) % rainFrames.length);
+    }, 700);
+    return () => clearInterval(id);
+  }, [activeLayers.rainRadar, rainPlaying, rainFrames.length]);
+
   // 24/7 live auto-refresh for any active dynamic layers
   useEffect(() => {
-    const refreshIds = ["satellites", "flights", "earthquakes", "wildfires", "news"].filter(
-      (id) => activeLayers[id]
-    );
-    if (refreshIds.length === 0) return;
+    const refreshIds = [
+      "satellites",
+      "flights",
+      "earthquakes",
+      "wildfires",
+      "news",
+      "weather_grid",
+    ].filter((id) => activeLayers[id]);
+    if (refreshIds.length === 0 && !activeLayers.rainRadar) return;
 
     const timer = setInterval(() => {
       refreshIds.forEach((id) => {
@@ -562,7 +788,23 @@ export default function App() {
       });
     }, 60000);
 
-    return () => clearInterval(timer);
+    const radarTimer = activeLayers.rainRadar
+      ? setInterval(() => {
+          fetchRainRadarFrames()
+            .then(({ frames }) => {
+              if (frames.length > 0) {
+                setRainFrames(frames);
+                setRainIndex((prev) => Math.min(prev, frames.length - 1));
+              }
+            })
+            .catch(() => {});
+        }, 300000)
+      : null;
+
+    return () => {
+      clearInterval(timer);
+      if (radarTimer) clearInterval(radarTimer);
+    };
   }, [activeLayers]);
 
   const heatmapPoints = history
@@ -588,6 +830,12 @@ export default function App() {
   const railTabs = [
     { id: "locate", icon: Crosshair, label: "Locate" },
     {
+      id: "news",
+      icon: Newspaper,
+      label: "Live News",
+      badge: layerData.live_news.length > 0 ? layerData.live_news.length : null,
+    },
+    {
       id: "history",
       icon: History,
       label: "History",
@@ -599,11 +847,17 @@ export default function App() {
 
   const tabTitles = {
     locate: "Locate Photo",
+    news: "Live News Feed",
     layers: "OSINT Layers",
     history: "Scan History",
     log: "Activity Log",
     settings: "Backend & Settings",
   };
+
+  const activeRainFrame =
+    activeLayers.rainRadar && rainFrames.length > 0
+      ? rainFrames[Math.min(rainIndex, rainFrames.length - 1)]
+      : null;
 
   return (
     <ClickSpark sparkColor="#38bdf8" sparkSize={8} sparkRadius={18} sparkCount={8}>
@@ -634,6 +888,11 @@ export default function App() {
         cables={activeLayers.cables ? layerData.cables : []}
         hubs={activeLayers.hubs ? layerData.hubs : []}
         capitals={activeLayers.capitals ? layerData.capitals : []}
+        maritime={activeLayers.maritime ? layerData.maritime : []}
+        cctv={activeLayers.cctv ? layerData.cctv : []}
+        weatherGrid={activeLayers.weather_grid ? layerData.weather_grid : []}
+        rainFrame={activeRainFrame}
+        onSelectCctv={(cam) => setSelectedCctv(cam)}
         heatmapPoints={activeLayers.heatmap ? heatmapPoints : []}
         showSolarTerminator={activeLayers.solarTerminator}
         showConfidenceArcs={activeLayers.confidenceArcs}
@@ -655,7 +914,9 @@ export default function App() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12 }}
-            className="fixed bottom-16 left-1/2 z-[1000] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-amber-500/40 bg-zinc-950/95 px-3 py-1.5 font-mono text-[11px] text-amber-200 shadow-xl"
+            className={`fixed left-1/2 z-[1000] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-amber-500/40 bg-zinc-950/95 px-3 py-1.5 font-mono text-[11px] text-amber-200 shadow-xl ${
+              activeLayers.rainRadar && rainFrames.length > 0 ? "bottom-28" : "bottom-16"
+            }`}
           >
             <Ruler className="h-3.5 w-3.5 text-amber-400" />
             {rulerPoints.length === 0 && "Click point A on the globe"}
@@ -755,11 +1016,161 @@ export default function App() {
             layerData={layerData}
             layerLoading={layerLoading}
             onToggleLayer={handleToggleLayer}
+            onApplyPreset={handleApplyPreset}
+            onCopyShareUrl={copyShareLayersUrl}
+            shareCopied={shareCopied}
+            aisConfigured={aisConfigured}
             heatmapCount={heatmapPoints.length}
             confidenceArcCount={Math.max(0, predictions.length - 1)}
             globeSkin={globeSkin}
             onChangeGlobeSkin={setGlobeSkin}
+            rainFrameCount={rainFrames.length}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Rain Radar Timeline Scrubber (shown when Rain Radar layer is active) */}
+      <AnimatePresence>
+        {activeLayers.rainRadar && rainFrames.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-16 left-1/2 z-[1000] flex -translate-x-1/2 items-center gap-2.5 rounded-xl border border-blue-500/35 bg-zinc-950/92 px-3 py-2 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setRainPlaying((v) => !v)}
+              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-sky-300 transition hover:border-sky-500/60 hover:text-white"
+              title={rainPlaying ? "Pause radar loop" : "Play radar loop"}
+            >
+              {rainPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            </button>
+            <input
+              type="range"
+              min="0"
+              max={Math.max(0, rainFrames.length - 1)}
+              value={Math.min(rainIndex, Math.max(0, rainFrames.length - 1))}
+              onChange={(e) => {
+                setRainPlaying(false);
+                setRainIndex(Number(e.target.value));
+              }}
+              className="w-36 accent-blue-400"
+            />
+            <span className="font-mono text-[10px] text-zinc-200 whitespace-nowrap">
+              {activeRainFrame?.time
+                ? new Date(activeRainFrame.time * 1000).toISOString().slice(11, 16) + " UTC"
+                : "--:-- UTC"}
+            </span>
+            <span className="rounded bg-blue-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-300">
+              RAIN RADAR
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Wind Speed Legend (shown when Wind Vectors layer is active) */}
+      <AnimatePresence>
+        {activeLayers.weather_grid && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            style={{ left: drawerOpen ? 408 : 68 }}
+            className="pointer-events-none fixed bottom-12 z-[1000] hidden items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg md:flex"
+          >
+            <span className="text-zinc-500">WIND</span>
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-3 rounded-full bg-sky-400" />
+              &lt;15
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-3 rounded-full bg-emerald-400" />
+              15–30
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-1.5 w-3 rounded-full bg-amber-400" />
+              &gt;30 km/h
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* CCTV Preview Modal */}
+      <AnimatePresence>
+        {selectedCctv && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setSelectedCctv(null)}
+            className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/55 px-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm overflow-hidden rounded-2xl border border-emerald-500/35 bg-zinc-950/96 p-4 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                    <Video className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-zinc-100">
+                      {selectedCctv.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-zinc-400">
+                      {selectedCctv.city || "Public Webcam"} ·{" "}
+                      {Number(selectedCctv.lat).toFixed(4)},{" "}
+                      {Number(selectedCctv.lon).toFixed(4)}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCctv(null)}
+                  className="rounded p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-[11px] leading-relaxed text-zinc-400">
+                Public webcam directory entry (<code className="text-zinc-300">{selectedCctv.source || "public-directory"}</code>). External live stream opens directly on the provider&apos;s site to respect embed restrictions.
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFlyTarget({
+                      lat: selectedCctv.lat,
+                      lng: selectedCctv.lon,
+                      altitude: 0.25,
+                      ts: Date.now(),
+                    });
+                    setSelectedCctv(null);
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-xs font-medium text-zinc-100 transition hover:border-sky-500/50 hover:text-sky-300"
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  Fly to Cam
+                </button>
+                <a
+                  href={selectedCctv.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Live Stream
+                </a>
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -1379,16 +1790,15 @@ export default function App() {
                               <Globe className="h-3 w-3" />
                               Google Earth
                             </a>
-                            <a
-                              href={getNearestCctv(pointIntel.lat, pointIntel.lon).url}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCctv(getNearestCctv(pointIntel.lat, pointIntel.lon))}
                               className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
                               title={`Nearest public cam: ${getNearestCctv(pointIntel.lat, pointIntel.lon).name}`}
                             >
                               <Video className="h-3 w-3" />
                               Nearby Cam
-                            </a>
+                            </button>
                             <button
                               type="button"
                               onClick={() => copyShareUrl(pointIntel.lat, pointIntel.lon)}
@@ -1464,6 +1874,111 @@ export default function App() {
                           )}
                         </div>
                       </motion.div>
+                    )}
+                  </motion.div>
+                )}
+
+                {activeTab === "news" && (
+                  <motion.div
+                    key="tab-news"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[10px] text-zinc-400">
+                        {liveNewsSource || "BBC & Al Jazeera / USGS"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={loadLiveNews}
+                        disabled={liveNewsLoading}
+                        className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-[10px] text-zinc-300 transition hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${liveNewsLoading ? "animate-spin text-sky-400" : ""}`}
+                        />
+                        Refresh
+                      </button>
+                    </div>
+
+                    {liveNewsLoading && layerData.live_news.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-8 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                        Loading live headlines...
+                      </div>
+                    ) : layerData.live_news.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
+                        No headlines loaded yet. Click Refresh.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {layerData.live_news.map((item, idx) => (
+                          <motion.div
+                            key={item.id || idx}
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: Math.min(idx * 0.025, 0.3) }}
+                            onClick={() => {
+                              if (item.geocoded && item.lat != null && item.lon != null) {
+                                setFlyTarget({
+                                  lat: item.lat,
+                                  lng: item.lon,
+                                  altitude: 0.55,
+                                  ts: Date.now(),
+                                });
+                                setActual({ lat: item.lat, lon: item.lon, source: "news" });
+                                pushLog(`Flew to news: ${item.location || item.title.slice(0, 28)}`);
+                                fetchPointIntelLive(item.lat, item.lon)
+                                  .then((info) => {
+                                    if (info) setPointIntel(info);
+                                  })
+                                  .catch(() => {});
+                              }
+                            }}
+                            className={`rounded-lg border border-zinc-800/90 bg-zinc-900/55 p-2.5 transition ${
+                              item.geocoded
+                                ? "cursor-pointer hover:border-purple-500/40 hover:bg-zinc-900"
+                                : ""
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="text-xs font-medium leading-snug text-zinc-100">
+                                {item.title}
+                              </div>
+                              {item.link && (
+                                <a
+                                  href={item.link}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="shrink-0 rounded p-0.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                                  title="Open article"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                            </div>
+                            {item.summary && (
+                              <div className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-zinc-400">
+                                {item.summary}
+                              </div>
+                            )}
+                            <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[9px]">
+                              <span className="text-zinc-500">{item.source}</span>
+                              {item.geocoded ? (
+                                <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-purple-300 ring-1 ring-purple-500/25">
+                                  {item.location || "Fly to"}
+                                </span>
+                              ) : (
+                                <span className="text-zinc-600">Global</span>
+                              )}
+                            </div>
+                          </motion.div>
+                        ))}
+                      </div>
                     )}
                   </motion.div>
                 )}
