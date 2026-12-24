@@ -4,6 +4,7 @@ import DecryptedText from "./reactbits/DecryptedText.jsx";
 import ShinyText from "./reactbits/ShinyText.jsx";
 import LightTunnel from "./reactbits/LightTunnel.jsx";
 import AsciiStream from "./reactbits/AsciiStream.jsx";
+import ParticleRays from "./reactbits/ParticleRays.jsx";
 
 export default function IntroSplash({ onFinish }) {
   const [progress, setProgress] = useState(0);
@@ -77,6 +78,23 @@ export default function IntroSplash({ onFinish }) {
           speed={1}
           density={0.65}
           opacity={0.34}
+        />
+      </div>
+
+      {/* React Bits ParticleRays volumetric beams shining onto intro logo */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{ mixBlendMode: "screen", opacity: 0.85 }}
+      >
+        <ParticleRays
+          color="#38bdf8"
+          particleColor="#10b981"
+          angle={0}
+          spread={1.15}
+          particleCount={4500}
+          sparkle={1}
+          rippleStrength={1}
+          intro={true}
         />
       </div>
 
