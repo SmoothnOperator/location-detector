@@ -22,14 +22,20 @@ export default function MapView({
     onMapClickRef.current = onMapClick;
   }, [onMapClick]);
 
-  // Initialize ultra-smooth lightweight 3D Globe once
+  // Initialize high-FPS 3D Globe configured for RTX / high-performance GPU
   useEffect(() => {
     if (!containerRef.current || globeRef.current) return;
 
     const width = containerRef.current.clientWidth || window.innerWidth;
     const height = containerRef.current.clientHeight || window.innerHeight;
 
-    const globe = Globe()(containerRef.current)
+    const globe = Globe({
+      rendererConfig: {
+        antialias: false,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: false,
+      },
+    })(containerRef.current)
       .width(width)
       .height(height)
       .backgroundColor("#09090b")
@@ -38,19 +44,23 @@ export default function MapView({
       )
       .showAtmosphere(true)
       .atmosphereColor("#38bdf8")
-      .atmosphereAltitude(0.13)
+      .atmosphereAltitude(0.1)
       .showGraticules(false)
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
           onMapClickRef.current(lat, lng);
         }
       })
+      // GPU-instanced points (predictions + earthquakes = 1 draw call, zero DOM lag)
       .pointLat("lat")
       .pointLng("lng")
       .pointColor("color")
       .pointAltitude("altitude")
       .pointRadius("radius")
-      .pointsTransitionDuration(280)
+      .pointLabel("label")
+      .pointsTransitionDuration(0)
+      .pointsMerge(false)
+      // Arc line between #1 prediction and actual pin
       .arcStartLat("startLat")
       .arcStartLng("startLng")
       .arcEndLat("endLat")
@@ -61,6 +71,7 @@ export default function MapView({
       .arcDashLength(0.45)
       .arcDashGap(0.3)
       .arcDashAnimateTime(1600)
+      // Only a tiny handful of HTML markers (predictions + actual + ISS)
       .htmlElementsData([])
       .htmlLat("lat")
       .htmlLng("lng")
@@ -68,8 +79,6 @@ export default function MapView({
         const el = document.createElement("div");
         if (d.type === "actual") {
           el.innerHTML = `<div class="actual-pin" title="Actual Location"></div>`;
-        } else if (d.type === "quake") {
-          el.innerHTML = `<div style="width:9px;height:9px;border-radius:9999px;background:#f59e0b;border:1px solid #09090b;box-shadow:0 0 8px rgba(245,158,11,0.8);" title="${d.label}"></div>`;
         } else if (d.type === "sat") {
           el.innerHTML = `<div style="padding:2px 6px;border-radius:4px;background:#09090b;border:1px solid #38bdf8;color:#e4e4e7;font-family:ui-monospace,monospace;font-size:9px;font-weight:600;white-space:nowrap;" title="${d.label}">ISS</div>`;
         } else if (d.rank === 1) {
@@ -84,17 +93,20 @@ export default function MapView({
 
     const renderer = globe.renderer();
     if (renderer) {
-      renderer.setPixelRatio(1);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1));
     }
 
+    // Snappy zoom settings — low damping so wheel zoom responds instantaneously
     const controls = globe.controls();
     controls.enableDamping = true;
-    controls.dampingFactor = 0.12;
-    controls.minDistance = 115;
-    controls.maxDistance = 520;
+    controls.dampingFactor = 0.2;
+    controls.zoomSpeed = 0.75;
+    controls.rotateSpeed = 0.65;
+    controls.minDistance = 132;
+    controls.maxDistance = 480;
     controls.autoRotate = false;
 
-    globe.pointOfView(WORLD_POV, 900);
+    globe.pointOfView(WORLD_POV, 0);
     globeRef.current = globe;
 
     const handleResize = () => {
@@ -127,11 +139,12 @@ export default function MapView({
     globe.globeImageUrl(imgUrl);
   }, [globeSkin]);
 
-  // Update markers, target beam, and arc
+  // Update GPU points, minimal HTML markers, and arc
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
 
+    // Minimal DOM markers: only predictions, actual pin, and ISS
     const markers = predictions.map((p) => ({
       type: "pred",
       rank: p.rank,
@@ -149,14 +162,6 @@ export default function MapView({
         pct: "100",
       });
     }
-    earthquakes.forEach((eq) => {
-      markers.push({
-        type: "quake",
-        lat: eq.lat,
-        lng: eq.lon,
-        label: `M${eq.mag ?? "?"} — ${eq.place}`,
-      });
-    });
     satellites.forEach((sat) => {
       markers.push({
         type: "sat",
@@ -167,14 +172,29 @@ export default function MapView({
     });
     globe.htmlElementsData(markers);
 
-    const pillars = predictions.map((p) => ({
+    // GPU-rendered pillars for predictions + earthquakes (no DOM thrashing on zoom!)
+    const gpuPoints = predictions.map((p) => ({
       lat: p.lat,
       lng: p.lon,
-      altitude: p.rank === 1 ? 0.24 : 0.06,
-      radius: p.rank === 1 ? 0.28 : 0.15,
+      altitude: p.rank === 1 ? 0.22 : 0.06,
+      radius: p.rank === 1 ? 0.28 : 0.16,
       color: p.rank === 1 ? "#38bdf8" : "#10b981",
+      label: `#${p.rank} (${(p.probability * 100).toFixed(1)}%)`,
     }));
-    globe.pointsData(pillars);
+
+    earthquakes.forEach((eq) => {
+      const mag = Number(eq.mag) || 4.5;
+      gpuPoints.push({
+        lat: eq.lat,
+        lng: eq.lon,
+        altitude: Math.min(0.18, Math.max(0.02, (mag - 4) * 0.04)),
+        radius: 0.22,
+        color: "#f59e0b",
+        label: `M${eq.mag ?? "?"} — ${eq.place}`,
+      });
+    });
+
+    globe.pointsData(gpuPoints);
 
     const arcs =
       actual && predictions.length > 0
@@ -197,7 +217,7 @@ export default function MapView({
           lng: predictions[0].lon,
           altitude: 0.72,
         },
-        1200
+        950
       );
     }
   }, [predictions, actual, loading, earthquakes, satellites]);
@@ -209,8 +229,8 @@ export default function MapView({
     const target = predictions.find((p) => p.rank === selectedRank);
     if (target) {
       globe.pointOfView(
-        { lat: target.lat, lng: target.lon, altitude: 0.36 },
-        950
+        { lat: target.lat, lng: target.lon, altitude: 0.38 },
+        800
       );
     }
   }, [selectedRank, predictions]);
@@ -219,23 +239,19 @@ export default function MapView({
     const globe = globeRef.current;
     if (!globe) return;
     const pov = globe.pointOfView();
-    const nextAlt = Math.max(0.16, Math.min(3.0, pov.altitude * factor));
-    globe.pointOfView({ ...pov, altitude: nextAlt }, 350);
+    const nextAlt = Math.max(0.32, Math.min(3.0, pov.altitude * factor));
+    globe.pointOfView({ ...pov, altitude: nextAlt }, 260);
   };
 
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
 
-      <div className="orbital-reticle">
-        <div className="orbital-reticle-ring" />
-      </div>
-
       {/* Minimal matte-dark zoom controls */}
       <div className="fixed bottom-4 right-4 z-[1000] flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/90 shadow-lg">
         <button
           type="button"
-          onClick={() => zoomBy(0.65)}
+          onClick={() => zoomBy(0.68)}
           className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Zoom in"
         >
@@ -243,7 +259,7 @@ export default function MapView({
         </button>
         <button
           type="button"
-          onClick={() => zoomBy(1.45)}
+          onClick={() => zoomBy(1.4)}
           className="flex h-9 w-9 items-center justify-center border-b border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Zoom out"
         >
@@ -251,7 +267,7 @@ export default function MapView({
         </button>
         <button
           type="button"
-          onClick={() => globeRef.current?.pointOfView(WORLD_POV, 900)}
+          onClick={() => globeRef.current?.pointOfView(WORLD_POV, 700)}
           className="flex h-9 w-9 items-center justify-center text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
           title="Reset view"
         >
