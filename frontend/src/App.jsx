@@ -38,6 +38,11 @@ import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
 import RightLayersDeck from "./components/RightLayersDeck.jsx";
 import SpaceBackdrop from "./components/SpaceBackdrop.jsx";
+import {
+  fetchLayerLive,
+  fetchPointIntelLive,
+  getApiBase,
+} from "./utils/liveFeeds.js";
 import ClickSpark from "./components/reactbits/ClickSpark.jsx";
 import DecryptedText from "./components/reactbits/DecryptedText.jsx";
 import ShinyText from "./components/reactbits/ShinyText.jsx";
@@ -149,8 +154,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    fetch("/api/health")
-      .then((r) => r.json())
+    const base = getApiBase();
+    fetch(`${base}/api/health`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((data) => {
         const dev = (data.device || "cpu").toUpperCase();
         setDevice(dev);
@@ -166,7 +172,8 @@ export default function App() {
         }
       })
       .catch(() => {
-        pushLog("Warning: backend API unreachable");
+        setDevice("LIVE WEB");
+        pushLog("Live OSINT feeds active (24/7 direct mode)");
       });
   }, [pushLog]);
 
@@ -220,9 +227,8 @@ export default function App() {
       } else {
         pushLog(`Actual pin set: ${lat.toFixed(4)}, ${lon.toFixed(4)}`);
       }
-      // Fetch live weather, nearest capital, and local time at clicked pin
-      fetch(`/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`)
-        .then((r) => (r.ok ? r.json() : null))
+      // Fetch live weather, nearest capital, and local time (backend or 24/7 direct APIs)
+      fetchPointIntelLive(lat, lon)
         .then((info) => {
           if (info) {
             setPointIntel(info);
@@ -261,11 +267,17 @@ export default function App() {
     }
 
     try {
-      const res = await fetch("/api/predict", {
+      const base = getApiBase();
+      const res = await fetch(`${base}/api/predict`, {
         method: "POST",
         body: formData,
       });
       if (!res.ok) {
+        if (res.status === 404 || res.status === 405) {
+          throw new Error(
+            "Photo AI requires the Python backend (run `python server.py` locally or deploy Dockerfile on Render). All globe layers & weather work 24/7!"
+          );
+        }
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || `Server error (${res.status})`);
       }
@@ -367,17 +379,37 @@ export default function App() {
     }
     setLayerLoading((prev) => ({ ...prev, [layerId]: true }));
     try {
-      const res = await fetch(`/api/layers/${layerId}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setLayerData((prev) => ({ ...prev, [layerId]: data.items || [] }));
-      pushLog(`Layer loaded: ${layerId} (${data.count || 0})`);
+      const { items, source } = await fetchLayerLive(layerId);
+      setLayerData((prev) => ({ ...prev, [layerId]: items }));
+      pushLog(`Layer loaded: ${layerId} (${items.length} · ${source})`);
     } catch {
       pushLog(`Warning: failed to load ${layerId}`);
     } finally {
       setLayerLoading((prev) => ({ ...prev, [layerId]: false }));
     }
   };
+
+  // 24/7 live auto-refresh for any active dynamic layers
+  useEffect(() => {
+    const refreshIds = ["satellites", "flights", "earthquakes", "wildfires", "news"].filter(
+      (id) => activeLayers[id]
+    );
+    if (refreshIds.length === 0) return;
+
+    const timer = setInterval(() => {
+      refreshIds.forEach((id) => {
+        fetchLayerLive(id)
+          .then(({ items }) => {
+            if (items.length > 0) {
+              setLayerData((prev) => ({ ...prev, [id]: items }));
+            }
+          })
+          .catch(() => {});
+      });
+    }, 60000);
+
+    return () => clearInterval(timer);
+  }, [activeLayers]);
 
   const heatmapPoints = history
     .map((h) => h?.predictions?.[0])

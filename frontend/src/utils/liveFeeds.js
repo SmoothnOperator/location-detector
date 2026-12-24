@@ -1,0 +1,348 @@
+/**
+ * 24/7 Live OSINT data adapter for GeoDetector.
+ * Tries the local/configured FastAPI backend (/api/...) first, and automatically
+ * falls back to direct CORS-enabled public APIs when hosted statically (e.g. GitHub Pages).
+ */
+
+const MAJOR_HUBS = [
+  { name: "DEL — Indira Gandhi Intl", kind: "airport", lat: 28.5562, lon: 77.1 },
+  { name: "BOM — Chhatrapati Shivaji Intl", kind: "airport", lat: 19.0896, lon: 72.8656 },
+  { name: "BLR — Kempegowda Intl", kind: "airport", lat: 13.1986, lon: 77.7066 },
+  { name: "DXB — Dubai Intl", kind: "airport", lat: 25.2532, lon: 55.3657 },
+  { name: "SIN — Singapore Changi", kind: "airport", lat: 1.3644, lon: 103.9915 },
+  { name: "LHR — London Heathrow", kind: "airport", lat: 51.47, lon: -0.4543 },
+  { name: "CDG — Paris Charles de Gaulle", kind: "airport", lat: 49.0097, lon: 2.5479 },
+  { name: "FRA — Frankfurt", kind: "airport", lat: 50.0379, lon: 8.5622 },
+  { name: "AMS — Amsterdam Schiphol", kind: "airport", lat: 52.3105, lon: 4.7683 },
+  { name: "IST — Istanbul Airport", kind: "airport", lat: 41.2753, lon: 28.7519 },
+  { name: "HND — Tokyo Haneda", kind: "airport", lat: 35.5494, lon: 139.7798 },
+  { name: "ICN — Seoul Incheon", kind: "airport", lat: 37.4602, lon: 126.4407 },
+  { name: "HKG — Hong Kong Intl", kind: "airport", lat: 22.308, lon: 113.9185 },
+  { name: "PEK — Beijing Capital", kind: "airport", lat: 40.0799, lon: 116.6031 },
+  { name: "BKK — Bangkok Suvarnabhumi", kind: "airport", lat: 13.69, lon: 100.7501 },
+  { name: "JFK — New York JFK", kind: "airport", lat: 40.6413, lon: -73.7781 },
+  { name: "ATL — Atlanta Hartsfield", kind: "airport", lat: 33.6407, lon: -84.4277 },
+  { name: "ORD — Chicago O'Hare", kind: "airport", lat: 41.9742, lon: -87.9073 },
+  { name: "LAX — Los Angeles Intl", kind: "airport", lat: 33.9416, lon: -118.4085 },
+  { name: "GRU — São Paulo Guarulhos", kind: "airport", lat: -23.4356, lon: -46.4731 },
+  { name: "JNB — Johannesburg O.R. Tambo", kind: "airport", lat: -26.1367, lon: 28.2411 },
+  { name: "CAI — Cairo Intl", kind: "airport", lat: 30.1219, lon: 31.4056 },
+  { name: "SYD — Sydney Kingsford Smith", kind: "airport", lat: -33.9399, lon: 151.1753 },
+  { name: "Port of Singapore", kind: "port", lat: 1.2644, lon: 103.822 },
+  { name: "Port of Shanghai", kind: "port", lat: 31.2304, lon: 121.4737 },
+  { name: "Port of Rotterdam", kind: "port", lat: 51.9244, lon: 4.4777 },
+  { name: "Port of Busan", kind: "port", lat: 35.1028, lon: 129.0403 },
+  { name: "Jebel Ali Port (Dubai)", kind: "port", lat: 24.9857, lon: 55.0273 },
+  { name: "Nhava Sheva / JNPT (Mumbai)", kind: "port", lat: 18.9499, lon: 72.9502 },
+  { name: "Port of Chennai", kind: "port", lat: 13.0844, lon: 80.2921 },
+  { name: "Port of Los Angeles", kind: "port", lat: 33.7406, lon: -118.272 },
+  { name: "Port of New York & NJ", kind: "port", lat: 40.6697, lon: -74.1422 },
+  { name: "Port of Suez", kind: "port", lat: 29.9668, lon: 32.5498 },
+  { name: "Port of Santos (Brazil)", kind: "port", lat: -23.9608, lon: -46.3336 },
+  { name: "Port of Durban", kind: "port", lat: -29.8723, lon: 31.0292 },
+];
+
+const WORLD_CAPITALS = [
+  { city: "New Delhi", country: "India", lat: 28.6139, lon: 77.209 },
+  { city: "Beijing", country: "China", lat: 39.9042, lon: 116.4074 },
+  { city: "Tokyo", country: "Japan", lat: 35.6762, lon: 139.6503 },
+  { city: "Seoul", country: "South Korea", lat: 37.5665, lon: 126.978 },
+  { city: "Singapore", country: "Singapore", lat: 1.3521, lon: 103.8198 },
+  { city: "Bangkok", country: "Thailand", lat: 13.7563, lon: 100.5018 },
+  { city: "Jakarta", country: "Indonesia", lat: -6.2088, lon: 106.8456 },
+  { city: "Dubai", country: "UAE", lat: 25.2048, lon: 55.2708 },
+  { city: "Riyadh", country: "Saudi Arabia", lat: 24.7136, lon: 46.6753 },
+  { city: "Ankara", country: "Turkey", lat: 39.9334, lon: 32.8597 },
+  { city: "Moscow", country: "Russia", lat: 55.7558, lon: 37.6173 },
+  { city: "London", country: "United Kingdom", lat: 51.5074, lon: -0.1278 },
+  { city: "Paris", country: "France", lat: 48.8566, lon: 2.3522 },
+  { city: "Berlin", country: "Germany", lat: 52.52, lon: 13.405 },
+  { city: "Rome", country: "Italy", lat: 41.9028, lon: 12.4964 },
+  { city: "Madrid", country: "Spain", lat: 40.4168, lon: -3.7038 },
+  { city: "Cairo", country: "Egypt", lat: 30.0444, lon: 31.2357 },
+  { city: "Nairobi", country: "Kenya", lat: -1.2921, lon: 36.8219 },
+  { city: "Pretoria", country: "South Africa", lat: -25.7479, lon: 28.2293 },
+  { city: "Abuja", country: "Nigeria", lat: 9.0765, lon: 7.3986 },
+  { city: "Washington, D.C.", country: "United States", lat: 38.9072, lon: -77.0369 },
+  { city: "Ottawa", country: "Canada", lat: 45.4215, lon: -75.6972 },
+  { city: "Mexico City", country: "Mexico", lat: 19.4326, lon: -99.1332 },
+  { city: "Brasília", country: "Brazil", lat: -15.7975, lon: -47.8919 },
+  { city: "Buenos Aires", country: "Argentina", lat: -34.6037, lon: -58.3816 },
+  { city: "Canberra", country: "Australia", lat: -35.2809, lon: 149.13 },
+  { city: "Wellington", country: "New Zealand", lat: -41.2865, lon: 174.7762 },
+  { city: "Islamabad", country: "Pakistan", lat: 33.6844, lon: 73.0479 },
+  { city: "Dhaka", country: "Bangladesh", lat: 23.8103, lon: 90.4125 },
+  { city: "Colombo", country: "Sri Lanka", lat: 6.9271, lon: 79.8612 },
+  { city: "Kathmandu", country: "Nepal", lat: 27.7172, lon: 85.324 },
+];
+
+const ORBITAL_CATALOG = [
+  { id: "CSS-48274", name: "TIANGONG", periodMin: 91.5, inc: 41.5, phase: 1.1, altKm: 390 },
+  { id: "HST-20580", name: "HUBBLE", periodMin: 95.4, inc: 28.5, phase: 2.4, altKm: 535 },
+  { id: "NOAA20-43013", name: "NOAA-20", periodMin: 101.4, inc: 98.7, phase: 0.6, altKm: 824 },
+  { id: "GPS-39741", name: "GPS-IIF-6", periodMin: 718.0, inc: 55.0, phase: 3.8, altKm: 20200 },
+  { id: "STARLINK-1", name: "STARLINK-A", periodMin: 95.2, inc: 53.2, phase: 4.7, altKm: 550 },
+  { id: "STARLINK-2", name: "STARLINK-B", periodMin: 95.2, inc: 53.2, phase: 1.9, altKm: 550 },
+];
+
+const FALLBACK_CABLES = [
+  { name: "TAT-14 (Transatlantic)", color: "#38bdf8", coords: [[40.7, -74.0], [45.0, -45.0], [50.8, -1.0]] },
+  { name: "SEA-ME-WE 5", color: "#10b981", coords: [[43.3, 5.4], [31.2, 30.0], [12.8, 45.0], [19.0, 72.8], [1.3, 103.8]] },
+  { name: "FASTER (Transpacific)", color: "#c084fc", coords: [[35.5, 140.0], [38.0, 175.0], [44.0, -124.0]] },
+  { name: "SAFE (Africa-India)", color: "#f59e0b", coords: [[-33.9, 18.4], [-20.2, 57.5], [10.0, 76.2]] },
+];
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const R = 6371.0088;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function approxOrbit(sat, nowSec) {
+  const omega = (2 * Math.PI) / (sat.periodMin * 60);
+  const theta = omega * nowSec + sat.phase;
+  const inc = (sat.inc * Math.PI) / 180;
+  const lat = (Math.asin(Math.max(-1, Math.min(1, Math.sin(inc) * Math.sin(theta)))) * 180) / Math.PI;
+  const earthRot = (nowSec / 86400) * 360;
+  const lonRaw = (Math.atan2(Math.cos(inc) * Math.sin(theta), Math.cos(theta)) * 180) / Math.PI - earthRot;
+  const lon = ((((lonRaw + 180) % 360) + 360) % 360) - 180;
+  return {
+    id: sat.id,
+    name: sat.name,
+    lat: Number(lat.toFixed(3)),
+    lon: Number(lon.toFixed(3)),
+    altitude_km: sat.altKm,
+    source: "propagated",
+  };
+}
+
+export function getApiBase() {
+  const saved = typeof window !== "undefined" ? localStorage.getItem("geodetector_api_base") : "";
+  return (saved || import.meta.env.VITE_API_BASE || "").replace(/\/+$/, "");
+}
+
+async function fetchJsonSafe(url, timeoutMs = 7000) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+export async function fetchLayerLive(layerId) {
+  const base = getApiBase();
+  // 1. Try local/configured FastAPI backend first
+  try {
+    const data = await fetchJsonSafe(`${base}/api/layers/${layerId}`, 4500);
+    if (data && Array.isArray(data.items) && data.items.length > 0) {
+      return { items: data.items, source: "backend" };
+    }
+  } catch {
+    // Fall through to 24/7 direct browser APIs
+  }
+
+  // 2. Direct 24/7 CORS-friendly public API fallbacks
+  if (layerId === "hubs") {
+    return { items: MAJOR_HUBS, source: "builtin" };
+  }
+  if (layerId === "capitals") {
+    return { items: WORLD_CAPITALS, source: "builtin" };
+  }
+  if (layerId === "earthquakes") {
+    const raw = await fetchJsonSafe(
+      "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"
+    );
+    const items = (raw.features || []).slice(0, 50).map((f) => ({
+      id: f.id,
+      lat: Number(f.geometry.coordinates[1]),
+      lon: Number(f.geometry.coordinates[0]),
+      mag: f.properties?.mag,
+      place: f.properties?.place || "Unknown",
+    }));
+    return { items, source: "usgs-direct" };
+  }
+  if (layerId === "news") {
+    const raw = await fetchJsonSafe(
+      "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_month.geojson"
+    );
+    const items = (raw.features || []).slice(0, 30).map((f) => ({
+      name: f.properties?.title || f.properties?.place || "Significant event",
+      count: f.properties?.felt || 1,
+      lat: Number(f.geometry.coordinates[1]),
+      lon: Number(f.geometry.coordinates[0]),
+      source: "usgs-significant",
+    }));
+    return { items, source: "usgs-direct" };
+  }
+  if (layerId === "wildfires") {
+    const raw = await fetchJsonSafe(
+      "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=60"
+    );
+    const items = [];
+    for (const ev of raw.events || []) {
+      const latest = ev.geometry?.[ev.geometry.length - 1];
+      if (latest?.type === "Point" && latest.coordinates?.length >= 2) {
+        items.push({
+          id: ev.id,
+          title: ev.title || "Natural event",
+          category: ev.categories?.[0]?.title || "Event",
+          lon: Number(latest.coordinates[0]),
+          lat: Number(latest.coordinates[1]),
+        });
+      }
+    }
+    return { items, source: "nasa-direct" };
+  }
+  if (layerId === "satellites") {
+    const items = [];
+    try {
+      const raw = await fetchJsonSafe("https://api.wheretheiss.at/v1/satellites/25544", 5000);
+      items.push({
+        id: "ISS-25544",
+        name: "ISS (ZARYA)",
+        lat: Number(raw.latitude),
+        lon: Number(raw.longitude),
+        altitude_km: Math.round(Number(raw.altitude || 408) * 10) / 10,
+        source: "live",
+      });
+    } catch {
+      // Keep propagated constellation even if ISS endpoint rate-limits
+    }
+    const nowSec = Date.now() / 1000;
+    for (const sat of ORBITAL_CATALOG) {
+      items.push(approxOrbit(sat, nowSec));
+    }
+    return { items, source: "direct" };
+  }
+  if (layerId === "flights") {
+    const raw = await fetchJsonSafe("https://opensky-network.org/api/states/all", 9000);
+    const valid = (raw.states || []).filter(
+      (s) => s.length >= 8 && s[5] !== null && s[6] !== null
+    );
+    const limit = 120;
+    const step = Math.max(1, Math.floor(valid.length / limit));
+    const items = valid
+      .filter((_, i) => i % step === 0)
+      .slice(0, limit)
+      .map((s) => ({
+        id: s[0],
+        callsign: String(s[1] || s[0] || "FLIGHT").trim(),
+        country: s[2] || "",
+        lon: Number(s[5]),
+        lat: Number(s[6]),
+        altitude_m: Math.round(Number(s[7] || 0)),
+      }));
+    return { items, source: "opensky-direct" };
+  }
+  if (layerId === "cables") {
+    try {
+      const raw = await fetchJsonSafe(
+        "https://www.submarinecablemap.com/api/v3/cable/cable-geo.json",
+        9000
+      );
+      const items = [];
+      for (const feat of raw.features || []) {
+        if (feat.geometry?.type !== "MultiLineString") continue;
+        const lines = feat.geometry.coordinates || [];
+        if (!lines.length) continue;
+        const longest = lines.reduce((a, b) => (b.length > a.length ? b : a), lines[0]);
+        if (longest.length < 4) continue;
+        const step = Math.max(1, Math.floor(longest.length / 24));
+        const coords = longest.filter((_, i) => i % step === 0).map((pt) => [pt[1], pt[0]]);
+        items.push({
+          id: feat.properties?.id || feat.properties?.name,
+          name: feat.properties?.name || "Submarine Cable",
+          color: feat.properties?.color || "#38bdf8",
+          coords,
+        });
+        if (items.length >= 45) break;
+      }
+      if (items.length > 0) return { items, source: "telegeography-direct" };
+    } catch {
+      // Fallback curated transoceanic cables
+    }
+    return { items: FALLBACK_CABLES, source: "fallback" };
+  }
+  return { items: [], source: "empty" };
+}
+
+export async function fetchPointIntelLive(lat, lon) {
+  const base = getApiBase();
+  // 1. Try backend first
+  try {
+    const info = await fetchJsonSafe(
+      `${base}/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
+      4000
+    );
+    if (info && info.capital) return info;
+  } catch {
+    // Fall through to 24/7 direct browser APIs
+  }
+
+  // 2. Direct browser lookup: nearest capital + local time + Open-Meteo + Nominatim
+  let best = WORLD_CAPITALS[0];
+  let bestDist = Infinity;
+  for (const c of WORLD_CAPITALS) {
+    const d = haversineKm(lat, lon, c.lat, c.lon);
+    if (d < bestDist) {
+      best = c;
+      bestDist = d;
+    }
+  }
+  const approxTz = Math.round(lon / 15);
+  const now = new Date();
+  const local = new Date(now.getTime() + approxTz * 3600 * 1000);
+  const hh = String(local.getUTCHours()).padStart(2, "0");
+  const mm = String(local.getUTCMinutes()).padStart(2, "0");
+  const sign = approxTz >= 0 ? "+" : "";
+
+  const [weather, placeName] = await Promise.all([
+    fetchJsonSafe(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,wind_speed_10m,precipitation`,
+      5000
+    )
+      .then((d) =>
+        d?.current
+          ? {
+              temp_c: d.current.temperature_2m,
+              wind_kmh: d.current.wind_speed_10m,
+              precip_mm: d.current.precipitation,
+            }
+          : null
+      )
+      .catch(() => null),
+    fetchJsonSafe(
+      `https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=json&zoom=10`,
+      5000
+    )
+      .then((d) => {
+        const a = d?.address || {};
+        const parts = [a.city || a.town || a.village || a.county, a.state, a.country].filter(Boolean);
+        return parts.join(", ") || d?.display_name || null;
+      })
+      .catch(() => null),
+  ]);
+
+  return {
+    lat: Number(lat.toFixed(5)),
+    lon: Number(lon.toFixed(5)),
+    capital: {
+      nearest_capital: best.city,
+      country: best.country,
+      distance_km: Number(bestDist.toFixed(1)),
+      approx_utc_offset: `UTC${sign}${approxTz}`,
+      approx_local_time: `${hh}:${mm}`,
+    },
+    weather,
+    place_name: placeName,
+  };
+}
