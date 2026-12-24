@@ -6,6 +6,7 @@ WORKDIR /app
 ENV HOME=/app \
     HF_HOME=/app/.cache/huggingface \
     PYTHONUNBUFFERED=1 \
+    WARMUP_MODEL=1 \
     PORT=7860
 
 RUN mkdir -p /app/data /app/.cache/huggingface && \

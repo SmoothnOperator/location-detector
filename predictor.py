@@ -69,18 +69,26 @@ class LocationPredictor:
     ) -> List[Prediction]:
         """Return top-k (lat, lon, probability) predictions for a single image."""
         import tempfile
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         torch = self._torch
         temp_path: Optional[Path] = None
 
         try:
             if isinstance(image, (str, Path)):
-                image_path = str(image)
+                # Auto-rotate smartphone JPEGs using EXIF orientation tag
+                with Image.open(image) as img:
+                    oriented = ImageOps.exif_transpose(img).convert("RGB")
+                    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                        temp_path = Path(tmp.name)
+                    oriented.save(temp_path, format="JPEG", quality=95)
+                image_path = str(temp_path)
             elif isinstance(image, Image.Image):
                 with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
                     temp_path = Path(tmp.name)
-                image.convert("RGB").save(temp_path, format="JPEG")
+                ImageOps.exif_transpose(image).convert("RGB").save(
+                    temp_path, format="JPEG", quality=95
+                )
                 image_path = str(temp_path)
             else:
                 raise TypeError("image must be a file path or PIL.Image.Image")

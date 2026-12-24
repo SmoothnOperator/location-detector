@@ -1,0 +1,138 @@
+"""Automated verification suite for backend math, security guards, SQLite, and API routes."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ["DISABLE_BG_WORKER"] = "1"
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+import backend_data as bd
+import geo_utils
+import server
+
+
+class TestGeoUtils(unittest.TestCase):
+    def test_haversine_known_distance(self):
+        # New Delhi <-> Mumbai ~ 1148 km
+        dist = geo_utils.haversine_km(28.6139, 77.2090, 19.0760, 72.8777)
+        self.assertGreater(dist, 1130)
+        self.assertLess(dist, 1165)
+
+    def test_compute_metrics_india(self):
+        m = geo_utils.compute_metrics([0.5, 10.0, 80.0, 250.0, 500.0], region="india")
+        self.assertEqual(m["count"], 5)
+        self.assertEqual(m["median_km"], 80.0)
+        self.assertEqual(m["acc_street_1km_pct"], 20.0)
+        self.assertEqual(m["acc_city_25km_pct"], 40.0)
+
+
+class TestSecurityGuards(unittest.TestCase):
+    def test_ssrf_blocks_localhost_and_private_ips(self):
+        blocked_urls = [
+            "http://127.0.0.1:8000/secret.jpg",
+            "http://localhost/admin.png",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal.jpg",
+            "file:///etc/passwd",
+        ]
+        for url in blocked_urls:
+            with self.assertRaises(HTTPException, msg=f"Should have blocked {url}") as ctx:
+                server.validate_public_image_url(url)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_validate_image_file_rejects_corrupt_bytes(self):
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+            tmp.write(b"not a real image")
+            path = Path(tmp.name)
+        try:
+            with self.assertRaises(HTTPException) as ctx:
+                server.validate_image_file(path)
+            self.assertEqual(ctx.exception.status_code, 400)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def test_rate_limiter_triggers_429(self):
+        ip = "test-rate-limit-ip"
+        server._RATE_BUCKETS.pop(ip, None)
+        try:
+            for _ in range(server.RATE_LIMIT_MAX_REQUESTS):
+                server.check_rate_limit(ip)
+            with self.assertRaises(HTTPException) as ctx:
+                server.check_rate_limit(ip)
+            self.assertEqual(ctx.exception.status_code, 429)
+        finally:
+            server._RATE_BUCKETS.pop(ip, None)
+
+
+class TestSQLitePersistence(unittest.TestCase):
+    def test_record_list_clear_scan(self):
+        bd.init_db()
+        before = len(bd.list_scans(limit=100))
+        sid = bd.record_scan(
+            source_name="unit_test.jpg",
+            region="world",
+            device="cpu",
+            place_name="Test City",
+            predictions=[
+                {
+                    "rank": 1,
+                    "lat": 28.61,
+                    "lon": 77.21,
+                    "probability": 0.9,
+                    "google_maps_url": "https://www.google.com/maps?q=28.61,77.21",
+                }
+            ],
+            error_km=2.5,
+            accuracy_tier="City",
+            exif_info={"resolution": "100x100"},
+        )
+        self.assertIsInstance(sid, int)
+        after = bd.list_scans(limit=100)
+        self.assertEqual(len(after), before + 1)
+        self.assertEqual(after[0]["place_name"], "Test City")
+        # Clean up test row only
+        with bd._DB_LOCK:
+            with bd._connect() as conn:
+                conn.execute("DELETE FROM scans WHERE id = ?", (sid,))
+
+
+class TestApiEndpoints(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_health_endpoint(self):
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["version"], "2.0.0")
+        self.assertIn("uptime_s", body)
+        self.assertIn("total_inferences", body)
+        self.assertIn("ocr_available", body)
+
+    def test_data_summary_and_local_layers(self):
+        res = self.client.get("/api/data/summary")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["db_exists"])
+
+        for layer_name in ("hubs", "capitals", "maritime", "cctv"):
+            lr = self.client.get(f"/api/layers/{layer_name}")
+            self.assertEqual(lr.status_code, 200)
+            self.assertGreater(lr.json()["count"], 0)
+
+    def test_predict_rejects_bad_upload(self):
+        res = self.client.post(
+            "/api/predict",
+            files={"file": ("fake.jpg", b"hello world", "image/jpeg")},
+        )
+        self.assertEqual(res.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
