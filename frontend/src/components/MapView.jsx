@@ -73,8 +73,8 @@ export default function MapView({
       )
       .showAtmosphere(true)
       .atmosphereColor(palette.accent)
-      .atmosphereAltitude(0.2)
-      .showGraticules(true)
+      .atmosphereAltitude(0.16)
+      .showGraticules(false)
       // Clicking the globe drops a ground-truth pin
       .onGlobeClick(({ lat, lng }) => {
         if (onMapClickRef.current) {
@@ -163,47 +163,26 @@ export default function MapView({
       }
     );
 
-    // Cap pixel ratio for smooth 60 FPS on laptop GPUs
+    // Force 1x pixel ratio for locked 60 FPS smooth rotation/zoom on laptop GPUs
     const renderer = globe.renderer();
     if (renderer) {
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      renderer.setPixelRatio(1);
     }
 
-    // Drifting 3D cloud layer above Earth (lightweight 32x32 sphere)
-    const CLOUDS_RADIUS = globe.getGlobeRadius() * 1.012;
-    new THREE.TextureLoader().load(
-      "https://unpkg.com/three-globe/example/img/earth-clouds.png",
-      (cloudsTexture) => {
-        const clouds = new THREE.Mesh(
-          new THREE.SphereGeometry(CLOUDS_RADIUS, 32, 32),
-          new THREE.MeshPhongMaterial({
-            map: cloudsTexture,
-            transparent: true,
-            opacity: 0.3,
-            depthWrite: false,
-          })
-        );
-        globe.scene().add(clouds);
-        cloudsRef.current = clouds;
-
-        const animateClouds = () => {
-          if (cloudsRef.current) {
-            cloudsRef.current.rotation.y += 0.0002;
-          }
-          rafRef.current = requestAnimationFrame(animateClouds);
-        };
-        animateClouds();
-      }
-    );
-
-    // Fetch all countries GeoJSON borders and highlight India
+    // Fetch only India's border polygon for crisp outline at near-zero GPU cost
     fetch(
       "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson"
     )
       .then((res) => res.json())
       .then((countries) => {
-        if (countries.features?.length > 0 && globeRef.current) {
-          globeRef.current.polygonsData(countries.features);
+        const india = (countries.features || []).filter(
+          (f) =>
+            f.properties?.ADMIN === "India" ||
+            f.properties?.name === "India" ||
+            f.properties?.ISO_A3 === "IND"
+        );
+        if (india.length > 0 && globeRef.current) {
+          globeRef.current.polygonsData(india);
         }
       })
       .catch(() => {

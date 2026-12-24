@@ -70,10 +70,9 @@
 }
 
 .cyber-panel {
-  background: var(--bg-card);
+  background: rgba(9, 15, 28, 0.94);
   border: 1px solid var(--border-glow);
-  box-shadow: 0 8px 36px rgba(0, 0, 0, 0.55), 0 0 24px var(--accent-soft);
-  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 36px rgba(0, 0, 0, 0.6);
 }
 
 .cyber-panel::before {
