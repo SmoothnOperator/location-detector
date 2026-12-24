@@ -33,6 +33,7 @@ import ShinyText from "./components/reactbits/ShinyText.jsx";
 import SpotlightCard from "./components/reactbits/SpotlightCard.jsx";
 import CountUp from "./components/reactbits/CountUp.jsx";
 import StarBorder from "./components/reactbits/StarBorder.jsx";
+import Particles from "./components/reactbits/Particles.jsx";
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0088;
@@ -482,10 +483,26 @@ export default function App() {
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: -350, opacity: 0 }}
             transition={{ type: "spring", stiffness: 320, damping: 32 }}
-            className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col border-r border-zinc-800 bg-zinc-950/95"
+            className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col overflow-hidden border-r border-zinc-800 bg-zinc-950/95"
           >
+            {/* Subtle React Bits Particles backdrop inside drawer (zero globe lag) */}
+            <div className="pointer-events-none absolute inset-0 z-0 opacity-45">
+              <Particles
+                particleColors={["#ffffff", "#38bdf8", "#10b981"]}
+                particleCount={110}
+                particleSpread={10}
+                speed={0.08}
+                particleBaseSize={85}
+                glow={0.5}
+                twinkle={0.3}
+                moveParticlesOnHover
+                hoverEffect="parallax"
+                pixelRatio={1}
+              />
+            </div>
+
             {/* Drawer Header */}
-            <div className="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
+            <div className="relative z-10 flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold tracking-wide text-zinc-100">
                   {tabTitles[activeTab]}
@@ -508,7 +525,7 @@ export default function App() {
             </div>
 
             {/* Animated Tab Content */}
-            <div className="slim-scroll flex-1 overflow-y-auto p-4">
+            <div className="slim-scroll relative z-10 flex-1 overflow-y-auto p-4">
               <AnimatePresence mode="wait">
                 {activeTab === "locate" && (
                   <motion.div
