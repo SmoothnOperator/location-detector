@@ -76,7 +76,7 @@ from layers import (
     get_weather_at,
 )
 from ocr_utils import extract_ocr_clues, extract_ocr_clues_with_conf, is_ocr_available
-from predictor import LocationPredictor
+from predictor import LocationPredictor, get_cuda_diagnostics
 from vlm_utils import fuse_evidence, is_vlm_available
 
 # ---------------------------------------------------------------------------
@@ -322,23 +322,11 @@ def _extract_exif_info(image_path: Path) -> Dict[str, Optional[str]]:
 
 @app.get("/api/health")
 def health():
-    cuda_ok = False
-    gpu_name = None
-    vram_gb = None
-    cuda_version = None
-    try:
-        import torch
-
-        cuda_ok = bool(torch.cuda.is_available())
-        gpu_name = torch.cuda.get_device_name(0) if cuda_ok else None
-        vram_gb = (
-            round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 1)
-            if cuda_ok
-            else None
-        )
-        cuda_version = torch.version.cuda
-    except Exception:
-        pass
+    cuda_diag = get_cuda_diagnostics()
+    cuda_ok = bool(cuda_diag["cuda_available"])
+    gpu_name = cuda_diag["gpu_name"]
+    vram_gb = cuda_diag["vram_gb"]
+    cuda_version = cuda_diag["cuda_version"]
     with _METRICS_LOCK:
         total = _INFERENCE_COUNT
         avg_ms = round(_INFERENCE_TOTAL_MS / total, 1) if total else None
@@ -350,6 +338,10 @@ def health():
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
         "cuda_version": cuda_version,
+        "cuda_diagnostic": cuda_diag,
+        "onnx_available": cuda_diag["onnx_available"],
+        "onnx_model_exists": cuda_diag["onnx_model_exists"],
+        "recommended_backend": cuda_diag["recommended_backend"],
         "ocr_available": is_ocr_available(),
         "vlm_available": is_vlm_available(),
         "ais_configured": ais_configured(),

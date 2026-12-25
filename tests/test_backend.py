@@ -584,5 +584,57 @@ class TestPhase3CctvAndRecon(unittest.TestCase):
                     conn.execute("DELETE FROM cctv_cameras WHERE id = ?", (cam_id,))
 
 
+class TestPhase4PerformanceAndOnnx(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_health_exposes_cuda_diagnostic_telemetry(self):
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertIn("cuda_diagnostic", body)
+        diag = body["cuda_diagnostic"]
+        for key in (
+            "cuda_available",
+            "cuda_version",
+            "cuda_visible_devices",
+            "onnx_available",
+            "onnx_model_exists",
+            "recommended_backend",
+            "diagnosis",
+        ):
+            self.assertIn(key, diag)
+        self.assertIn(diag["recommended_backend"], ("cuda_fp16", "onnx_int8", "pytorch_cpu"))
+
+    def test_cuda_diagnostic_detects_env_disable_and_onnx_parity(self):
+        import types
+        from unittest.mock import patch
+        import predictor
+
+        fake_torch = types.SimpleNamespace(
+            __version__="2.13.0+cu126",
+            version=types.SimpleNamespace(cuda="12.6"),
+            cuda=types.SimpleNamespace(is_available=lambda: False),
+        )
+        prev = os.environ.get("CUDA_VISIBLE_DEVICES")
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+        try:
+            with patch.dict("sys.modules", {"torch": fake_torch}):
+                diag = predictor.get_cuda_diagnostics(Path("nonexistent_model.onnx"))
+        finally:
+            if prev is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = prev
+
+        self.assertFalse(diag["cuda_available"])
+        self.assertEqual(diag["cuda_visible_devices"], "-1")
+        self.assertIn("CUDA_VISIBLE_DEVICES", diag["diagnosis"])
+
+        # ONNX vs PyTorch embedding parity check
+        sim = predictor.cosine_parity([0.1, 0.5, -0.3, 0.8], [0.1005, 0.499, -0.301, 0.801])
+        self.assertGreater(sim, 0.9999)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

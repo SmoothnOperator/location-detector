@@ -16,7 +16,7 @@ COPY requirements-server.txt .
 RUN pip install --no-cache-dir -r requirements-server.txt
 
 COPY geo_utils.py predictor.py layers.py backend_data.py ocr_utils.py vlm_utils.py assistant_utils.py recon_utils.py server.py ./
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data /app/models
 
 ENV PORT=8000
 EXPOSE 8000
