@@ -156,7 +156,8 @@ export default function OsirisWorkspace() {
   const [activeTab, setActiveTab] = useState<TabId>("locate");
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [showRightDeck, setShowRightDeck] = useState(true);
-  const [globeSkin, setGlobeSkin] = useState<"day" | "night">("day");
+  const [globeSkin, setGlobeSkin] = useState<"day" | "night">("night");
+  const [mapMode, setMapMode] = useState<"3d" | "2d">("3d");
   const [clock, setClock] = useState(() => formatUtc(new Date()));
 
   const [file, setFile] = useState<File | null>(null);
@@ -282,6 +283,10 @@ export default function OsirisWorkspace() {
     const lng = Number(params.get("lng"));
     const z = Number(params.get("z"));
     const layersParam = params.get("layers");
+    const modeParam = params.get("mode");
+    if (modeParam === "2d" || modeParam === "3d") {
+      setMapMode(modeParam);
+    }
 
     if (
       params.has("lat") &&
@@ -355,8 +360,13 @@ export default function OsirisWorkspace() {
     } else {
       url.searchParams.set("layers", activeIds.join(","));
     }
+    if (mapMode === "2d") {
+      url.searchParams.set("mode", "2d");
+    } else {
+      url.searchParams.delete("mode");
+    }
     window.history.replaceState({}, "", url.toString());
-  }, [activeLayers, urlHydrated]);
+  }, [activeLayers, mapMode, urlHydrated]);
 
   useEffect(() => {
     const country = pointIntel?.capital?.country;
@@ -892,6 +902,7 @@ export default function OsirisWorkspace() {
             onMapClick={handleMapClick}
             selectedRank={selectedRank}
             globeSkin={globeSkin}
+            mapMode={mapMode}
             loading={loading}
             earthquakes={activeLayers.earthquakes ? layerData.earthquakes : []}
             satellites={activeLayers.satellites ? layerData.satellites : []}
@@ -1194,6 +1205,8 @@ export default function OsirisWorkspace() {
               confidenceArcCount={Math.max(0, predictions.length - 1)}
               globeSkin={globeSkin}
               onChangeGlobeSkin={setGlobeSkin}
+              mapMode={mapMode}
+              onChangeMapMode={setMapMode}
               rainFrameCount={rainFrames.length}
             />
           )}
@@ -2254,8 +2267,31 @@ export default function OsirisWorkspace() {
             <div className="pointer-events-auto hidden items-center rounded-lg border border-zinc-800 bg-zinc-950/95 p-0.5 shadow-lg sm:flex">
               {(
                 [
-                  { id: "day", label: "Day", icon: Sun },
-                  { id: "night", label: "Night", icon: Moon },
+                  { id: "2d", label: "2D" },
+                  { id: "3d", label: "3D" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMapMode(m.id)}
+                  className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition ${
+                    mapMode === m.id
+                      ? "bg-zinc-200 text-zinc-950"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                  title={m.id === "2d" ? "Switch to flat 2D map" : "Switch to 3D globe"}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="pointer-events-auto hidden items-center rounded-lg border border-zinc-800 bg-zinc-950/95 p-0.5 shadow-lg sm:flex">
+              {(
+                [
+                  { id: "night", label: "Grey", icon: Moon },
+                  { id: "day", label: "Sat", icon: Sun },
                 ] as const
               ).map((s) => {
                 const Icon = s.icon;

@@ -86,6 +86,7 @@ interface MapLibreGlobeProps {
   onMapClick?: (lat: number, lon: number) => void;
   selectedRank: number | null;
   globeSkin?: "day" | "night";
+  mapMode?: "3d" | "2d";
   loading?: boolean;
   earthquakes?: EarthquakeItem[];
   satellites?: SatelliteItem[];
@@ -120,7 +121,8 @@ export default function MapLibreGlobe({
   actual,
   onMapClick,
   selectedRank,
-  globeSkin = "day",
+  globeSkin = "night",
+  mapMode = "3d",
   loading = false,
   earthquakes = [],
   satellites = [],
@@ -157,9 +159,14 @@ export default function MapLibreGlobe({
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
   const autoRotateRef = useRef(true);
+  const mapModeRef = useRef(mapMode);
   const userInteractingRef = useRef(false);
   const [autoRotate, setAutoRotate] = useState(true);
   const [styleTick, setStyleTick] = useState(0);
+
+  useEffect(() => {
+    mapModeRef.current = mapMode;
+  }, [mapMode]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -185,19 +192,19 @@ export default function MapLibreGlobe({
       minZoom: 0.9,
       maxZoom: 18,
       pitch: 0,
-      canvasContextAttributes: { antialias: true },
+      canvasContextAttributes: { antialias: true, alpha: true },
       attributionControl: { compact: true },
       style: {
         version: 8,
         projection: { type: "globe" },
         sky: {
-          "sky-color": "#060b14",
+          "sky-color": "transparent",
           "sky-horizon-blend": 0.45,
-          "horizon-color": "#1e3a8a",
-          "horizon-fog-blend": 0.6,
-          "fog-color": "#09090b",
-          "fog-ground-blend": 0.25,
-          "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.85, 5, 0.38, 8, 0],
+          "horizon-color": "rgba(113, 113, 122, 0.32)",
+          "horizon-fog-blend": 0.55,
+          "fog-color": "rgba(9, 9, 11, 0.28)",
+          "fog-ground-blend": 0.35,
+          "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.5, 5, 0.22, 8, 0],
         },
         sources: {
           "esri-sat": {
@@ -255,26 +262,36 @@ export default function MapLibreGlobe({
             id: "base-esri-sat",
             type: "raster",
             source: "esri-sat",
-            layout: { visibility: "visible" },
+            layout: { visibility: "none" },
           },
           {
             id: "base-esri-dark",
             type: "raster",
             source: "esri-dark",
-            layout: { visibility: "none" },
+            layout: { visibility: "visible" },
+            paint: {
+              "raster-saturation": -1,
+              "raster-brightness-min": 0,
+              "raster-brightness-max": 0.58,
+              "raster-contrast": 0.32,
+            },
           },
           {
             id: "base-esri-dark-labels",
             type: "raster",
             source: "esri-dark-labels",
-            layout: { visibility: "none" },
-            paint: { "raster-opacity": 0.92 },
+            layout: { visibility: "visible" },
+            paint: {
+              "raster-saturation": -1,
+              "raster-opacity": 0.9,
+              "raster-brightness-max": 0.92,
+            },
           },
           {
             id: "base-esri-labels",
             type: "raster",
             source: "esri-labels",
-            layout: { visibility: "visible" },
+            layout: { visibility: "none" },
             paint: { "raster-opacity": 0.9 },
           },
           {
@@ -551,6 +568,7 @@ export default function MapLibreGlobe({
       lastTs = ts;
       if (
         readyRef.current &&
+        mapModeRef.current === "3d" &&
         autoRotateRef.current &&
         !userInteractingRef.current &&
         map.getZoom() < 4.2
@@ -579,7 +597,24 @@ export default function MapLibreGlobe({
     };
   }, []);
 
-  // Switch Day (Esri Satellite + Boundaries/Places labels) vs Night (Esri Dark Gray Canvas + labels)
+  // Switch 2D flat Mercator map <-> 3D Globe projection smoothly in place
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    try {
+      map.setProjection({ type: mapMode === "3d" ? "globe" : "mercator" });
+      if (mapMode === "2d") {
+        setAutoRotate(false);
+        map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.2, Math.min(map.getZoom(), 3.2)), duration: 450 });
+      } else {
+        map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 450 });
+      }
+    } catch {
+      // Safe guard during teardown
+    }
+  }, [mapMode, styleTick]);
+
+  // Switch Black & Grey Dark Canvas (night) vs Satellite (day)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;

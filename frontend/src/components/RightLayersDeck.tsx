@@ -50,6 +50,8 @@ interface RightLayersDeckProps {
   confidenceArcCount: number;
   globeSkin: "day" | "night";
   onChangeGlobeSkin: (skin: "day" | "night") => void;
+  mapMode: "3d" | "2d";
+  onChangeMapMode: (mode: "3d" | "2d") => void;
   rainFrameCount?: number;
 }
 
@@ -66,6 +68,8 @@ export default function RightLayersDeck({
   confidenceArcCount,
   globeSkin,
   onChangeGlobeSkin,
+  mapMode,
+  onChangeMapMode,
   rainFrameCount = 0,
 }: RightLayersDeckProps) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -366,31 +370,57 @@ export default function RightLayersDeck({
                   />
 
                   {group.key === "overlays" && (
-                    <div className="grid grid-cols-2 gap-1.5 px-2 pb-2.5 pt-0.5">
-                      {(
-                        [
-                          { id: "day", label: "Day", icon: Sun },
-                          { id: "night", label: "Night", icon: Moon },
-                        ] as const
-                      ).map((s) => {
-                        const Icon = s.icon;
-                        const active = globeSkin === s.id;
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => onChangeGlobeSkin(s.id)}
-                            className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[10px] font-medium transition ${
-                              active
-                                ? "border-zinc-600 bg-zinc-800 text-zinc-50"
-                                : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                            }`}
-                          >
-                            <Icon className="h-3 w-3" />
-                            {s.label}
-                          </button>
-                        );
-                      })}
+                    <div className="space-y-1.5 px-2 pb-2.5 pt-0.5">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { id: "night", label: "Black & Grey", icon: Moon },
+                            { id: "day", label: "Satellite", icon: Sun },
+                          ] as const
+                        ).map((s) => {
+                          const Icon = s.icon;
+                          const active = globeSkin === s.id;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => onChangeGlobeSkin(s.id)}
+                              className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10px] font-medium transition ${
+                                active
+                                  ? "border-zinc-500 bg-zinc-800 text-zinc-50"
+                                  : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                              }`}
+                            >
+                              <Icon className="h-3 w-3" />
+                              {s.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { id: "2d", label: "2D Map" },
+                            { id: "3d", label: "3D Globe" },
+                          ] as const
+                        ).map((m) => {
+                          const active = mapMode === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => onChangeMapMode(m.id)}
+                              className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 font-mono text-[10px] font-semibold transition ${
+                                active
+                                  ? "border-zinc-500 bg-zinc-200 text-zinc-950"
+                                  : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </motion.div>

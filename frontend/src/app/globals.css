@@ -55,7 +55,7 @@
 
 .maplibregl-ctrl-bottom-right {
   right: var(--map-ctrl-right, 12px) !important;
-  bottom: 4px !important;
+  bottom: 58px !important;
   transition: right 0.3s ease;
 }
 
@@ -437,7 +437,7 @@
   height: 48vw;
   top: -14vw;
   left: 20vw;
-  background: radial-gradient(circle, #38bdf8, transparent 70%);
+  background: radial-gradient(circle, #52525b, transparent 70%);
   animation: nebula-drift-a 32s ease-in-out infinite alternate;
 }
 
@@ -446,7 +446,7 @@
   height: 42vw;
   bottom: -14vw;
   right: 12vw;
-  background: radial-gradient(circle, #10b981, transparent 70%);
+  background: radial-gradient(circle, #3f3f46, transparent 70%);
   animation: nebula-drift-b 36s ease-in-out infinite alternate;
 }
 
