@@ -806,3 +806,13 @@ export async function fetchSweepLive(lat, lon, radiusKm = 50, format = "json", f
     items: hits,
   };
 }
+
+export async function fetchReconLive(target) {
+  const base = getApiBase();
+  const res = await fetch(`${base}/api/recon?target=${encodeURIComponent(String(target || "").trim())}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Recon failed (HTTP ${res.status})`);
+  }
+  return await res.json();
+}

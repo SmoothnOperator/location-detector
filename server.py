@@ -50,6 +50,7 @@ from backend_data import (
     get_latest_snapshot,
     get_live_news,
     get_maritime,
+    get_nearest_cctv_camera,
     get_weather_grid,
     list_scans,
     query_scans,
@@ -57,7 +58,9 @@ from backend_data import (
     refresh_all_snapshots,
     save_layer_snapshot,
     sweep_layer_snapshots,
+    sync_cctv_cameras,
 )
+from recon_utils import run_recon, sanitize_recon_target
 from geo_utils import INDIA_CENTER, compute_metrics, extract_exif_gps, haversine_km
 from layers import (
     get_capitals,
@@ -93,16 +96,26 @@ _RATE_BUCKETS: Dict[str, List[float]] = {}
 _STOP_EVENT = threading.Event()
 
 
+_CCTV_SYNC_INTERVAL_S = 6 * 3600  # 6 hours
+
+
 def _bg_refresh_loop(interval_s: int) -> None:
-    """Periodically refresh OSINT feeds into SQLite cache."""
+    """Periodically refresh OSINT feeds and sync public CCTV camera networks (every 6h)."""
     # Small delay so server finishes binding immediately
     if _STOP_EVENT.wait(timeout=3):
         return
+    last_cctv_sync = 0.0
     while not _STOP_EVENT.is_set():
         try:
             refresh_all_snapshots()
         except Exception:
             pass
+        if time.time() - last_cctv_sync >= _CCTV_SYNC_INTERVAL_S:
+            try:
+                sync_cctv_cameras()
+                last_cctv_sync = time.time()
+            except Exception:
+                pass
         _STOP_EVENT.wait(timeout=max(60, interval_s))
 
 
@@ -504,14 +517,28 @@ def delete_scans():
 
 @app.get("/api/point-intel")
 def point_intel(lat: float, lon: float):
-    """Return live weather, nearest capital, approximate local time, and place name at (lat, lon)."""
+    """Return live weather, nearest capital, approximate local time, place name, and closest CCTV (<=100 km)."""
     return {
         "lat": round(lat, 5),
         "lon": round(lon, 5),
         "capital": get_nearest_capital(lat, lon),
         "weather": get_weather_at(lat, lon),
         "place_name": _reverse_geocode(lat, lon),
+        "nearest_cctv": get_nearest_cctv_camera(lat, lon, max_km=100.0),
     }
+
+
+@app.get("/api/recon")
+def cyber_recon(target: str):
+    """Cyber-OSINT reconnaissance endpoint (DNS, WHOIS, IP/ASN geolocation, URLhaus).
+
+    Strictly rejects private, loopback, link-local, and reserved IP addresses (SSRF guard).
+    """
+    try:
+        sanitize_recon_target(target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return run_recon(target)
 
 
 @app.get("/api/country/{code}")

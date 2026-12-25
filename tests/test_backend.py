@@ -514,5 +514,75 @@ class TestPhase2AnalystAndSpatial(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
 
 
+class TestPhase3CctvAndRecon(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_recon_ssrf_blocks_private_and_loopback(self):
+        blocked = [
+            "127.0.0.1",
+            "localhost",
+            "10.0.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "::1",
+            "http://127.0.0.1:8080/admin",
+        ]
+        for target in blocked:
+            res = self.client.get("/api/recon", params={"target": target})
+            self.assertEqual(res.status_code, 400, msg=f"Should have blocked {target}")
+
+    def test_recon_endpoint_contract(self):
+        from unittest.mock import patch
+
+        fake_result = {
+            "target": "example.com",
+            "target_type": "domain",
+            "resolved_ip": "93.184.216.34",
+            "dns_records": {"A": ["93.184.216.34"], "AAAA": [], "MX": [], "TXT": [], "NS": ["ns1.example.com"]},
+            "whois": {"registrar": "IANA", "creation_date": "1995-08-14"},
+            "geo": {"ip": "93.184.216.34", "lat": 34.05, "lon": -118.24, "country": "United States", "city": "Los Angeles", "asn": "AS15133 Edgecast"},
+            "lat": 34.05,
+            "lon": -118.24,
+            "threat_intel": {"listed": False, "status": "no_results", "url_count": 0, "source": "abuse.ch-urlhaus"},
+        }
+        with patch.object(server, "sanitize_recon_target", return_value={"host": "example.com", "target_type": "domain", "resolved_ip": "93.184.216.34"}), \
+             patch.object(server, "run_recon", return_value=fake_result):
+            res = self.client.get("/api/recon?target=example.com")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["resolved_ip"], "93.184.216.34")
+        self.assertEqual(body["geo"]["country"], "United States")
+
+    def test_sqlite_cctv_nearest_neighbor(self):
+        from contextlib import closing
+
+        cam_id = "unit-test-cam-delhi"
+        bd.upsert_cctv_camera(
+            {
+                "id": cam_id,
+                "name": "Connaught Place Test Cam",
+                "lat": 28.6315,
+                "lon": 77.2167,
+                "stream_url": "https://example.com/cp-cam",
+                "preview_url": "https://example.com/cp-cam.jpg",
+                "source": "unit-test",
+            }
+        )
+        try:
+            near = bd.get_nearest_cctv_camera(28.6139, 77.2090, max_km=100.0)
+            self.assertIsNotNone(near)
+            self.assertEqual(near["id"], cam_id)
+            self.assertLess(near["distance_km"], 5.0)
+
+            # Far middle-of-ocean coordinate should return None (outside 100 km)
+            far = bd.get_nearest_cctv_camera(-45.0, -140.0, max_km=100.0)
+            self.assertIsNone(far)
+        finally:
+            with bd._DB_LOCK:
+                with closing(bd._connect()) as conn, conn:
+                    conn.execute("DELETE FROM cctv_cameras WHERE id = ?", (cam_id,))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

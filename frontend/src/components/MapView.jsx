@@ -345,6 +345,7 @@ export default function MapView({
   rulerPoints = [],
   highlightCountry = null,
   sweepCircle = null,
+  reconArc = null,
   onViewportChange = null,
   dockLeftOffset = 0,
   dockRightOffset = 0,
@@ -919,6 +920,17 @@ export default function MapView({
       });
     });
 
+    if (reconArc && typeof reconArc.endLat === "number" && typeof reconArc.endLng === "number") {
+      gpuPoints.push({
+        lat: reconArc.endLat,
+        lng: reconArc.endLng,
+        altitude: 0.14,
+        radius: 0.32,
+        color: "#a78bfa",
+        label: `Recon Host: ${reconArc.label || "Target Server"}`,
+      });
+    }
+
     globe.pointsData(gpuPoints);
 
     // Only functional arcs (actual error line, confidence links, wind vectors, ruler) — no ambient moving lights
@@ -983,6 +995,23 @@ export default function MapView({
         speed: 900,
       });
     }
+    if (
+      reconArc &&
+      typeof reconArc.startLat === "number" &&
+      typeof reconArc.startLng === "number" &&
+      typeof reconArc.endLat === "number" &&
+      typeof reconArc.endLng === "number"
+    ) {
+      arcs.push({
+        startLat: reconArc.startLat,
+        startLng: reconArc.startLng,
+        endLat: reconArc.endLat,
+        endLng: reconArc.endLng,
+        color: ["#a78bfa", "#38bdf8"],
+        altitude: 0.26,
+        stroke: 1.15,
+      });
+    }
     globe.arcsData(arcs);
 
     if (predictions.length > 0 && !loading) {
@@ -1012,6 +1041,7 @@ export default function MapView({
     weatherGrid,
     showConfidenceArcs,
     rulerPoints,
+    reconArc,
   ]);
 
   // Smooth flyTo triggered by Search (Ctrl+K) or shareable URL params

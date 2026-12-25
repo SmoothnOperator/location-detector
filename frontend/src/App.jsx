@@ -42,6 +42,7 @@ import {
   Video,
   ScanText,
   Ruler,
+  Shield,
 } from "lucide-react";
 import MapView from "./components/MapView.jsx";
 import IntroSplash from "./components/IntroSplash.jsx";
@@ -54,6 +55,7 @@ import {
   fetchLayerLive,
   fetchPointIntelLive,
   fetchRainRadarFrames,
+  fetchReconLive,
   fetchSweepLive,
   getApiBase,
   getNearestCctv,
@@ -284,6 +286,13 @@ export default function App() {
   // Filtered scan history from OI Assist query_scans
   const [scanFilterLabel, setScanFilterLabel] = useState("");
   const [filteredScans, setFilteredScans] = useState(null);
+
+  // Cyber-OSINT Recon tab
+  const [reconTarget, setReconTarget] = useState("");
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconError, setReconError] = useState("");
+  const [reconData, setReconData] = useState(null);
+  const [reconArc, setReconArc] = useState(null);
 
   // Share link feedback
   const [shareCopied, setShareCopied] = useState(false);
@@ -608,6 +617,41 @@ export default function App() {
     URL.revokeObjectURL(url);
     pushLog(`Exported GeoJSON (${fc.features?.length || 0} features)`);
   }, [layerData, pushLog, sweepCircle]);
+
+  const handleReconSubmit = async (e) => {
+    e?.preventDefault();
+    const t = reconTarget.trim();
+    if (!t) return;
+    setReconLoading(true);
+    setReconError("");
+    setReconData(null);
+    pushLog(`Running Cyber-OSINT recon: ${t}...`);
+    try {
+      const data = await fetchReconLive(t);
+      setReconData(data);
+      if (typeof data.lat === "number" && typeof data.lon === "number") {
+        const refLat = actual?.lat ?? predictions[0]?.lat ?? 28.6139;
+        const refLon = actual?.lon ?? predictions[0]?.lon ?? 77.209;
+        setReconArc({
+          startLat: refLat,
+          startLng: refLon,
+          endLat: data.lat,
+          endLng: data.lon,
+          label: `${data.target} (${data.resolved_ip || "host"})`,
+        });
+        setFlyTarget({ lat: data.lat, lng: data.lon, altitude: 0.72, ts: Date.now() });
+        pushLog(`Recon mapped ${data.target} -> ${data.resolved_ip || "?"} (${data.geo?.country || "unknown"})`);
+      } else {
+        setReconArc(null);
+        pushLog(`Recon complete for ${data.target} (no geo coordinates)`);
+      }
+    } catch (err) {
+      setReconError(err.message || "Recon lookup failed");
+      pushLog(`Recon error: ${err.message || "failed"}`);
+    } finally {
+      setReconLoading(false);
+    }
+  };
 
   const handleViewportChange = useCallback(
     ({ altitude, bbox }) => {
@@ -1181,6 +1225,7 @@ export default function App() {
       label: "Live News",
       badge: layerData.live_news.length > 0 ? layerData.live_news.length : null,
     },
+    { id: "recon", icon: Shield, label: "Cyber Recon" },
     {
       id: "history",
       icon: History,
@@ -1194,6 +1239,7 @@ export default function App() {
   const tabTitles = {
     locate: "Locate Photo",
     news: "Live News Feed",
+    recon: "Cyber-OSINT Recon",
     layers: "OSINT Layers",
     history: "Scan History",
     log: "Activity Log",
@@ -1252,6 +1298,7 @@ export default function App() {
         rulerPoints={rulerPoints}
         highlightCountry={highlightCountry}
         sweepCircle={sweepCircle}
+        reconArc={reconArc}
         onViewportChange={handleViewportChange}
         dockLeftOffset={drawerOpen ? 392 : 52}
         dockRightOffset={showRightDeck ? 284 : 0}
@@ -2497,12 +2544,21 @@ export default function App() {
                             </a>
                             <button
                               type="button"
-                              onClick={() => setSelectedCctv(getNearestCctv(pointIntel.lat, pointIntel.lon))}
+                              onClick={() =>
+                                setSelectedCctv(
+                                  pointIntel.nearest_cctv ||
+                                    getNearestCctv(pointIntel.lat, pointIntel.lon)
+                                )
+                              }
                               className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
-                              title={`Nearest public cam: ${getNearestCctv(pointIntel.lat, pointIntel.lon).name}`}
+                              title={
+                                pointIntel.nearest_cctv
+                                  ? `Nearest live cam (${pointIntel.nearest_cctv.distance_km} km): ${pointIntel.nearest_cctv.name}`
+                                  : `Nearest public cam: ${getNearestCctv(pointIntel.lat, pointIntel.lon).name}`
+                              }
                             >
                               <Video className="h-3 w-3" />
-                              Nearby Cam
+                              {pointIntel.nearest_cctv ? `Cam (${pointIntel.nearest_cctv.distance_km}km)` : "Nearby Cam"}
                             </button>
                             <button
                               type="button"
@@ -2782,6 +2838,126 @@ export default function App() {
                           )}
                         </div>
                       </motion.div>
+                    )}
+                  </motion.div>
+                )}
+
+                {activeTab === "recon" && (
+                  <motion.div
+                    key="tab-recon"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.18 }}
+                    className="space-y-3"
+                  >
+                    <form onSubmit={handleReconSubmit} className="space-y-2">
+                      <div className="text-[11px] text-zinc-400">
+                        DNS, WHOIS, IP/ASN geolocation &amp; URLhaus threat lookup. Private/loopback IPs are blocked.
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={reconTarget}
+                          onChange={(e) => setReconTarget(e.target.value)}
+                          placeholder="example.com or 1.1.1.1"
+                          className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-violet-500/60"
+                        />
+                        <button
+                          type="submit"
+                          disabled={reconLoading}
+                          className="shrink-0 rounded-lg border border-violet-500/45 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
+                        >
+                          {reconLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Scan"}
+                        </button>
+                      </div>
+                    </form>
+
+                    {reconError && (
+                      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                        {reconError}
+                      </div>
+                    )}
+
+                    {reconData && (
+                      <div className="space-y-2.5">
+                        <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 p-3 font-mono text-[10px]">
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="text-xs font-semibold text-violet-200">{reconData.target}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] uppercase ${
+                                reconData.threat_intel?.listed
+                                  ? "bg-rose-500/20 text-rose-300"
+                                  : "bg-emerald-500/15 text-emerald-300"
+                              }`}
+                            >
+                              {reconData.threat_intel?.listed
+                                ? `URLhaus (${reconData.threat_intel.url_count})`
+                                : reconData.threat_intel?.status === "unavailable"
+                                ? "Threat N/A"
+                                : "Clean"}
+                            </span>
+                          </div>
+                          <div className="space-y-1 text-zinc-300">
+                            <div>
+                              <span className="text-zinc-500">IP </span>
+                              {reconData.resolved_ip || "—"}
+                            </div>
+                            {reconData.geo && (
+                              <>
+                                <div>
+                                  <span className="text-zinc-500">LOC </span>
+                                  {[reconData.geo.city, reconData.geo.region, reconData.geo.country]
+                                    .filter(Boolean)
+                                    .join(", ") || "—"}
+                                </div>
+                                <div>
+                                  <span className="text-zinc-500">ASN </span>
+                                  {reconData.geo.asn || reconData.geo.isp || "—"}
+                                </div>
+                                {reconData.lat != null && reconData.lon != null && (
+                                  <div>
+                                    <span className="text-zinc-500">GPS </span>
+                                    {reconData.lat.toFixed(4)}, {reconData.lon.toFixed(4)}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {reconData.whois && (
+                          <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5 font-mono text-[10px] text-zinc-300">
+                            <div className="mb-1 text-[9px] uppercase tracking-wider text-zinc-500">WHOIS</div>
+                            <div><span className="text-zinc-500">Registrar </span>{reconData.whois.registrar || "—"}</div>
+                            <div><span className="text-zinc-500">Created </span>{reconData.whois.creation_date || "—"}</div>
+                          </div>
+                        )}
+
+                        <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5 font-mono text-[10px]">
+                          <div className="mb-1.5 text-[9px] uppercase tracking-wider text-zinc-500">DNS Records</div>
+                          <div className="space-y-1">
+                            {Object.entries(reconData.dns_records || {}).map(([rtype, vals]) => (
+                              <div key={rtype} className="grid grid-cols-[44px_1fr] gap-2 border-b border-zinc-800/60 pb-1 last:border-b-0 last:pb-0">
+                                <span className="font-semibold text-sky-300">{rtype}</span>
+                                <span className="break-all text-zinc-300">
+                                  {Array.isArray(vals) && vals.length > 0 ? vals.join(", ") : "—"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {reconArc && (
+                          <button
+                            type="button"
+                            onClick={() => setReconArc(null)}
+                            className="w-full rounded-lg border border-zinc-800 bg-zinc-900/60 py-1.5 text-[10px] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                          >
+                            Clear Globe Arc
+                          </button>
+                        )}
+                      </div>
                     )}
                   </motion.div>
                 )}
