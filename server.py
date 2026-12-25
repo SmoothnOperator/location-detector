@@ -657,8 +657,10 @@ async def evaluate_dataset(
     }
 
 
-# Serve the built React frontend directly at "/" when available
-_DIST_DIR = Path(__file__).parent / "frontend" / "dist"
+# Serve the built Next.js static export (`frontend/out`) or legacy Vite build (`frontend/dist`)
+_FRONTEND_OUT = Path(__file__).parent / "frontend" / "out"
+_FRONTEND_DIST = Path(__file__).parent / "frontend" / "dist"
+_DIST_DIR = _FRONTEND_OUT if _FRONTEND_OUT.exists() else _FRONTEND_DIST
 if _DIST_DIR.exists():
     app.mount("/", StaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")
 

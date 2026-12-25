@@ -1,3 +1,5 @@
+"use client";
+
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -24,15 +26,32 @@ import {
   Wind,
 } from "lucide-react";
 import AnimatedList from "./reactbits/AnimatedList.jsx";
+import type { ActiveLayersMap, LayerDataMap, LayerKey } from "@/types/osint";
 
-const springSnappy = { type: "spring", stiffness: 360, damping: 32 };
+const springSnappy = { type: "spring" as const, stiffness: 360, damping: 32 };
 
 const LAYER_PRESETS = [
   { id: "disasters", label: "Disasters" },
   { id: "airsea", label: "Air & Sea" },
   { id: "full", label: "Full OSINT" },
   { id: "clear", label: "Clear" },
-];
+] as const;
+
+interface RightLayersDeckProps {
+  activeLayers: ActiveLayersMap;
+  layerData: LayerDataMap;
+  layerLoading: Partial<Record<LayerKey, boolean>>;
+  onToggleLayer: (id: LayerKey) => void;
+  onApplyPreset?: (presetId: string) => void;
+  onCopyShareUrl?: () => void;
+  shareCopied?: boolean;
+  aisConfigured?: boolean;
+  heatmapCount: number;
+  confidenceArcCount: number;
+  globeSkin: "day" | "night";
+  onChangeGlobeSkin: (skin: "day" | "night") => void;
+  rainFrameCount?: number;
+}
 
 export default function RightLayersDeck({
   activeLayers,
@@ -48,23 +67,36 @@ export default function RightLayersDeck({
   globeSkin,
   onChangeGlobeSkin,
   rainFrameCount = 0,
-}) {
-  const [openGroups, setOpenGroups] = useState({
+}: RightLayersDeckProps) {
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     events: true,
     infra: true,
     overlays: true,
   });
 
-  const toggleGroup = (key) => {
+  const toggleGroup = (key: string) => {
     setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const formatMeta = (item) => {
-    if (layerLoading[item.id]) return "...";
-    return activeLayers[item.id] ? String(item.count) : "OFF";
+  const formatMeta = (id: LayerKey, count: number | string) => {
+    if (layerLoading[id]) return "...";
+    return activeLayers[id] ? String(count) : "OFF";
   };
 
-  const groups = [
+  const groups: {
+    key: string;
+    title: string;
+    dotColor: string;
+    accentColor: string;
+    maxHeight: number;
+    items: {
+      id: LayerKey;
+      title: string;
+      description: string;
+      icon: React.ReactNode;
+      count: number | string;
+    }[];
+  }[] = [
     {
       key: "events",
       title: "Live Events",
@@ -105,7 +137,7 @@ export default function RightLayersDeck({
           title: "CCTV Cams",
           description: "Public directory",
           icon: <Video className="h-3.5 w-3.5 text-emerald-400" />,
-          count: (layerData.cctv || []).length,
+          count: layerData.cctv.length,
         },
       ],
     },
@@ -121,7 +153,7 @@ export default function RightLayersDeck({
           title: "Countries (250)",
           description: "World Bank + profiles",
           icon: <Globe className="h-3.5 w-3.5 text-violet-400" />,
-          count: (layerData.countries || []).length,
+          count: layerData.countries.length,
         },
         {
           id: "satellites",
@@ -135,7 +167,7 @@ export default function RightLayersDeck({
           title: "Maritime Lanes",
           description: aisConfigured ? "AIS ready · Chokepoints" : "Curated chokepoints",
           icon: <Ship className="h-3.5 w-3.5 text-teal-300" />,
-          count: (layerData.maritime || []).length,
+          count: layerData.maritime.length,
         },
         {
           id: "cables",
@@ -172,7 +204,7 @@ export default function RightLayersDeck({
           title: "Wind Vectors",
           description: "Open-Meteo live",
           icon: <Wind className="h-3.5 w-3.5 text-sky-300" />,
-          count: (layerData.weather_grid || []).length,
+          count: layerData.weather_grid.length,
         },
         {
           id: "rainRadar",
@@ -208,7 +240,6 @@ export default function RightLayersDeck({
 
   return (
     <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1005] flex w-[268px] flex-col gap-2 overflow-y-auto pr-0.5">
-      {/* Compact Presets & Shareable ?layers= Bar */}
       {(onApplyPreset || onCopyShareUrl) && (
         <motion.div
           initial={{ opacity: 0, x: 16 }}
@@ -259,12 +290,13 @@ export default function RightLayersDeck({
           </div>
         </motion.div>
       )}
+
       {groups.map((group) => {
         const isOpen = openGroups[group.key];
         const activeCount = group.items.filter((i) => activeLayers[i.id]).length;
         const listItems = group.items.map((item) => ({
           ...item,
-          meta: formatMeta(item),
+          meta: formatMeta(item.id, item.count),
         }));
 
         return (
@@ -275,7 +307,6 @@ export default function RightLayersDeck({
             transition={springSnappy}
             className="shrink-0 overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950/95 shadow-xl"
           >
-            {/* Card header */}
             <button
               type="button"
               onClick={() => toggleGroup(group.key)}
@@ -313,8 +344,10 @@ export default function RightLayersDeck({
                   className="border-t border-zinc-800/80"
                 >
                   <AnimatedList
-                    items={listItems}
-                    onItemSelect={(item) => onToggleLayer(item.id)}
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    items={listItems as any}
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    onItemSelect={(item: any) => onToggleLayer(item.id)}
                     animation="pop"
                     animateOnce
                     frame={false}
@@ -322,19 +355,24 @@ export default function RightLayersDeck({
                     accentColor={group.accentColor}
                     radius={10}
                     gap={6}
-                    width="100%"
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    width={"100%" as any}
                     maxHeight={group.maxHeight}
                     fadeSize={28}
                     enableArrowNavigation={false}
                     stagger={0.04}
+                    renderItem={undefined}
+                    style={undefined}
                   />
 
                   {group.key === "overlays" && (
                     <div className="grid grid-cols-2 gap-1.5 px-2 pb-2.5 pt-0.5">
-                      {[
-                        { id: "day", label: "Day", icon: Sun },
-                        { id: "night", label: "Night", icon: Moon },
-                      ].map((s) => {
+                      {(
+                        [
+                          { id: "day", label: "Day", icon: Sun },
+                          { id: "night", label: "Night", icon: Moon },
+                        ] as const
+                      ).map((s) => {
                         const Icon = s.icon;
                         const active = globeSkin === s.id;
                         return (

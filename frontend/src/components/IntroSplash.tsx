@@ -1,3 +1,5 @@
+"use client";
+
 import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import DecryptedText from "./reactbits/DecryptedText.jsx";
@@ -6,7 +8,11 @@ import LightTunnel from "./reactbits/LightTunnel.jsx";
 import AsciiStream from "./reactbits/AsciiStream.jsx";
 import ParticleRays from "./reactbits/ParticleRays.jsx";
 
-export default function IntroSplash({ onFinish }) {
+interface IntroSplashProps {
+  onFinish?: () => void;
+}
+
+export default function IntroSplash({ onFinish }: IntroSplashProps) {
   const [progress, setProgress] = useState(0);
   const [fading, setFading] = useState(false);
 
@@ -14,17 +20,17 @@ export default function IntroSplash({ onFinish }) {
 
   useEffect(() => {
     const start = performance.now();
-    const duration = 3000;
-    let frameId;
-    let endTimer;
+    const duration = 2600;
+    let frameId = 0;
+    let endTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const tick = (now) => {
+    const tick = (now: number) => {
       const pct = Math.min(100, Math.round(((now - start) / duration) * 100));
       setProgress(pct);
       if (pct < 100) {
         frameId = requestAnimationFrame(tick);
       } else {
-        endTimer = setTimeout(() => setFading(true), 180);
+        endTimer = setTimeout(() => setFading(true), 160);
       }
     };
 
@@ -37,7 +43,7 @@ export default function IntroSplash({ onFinish }) {
 
   useEffect(() => {
     if (!fading) return;
-    const t = setTimeout(() => onFinish?.(), 420);
+    const t = setTimeout(() => onFinish?.(), 400);
     return () => clearTimeout(t);
   }, [fading, onFinish]);
 
@@ -51,9 +57,9 @@ export default function IntroSplash({ onFinish }) {
     progress < 35
       ? "INITIALIZING ENGINE"
       : progress < 75
-      ? "LOADING GEOCLIP"
+      ? "LOADING MAPLIBRE GLOBE"
       : progress < 100
-      ? "SYNCING GLOBE"
+      ? "SYNCING OSINT FEEDS"
       : "READY";
 
   return (
@@ -69,7 +75,6 @@ export default function IntroSplash({ onFinish }) {
     >
       <div className="intro-grid-bg" />
 
-      {/* Custom ASCII coordinate telemetry stream behind intro logo */}
       <div className="pointer-events-none absolute inset-0">
         <AsciiStream
           color="#38bdf8"
@@ -81,7 +86,6 @@ export default function IntroSplash({ onFinish }) {
         />
       </div>
 
-      {/* React Bits ParticleRays volumetric beams shining onto intro logo */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{ mixBlendMode: "screen", opacity: 0.85 }}
@@ -95,10 +99,10 @@ export default function IntroSplash({ onFinish }) {
           sparkle={1}
           rippleStrength={1}
           intro={true}
+          style={undefined}
         />
       </div>
 
-      {/* React Bits LightTunnel backdrop rushing inward toward the logo */}
       <div className="pointer-events-none absolute inset-0 opacity-85">
         <LightTunnel
           cableColor="#ffffff"
@@ -130,6 +134,8 @@ export default function IntroSplash({ onFinish }) {
           mouseStrength={0.1}
           intro
           lightMode={false}
+          dpr={undefined}
+          style={undefined}
         />
       </div>
 
@@ -197,7 +203,7 @@ export default function IntroSplash({ onFinish }) {
           </h1>
           <div className="intro-subtitle">
             <ShinyText
-              text="VISUAL GEOLOCATION & OSINT WORKSPACE"
+              text="OSIRIS-STYLE NEXT.JS & MAPLIBRE PLATFORM"
               speed={3.2}
             />
           </div>
