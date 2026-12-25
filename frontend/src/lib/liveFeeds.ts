@@ -1,10 +1,32 @@
 /**
- * 24/7 Live OSINT data adapter for GeoDetector.
- * Tries the local/configured FastAPI backend (/api/...) first, and automatically
- * falls back to direct CORS-enabled public APIs when hosted statically (e.g. GitHub Pages).
+ * 24/7 Live OSINT data adapter for GeoDetector (Next.js + TypeScript).
+ * Tries the local/configured FastAPI backend (/api/...) first, and falls back
+ * directly to CORS-enabled public APIs when hosted statically on GitHub Pages.
  */
 
-const MAJOR_HUBS = [
+import type {
+  CableItem,
+  CapitalItem,
+  CctvFeed,
+  CountryIntel,
+  CountryItem,
+  EarthquakeItem,
+  FlightItem,
+  HubItem,
+  LayerDataMap,
+  LayerKey,
+  LiveNewsItem,
+  MaritimeItem,
+  NewsIncidentItem,
+  PlaceSearchResult,
+  PointIntel,
+  RainFrame,
+  SatelliteItem,
+  WeatherGridItem,
+  WildfireItem,
+} from "@/types/osint";
+
+export const MAJOR_HUBS: HubItem[] = [
   { name: "DEL — Indira Gandhi Intl", kind: "airport", lat: 28.5562, lon: 77.1 },
   { name: "BOM — Chhatrapati Shivaji Intl", kind: "airport", lat: 19.0896, lon: 72.8656 },
   { name: "BLR — Kempegowda Intl", kind: "airport", lat: 13.1986, lon: 77.7066 },
@@ -42,7 +64,7 @@ const MAJOR_HUBS = [
   { name: "Port of Durban", kind: "port", lat: -29.8723, lon: 31.0292 },
 ];
 
-const WORLD_CAPITALS = [
+export const WORLD_CAPITALS: CapitalItem[] = [
   { city: "New Delhi", country: "India", lat: 28.6139, lon: 77.209 },
   { city: "Beijing", country: "China", lat: 39.9042, lon: 116.4074 },
   { city: "Tokyo", country: "Japan", lat: 35.6762, lon: 139.6503 },
@@ -76,23 +98,7 @@ const WORLD_CAPITALS = [
   { city: "Kathmandu", country: "Nepal", lat: 27.7172, lon: 85.324 },
 ];
 
-const ORBITAL_CATALOG = [
-  { id: "CSS-48274", name: "TIANGONG", periodMin: 91.5, inc: 41.5, phase: 1.1, altKm: 390 },
-  { id: "HST-20580", name: "HUBBLE", periodMin: 95.4, inc: 28.5, phase: 2.4, altKm: 535 },
-  { id: "NOAA20-43013", name: "NOAA-20", periodMin: 101.4, inc: 98.7, phase: 0.6, altKm: 824 },
-  { id: "GPS-39741", name: "GPS-IIF-6", periodMin: 718.0, inc: 55.0, phase: 3.8, altKm: 20200 },
-  { id: "STARLINK-1", name: "STARLINK-A", periodMin: 95.2, inc: 53.2, phase: 4.7, altKm: 550 },
-  { id: "STARLINK-2", name: "STARLINK-B", periodMin: 95.2, inc: 53.2, phase: 1.9, altKm: 550 },
-];
-
-const FALLBACK_CABLES = [
-  { name: "TAT-14 (Transatlantic)", color: "#38bdf8", coords: [[40.7, -74.0], [45.0, -45.0], [50.8, -1.0]] },
-  { name: "SEA-ME-WE 5", color: "#10b981", coords: [[43.3, 5.4], [31.2, 30.0], [12.8, 45.0], [19.0, 72.8], [1.3, 103.8]] },
-  { name: "FASTER (Transpacific)", color: "#c084fc", coords: [[35.5, 140.0], [38.0, 175.0], [44.0, -124.0]] },
-  { name: "SAFE (Africa-India)", color: "#f59e0b", coords: [[-33.9, 18.4], [-20.2, 57.5], [10.0, 76.2]] },
-];
-
-export const MARITIME_CHOKEPOINTS = [
+export const MARITIME_CHOKEPOINTS: MaritimeItem[] = [
   { id: "malacca", name: "Strait of Malacca", lat: 2.5, lon: 101.2, kind: "strait", source: "curated-chokepoints" },
   { id: "suez", name: "Suez Canal", lat: 30.5852, lon: 32.2654, kind: "canal", source: "curated-chokepoints" },
   { id: "hormuz", name: "Strait of Hormuz", lat: 26.5667, lon: 56.25, kind: "strait", source: "curated-chokepoints" },
@@ -116,13 +122,40 @@ export const WEATHER_STATIONS = [
   { city: "Singapore", lat: 1.35, lon: 103.82 },
   { city: "Sydney", lat: -33.87, lon: 151.21 },
   { city: "Cairo", lat: 30.04, lon: 31.24 },
-  { city: "Johannesburg", lat: -26.20, lon: 28.04 },
+  { city: "Johannesburg", lat: -26.2, lon: 28.04 },
   { city: "São Paulo", lat: -23.55, lon: -46.63 },
 ];
 
-function haversineKm(lat1, lon1, lat2, lon2) {
+export const PUBLIC_CCTV_FEEDS: CctvFeed[] = [
+  { id: "nyc-times-sq", name: "Times Square Live (NYC)", city: "New York", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/", source: "public-directory" },
+  { id: "london-abbey", name: "Abbey Road Crossing (London)", city: "London", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/", source: "public-directory" },
+  { id: "tokyo-shibuya", name: "Shibuya Crossing (Tokyo)", city: "Tokyo", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", source: "public-directory" },
+  { id: "paris-eiffel", name: "Eiffel Tower Cam (Paris)", city: "Paris", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/", source: "public-directory" },
+  { id: "dubai-marina", name: "Dubai Marina Live", city: "Dubai", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", source: "public-directory" },
+  { id: "venice-canal", name: "Grand Canal (Venice)", city: "Venice", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", source: "public-directory" },
+  { id: "singapore-bay", name: "Marina Bay (Singapore)", city: "Singapore", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/", source: "public-directory" },
+  { id: "sydney-harbour", name: "Sydney Harbour Live", city: "Sydney", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/", source: "public-directory" },
+];
+
+const ORBITAL_CATALOG = [
+  { id: "CSS-48274", name: "TIANGONG", periodMin: 91.5, inc: 41.5, phase: 1.1, altKm: 390 },
+  { id: "HST-20580", name: "HUBBLE", periodMin: 95.4, inc: 28.5, phase: 2.4, altKm: 535 },
+  { id: "NOAA20-43013", name: "NOAA-20", periodMin: 101.4, inc: 98.7, phase: 0.6, altKm: 824 },
+  { id: "GPS-39741", name: "GPS-IIF-6", periodMin: 718.0, inc: 55.0, phase: 3.8, altKm: 20200 },
+  { id: "STARLINK-1", name: "STARLINK-A", periodMin: 95.2, inc: 53.2, phase: 4.7, altKm: 550 },
+  { id: "STARLINK-2", name: "STARLINK-B", periodMin: 95.2, inc: 53.2, phase: 1.9, altKm: 550 },
+];
+
+const FALLBACK_CABLES: CableItem[] = [
+  { name: "TAT-14 (Transatlantic)", color: "#38bdf8", coords: [[40.7, -74.0], [45.0, -45.0], [50.8, -1.0]] },
+  { name: "SEA-ME-WE 5", color: "#10b981", coords: [[43.3, 5.4], [31.2, 30.0], [12.8, 45.0], [19.0, 72.8], [1.3, 103.8]] },
+  { name: "FASTER (Transpacific)", color: "#c084fc", coords: [[35.5, 140.0], [38.0, 175.0], [44.0, -124.0]] },
+  { name: "SAFE (Africa-India)", color: "#f59e0b", coords: [[-33.9, 18.4], [-20.2, 57.5], [10.0, 76.2]] },
+];
+
+export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371.0088;
-  const toRad = (deg) => (deg * Math.PI) / 180;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLon = toRad(lon2 - lon1);
   const a =
@@ -131,7 +164,10 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
-function approxOrbit(sat, nowSec) {
+function approxOrbit(
+  sat: (typeof ORBITAL_CATALOG)[number],
+  nowSec: number
+): SatelliteItem {
   const omega = (2 * Math.PI) / (sat.periodMin * 60);
   const theta = omega * nowSec + sat.phase;
   const inc = (sat.inc * Math.PI) / 180;
@@ -149,12 +185,24 @@ function approxOrbit(sat, nowSec) {
   };
 }
 
-export function getApiBase() {
-  const saved = typeof window !== "undefined" ? localStorage.getItem("geodetector_api_base") : "";
-  return (saved || import.meta.env.VITE_API_BASE || "").replace(/\/+$/, "");
+export function getApiBase(): string {
+  if (typeof window === "undefined") return "";
+  const saved = localStorage.getItem("geodetector_api_base");
+  return (saved || process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/+$/, "");
 }
 
-async function fetchJsonSafe(url, timeoutMs = 7000) {
+export function setApiBase(url: string): void {
+  if (typeof window === "undefined") return;
+  const cleaned = url.trim().replace(/\/+$/, "");
+  if (cleaned) {
+    localStorage.setItem("geodetector_api_base", cleaned);
+  } else {
+    localStorage.removeItem("geodetector_api_base");
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchJsonSafe(url: string, timeoutMs = 7000): Promise<any> {
   const ctrl = new AbortController();
   const id = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -166,13 +214,77 @@ async function fetchJsonSafe(url, timeoutMs = 7000) {
   }
 }
 
-export async function fetchLayerLive(layerId, bbox = null) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let _countriesMetaCache: any[] | null = null;
+let _wbPopCache: Record<string, number> | null = null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let _countriesGeoCache: any[] | null = null;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchCountriesRaw(): Promise<any[]> {
+  if (_countriesMetaCache) return _countriesMetaCache;
+  const data = await fetchJsonSafe(
+    "https://raw.githubusercontent.com/mledoze/countries/master/countries.json",
+    12000
+  );
+  _countriesMetaCache = Array.isArray(data) ? data : [];
+  return _countriesMetaCache;
+}
+
+async function fetchWbBulkPopulation(): Promise<Record<string, number>> {
+  if (_wbPopCache) return _wbPopCache;
+  try {
+    const payload = await fetchJsonSafe(
+      "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json&mrnev=1&per_page=350",
+      8000
+    );
+    const rows = Array.isArray(payload) && payload[1] ? payload[1] : [];
+    const map: Record<string, number> = {};
+    for (const row of rows) {
+      const code = String(row?.countryiso3code || "").toUpperCase();
+      if (code && typeof row?.value === "number") map[code] = Math.round(row.value);
+    }
+    _wbPopCache = map;
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+async function fetchWbIndicator(
+  iso3: string,
+  indicator: string
+): Promise<{ value: number | null; year: string | null }> {
+  if (!iso3) return { value: null, year: null };
+  try {
+    const payload = await fetchJsonSafe(
+      `https://api.worldbank.org/v2/country/${encodeURIComponent(iso3)}/indicator/${indicator}?format=json&mrnev=1`,
+      6000
+    );
+    const rows = Array.isArray(payload) && payload[1] ? payload[1] : [];
+    if (rows[0] && rows[0].value !== null && rows[0].value !== undefined) {
+      return { value: Number(rows[0].value), year: String(rows[0].date || "") };
+    }
+  } catch {
+    // Graceful null fallback
+  }
+  return { value: null, year: null };
+}
+
+export async function fetchLayerLive(
+  layerId: LayerKey | "live_news",
+  bbox: [number, number, number, number] | null = null
+): Promise<{
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  items: any[];
+  source: string;
+  aisConfigured?: boolean;
+}> {
   const base = getApiBase();
   const bboxQuery =
     Array.isArray(bbox) && bbox.length === 4
       ? `?bbox=${bbox.map((v) => Number(v).toFixed(4)).join(",")}`
       : "";
-  // 1. Try local/configured FastAPI backend first
   try {
     const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
     if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
@@ -186,40 +298,35 @@ export async function fetchLayerLive(layerId, bbox = null) {
     // Fall through to 24/7 direct browser APIs
   }
 
-  // 2. Direct 24/7 CORS-friendly public API fallbacks
-  if (layerId === "hubs") {
-    return { items: MAJOR_HUBS, source: "builtin" };
+  if (layerId === "hubs") return { items: MAJOR_HUBS, source: "builtin" };
+  if (layerId === "capitals") return { items: WORLD_CAPITALS, source: "builtin" };
+  if (layerId === "maritime") {
+    return { items: MARITIME_CHOKEPOINTS, source: "curated-chokepoints", aisConfigured: false };
   }
-  if (layerId === "capitals") {
-    return { items: WORLD_CAPITALS, source: "builtin" };
-  }
+  if (layerId === "cctv") return { items: PUBLIC_CCTV_FEEDS, source: "public-directory" };
+
   if (layerId === "countries") {
     const raw = await fetchCountriesRaw();
     const pops = await fetchWbBulkPopulation();
-    const items = raw
+    const items: CountryItem[] = raw
       .filter((c) => c.cca2 && c.name?.common && Array.isArray(c.latlng) && c.latlng.length >= 2)
       .map((c) => ({
         iso2: String(c.cca2).toUpperCase(),
         iso3: String(c.cca3 || "").toUpperCase(),
-        name: c.name.common,
-        capital: Array.isArray(c.capital) && c.capital[0] ? c.capital[0] : "",
+        name: String(c.name.common),
+        capital: Array.isArray(c.capital) && c.capital[0] ? String(c.capital[0]) : "",
         lat: Number(c.latlng[0]),
         lon: Number(c.latlng[1]),
         population: pops[String(c.cca3 || "").toUpperCase()] ?? null,
-        region: c.region || "",
-        flag_emoji: c.flag || "",
+        region: String(c.region || ""),
+        flag_emoji: String(c.flag || ""),
         flag_url: `https://flagcdn.com/w80/${String(c.cca2).toLowerCase()}.png`,
         source: "mledoze+worldbank-direct",
       }))
       .sort((a, b) => (b.population || -1) - (a.population || -1));
     return { items, source: "mledoze-direct" };
   }
-  if (layerId === "maritime") {
-    return { items: MARITIME_CHOKEPOINTS, source: "curated-chokepoints", aisConfigured: false };
-  }
-  if (layerId === "cctv") {
-    return { items: PUBLIC_CCTV_FEEDS, source: "public-directory" };
-  }
+
   if (layerId === "weather_grid") {
     const lats = WEATHER_STATIONS.map((s) => s.lat).join(",");
     const lons = WEATHER_STATIONS.map((s) => s.lon).join(",");
@@ -228,7 +335,7 @@ export async function fetchLayerLive(layerId, bbox = null) {
       8000
     );
     const rows = Array.isArray(raw) ? raw : [raw];
-    const items = WEATHER_STATIONS.map((st, idx) => {
+    const items: WeatherGridItem[] = WEATHER_STATIONS.map((st, idx) => {
       const cur = rows[idx]?.current || {};
       return {
         city: st.city,
@@ -243,12 +350,14 @@ export async function fetchLayerLive(layerId, bbox = null) {
     });
     return { items, source: "open-meteo-direct" };
   }
+
   if (layerId === "live_news") {
     const raw = await fetchJsonSafe(
       "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_month.geojson",
       7000
     );
-    const items = (raw.features || []).slice(0, 20).map((f) => ({
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const items: LiveNewsItem[] = (raw.features || []).slice(0, 20).map((f: any) => ({
       id: f.id,
       title: f.properties?.title || f.properties?.place || "Significant global event",
       summary: `Magnitude ${f.properties?.mag ?? "?"} event reported via USGS.`,
@@ -262,11 +371,13 @@ export async function fetchLayerLive(layerId, bbox = null) {
     }));
     return { items, source: "usgs-significant" };
   }
+
   if (layerId === "earthquakes") {
     const raw = await fetchJsonSafe(
       "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"
     );
-    const items = (raw.features || []).slice(0, 50).map((f) => ({
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const items: EarthquakeItem[] = (raw.features || []).slice(0, 50).map((f: any) => ({
       id: f.id,
       lat: Number(f.geometry.coordinates[1]),
       lon: Number(f.geometry.coordinates[0]),
@@ -275,11 +386,13 @@ export async function fetchLayerLive(layerId, bbox = null) {
     }));
     return { items, source: "usgs-direct" };
   }
+
   if (layerId === "news") {
     const raw = await fetchJsonSafe(
       "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_month.geojson"
     );
-    const items = (raw.features || []).slice(0, 30).map((f) => ({
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const items: NewsIncidentItem[] = (raw.features || []).slice(0, 30).map((f: any) => ({
       name: f.properties?.title || f.properties?.place || "Significant event",
       count: f.properties?.felt || 1,
       lat: Number(f.geometry.coordinates[1]),
@@ -288,11 +401,12 @@ export async function fetchLayerLive(layerId, bbox = null) {
     }));
     return { items, source: "usgs-direct" };
   }
+
   if (layerId === "wildfires") {
     const raw = await fetchJsonSafe(
       "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=60"
     );
-    const items = [];
+    const items: WildfireItem[] = [];
     for (const ev of raw.events || []) {
       const latest = ev.geometry?.[ev.geometry.length - 1];
       if (latest?.type === "Point" && latest.coordinates?.length >= 2) {
@@ -307,8 +421,9 @@ export async function fetchLayerLive(layerId, bbox = null) {
     }
     return { items, source: "nasa-direct" };
   }
+
   if (layerId === "satellites") {
-    const items = [];
+    const items: SatelliteItem[] = [];
     try {
       const raw = await fetchJsonSafe("https://api.wheretheiss.at/v1/satellites/25544", 5000);
       items.push({
@@ -320,25 +435,24 @@ export async function fetchLayerLive(layerId, bbox = null) {
         source: "live",
       });
     } catch {
-      // Keep propagated constellation even if ISS endpoint rate-limits
+      // Keep propagated constellation
     }
     const nowSec = Date.now() / 1000;
-    for (const sat of ORBITAL_CATALOG) {
-      items.push(approxOrbit(sat, nowSec));
-    }
+    for (const sat of ORBITAL_CATALOG) items.push(approxOrbit(sat, nowSec));
     return { items, source: "direct" };
   }
+
   if (layerId === "flights") {
     const raw = await fetchJsonSafe("https://opensky-network.org/api/states/all", 9000);
-    const valid = (raw.states || []).filter(
-      (s) => s.length >= 8 && s[5] !== null && s[6] !== null
-    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const valid = (raw.states || []).filter((s: any[]) => s.length >= 8 && s[5] !== null && s[6] !== null);
     const limit = 120;
     const step = Math.max(1, Math.floor(valid.length / limit));
-    const items = valid
-      .filter((_, i) => i % step === 0)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const items: FlightItem[] = valid
+      .filter((_: unknown, i: number) => i % step === 0)
       .slice(0, limit)
-      .map((s) => ({
+      .map((s: any[]) => ({
         id: s[0],
         callsign: String(s[1] || s[0] || "FLIGHT").trim(),
         country: s[2] || "",
@@ -348,21 +462,24 @@ export async function fetchLayerLive(layerId, bbox = null) {
       }));
     return { items, source: "opensky-direct" };
   }
+
   if (layerId === "cables") {
     try {
       const raw = await fetchJsonSafe(
         "https://www.submarinecablemap.com/api/v3/cable/cable-geo.json",
         9000
       );
-      const items = [];
+      const items: CableItem[] = [];
       for (const feat of raw.features || []) {
         if (feat.geometry?.type !== "MultiLineString") continue;
-        const lines = feat.geometry.coordinates || [];
+        const lines: [number, number][][] = feat.geometry.coordinates || [];
         if (!lines.length) continue;
         const longest = lines.reduce((a, b) => (b.length > a.length ? b : a), lines[0]);
         if (longest.length < 4) continue;
         const step = Math.max(1, Math.floor(longest.length / 24));
-        const coords = longest.filter((_, i) => i % step === 0).map((pt) => [pt[1], pt[0]]);
+        const coords: [number, number][] = longest
+          .filter((_, i) => i % step === 0)
+          .map((pt) => [pt[1], pt[0]]);
         items.push({
           id: feat.properties?.id || feat.properties?.name,
           name: feat.properties?.name || "Submarine Cable",
@@ -373,27 +490,26 @@ export async function fetchLayerLive(layerId, bbox = null) {
       }
       if (items.length > 0) return { items, source: "telegeography-direct" };
     } catch {
-      // Fallback curated transoceanic cables
+      // Fallback curated cables
     }
     return { items: FALLBACK_CABLES, source: "fallback" };
   }
+
   return { items: [], source: "empty" };
 }
 
-export async function fetchPointIntelLive(lat, lon) {
+export async function fetchPointIntelLive(lat: number, lon: number): Promise<PointIntel> {
   const base = getApiBase();
-  // 1. Try backend first
   try {
     const info = await fetchJsonSafe(
       `${base}/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
       4000
     );
-    if (info && info.capital) return info;
+    if (info && info.capital) return info as PointIntel;
   } catch {
-    // Fall through to 24/7 direct browser APIs
+    // Fallback
   }
 
-  // 2. Direct browser lookup: nearest capital + local time + Open-Meteo + Nominatim
   let best = WORLD_CAPITALS[0];
   let bestDist = Infinity;
   for (const c of WORLD_CAPITALS) {
@@ -452,146 +568,24 @@ export async function fetchPointIntelLive(lat, lon) {
   };
 }
 
-export function setApiBase(url) {
-  if (typeof window === "undefined") return;
-  const cleaned = String(url || "").trim().replace(/\/+$/, "");
-  if (cleaned) {
-    localStorage.setItem("geodetector_api_base", cleaned);
-  } else {
-    localStorage.removeItem("geodetector_api_base");
-  }
-}
-
-export const PUBLIC_CCTV_FEEDS = [
-  { id: "nyc-times-sq", name: "Times Square Live (NYC)", city: "New York", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/", source: "public-directory" },
-  { id: "london-abbey", name: "Abbey Road Crossing (London)", city: "London", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/", source: "public-directory" },
-  { id: "tokyo-shibuya", name: "Shibuya Crossing (Tokyo)", city: "Tokyo", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", source: "public-directory" },
-  { id: "paris-eiffel", name: "Eiffel Tower Cam (Paris)", city: "Paris", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/", source: "public-directory" },
-  { id: "dubai-marina", name: "Dubai Marina Live", city: "Dubai", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", source: "public-directory" },
-  { id: "venice-canal", name: "Grand Canal (Venice)", city: "Venice", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", source: "public-directory" },
-  { id: "singapore-bay", name: "Marina Bay (Singapore)", city: "Singapore", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/", source: "public-directory" },
-  { id: "sydney-harbour", name: "Sydney Harbour Live", city: "Sydney", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/", source: "public-directory" },
-];
-
-export async function fetchRainRadarFrames() {
-  const data = await fetchJsonSafe("https://api.rainviewer.com/public/weather-maps.json", 8000);
-  const host = data?.host || "https://tilecache.rainviewer.com";
-  const past = (data?.radar?.past || []).map((f) => ({
-    time: f.time,
-    path: f.path,
-    host,
-    kind: "past",
-  }));
-  const nowcast = (data?.radar?.nowcast || []).map((f) => ({
-    time: f.time,
-    path: f.path,
-    host,
-    kind: "nowcast",
-  }));
-  return { host, frames: [...past, ...nowcast] };
-}
-
-export function getNearestCctv(lat, lon) {
-  let best = PUBLIC_CCTV_FEEDS[0];
-  let bestDist = Infinity;
-  for (const cam of PUBLIC_CCTV_FEEDS) {
-    const d = haversineKm(lat, lon, cam.lat, cam.lon);
-    if (d < bestDist) {
-      best = cam;
-      bestDist = d;
-    }
-  }
-  return { ...best, distance_km: Number(bestDist.toFixed(1)) };
-}
-
-export async function searchPlaceLive(query) {
-  const q = String(query || "").trim();
-  if (!q) return [];
-  // Direct "lat, lon" coordinate parsing
-  const coordMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
-  if (coordMatch) {
-    const lat = Number(coordMatch[1]);
-    const lon = Number(coordMatch[2]);
-    if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-      return [{ label: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lat, lon }];
-    }
-  }
-  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5`;
-  const rows = await fetchJsonSafe(url, 6000);
-  return (rows || []).map((r) => ({
-    label: r.display_name,
-    lat: Number(r.lat),
-    lon: Number(r.lon),
-  }));
-}
-
-let _countriesMetaCache = null;
-let _wbPopCache = null;
-
-async function fetchCountriesRaw() {
-  if (_countriesMetaCache) return _countriesMetaCache;
-  const data = await fetchJsonSafe(
-    "https://raw.githubusercontent.com/mledoze/countries/master/countries.json",
-    12000
-  );
-  _countriesMetaCache = Array.isArray(data) ? data : [];
-  return _countriesMetaCache;
-}
-
-async function fetchWbBulkPopulation() {
-  if (_wbPopCache) return _wbPopCache;
-  try {
-    const payload = await fetchJsonSafe(
-      "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json&mrnev=1&per_page=350",
-      8000
-    );
-    const rows = Array.isArray(payload) && payload[1] ? payload[1] : [];
-    const map = {};
-    for (const row of rows) {
-      const code = String(row?.countryiso3code || "").toUpperCase();
-      if (code && typeof row?.value === "number") map[code] = Math.round(row.value);
-    }
-    _wbPopCache = map;
-    return map;
-  } catch {
-    return {};
-  }
-}
-
-async function fetchWbIndicator(iso3, indicator) {
-  if (!iso3) return { value: null, year: null };
-  try {
-    const payload = await fetchJsonSafe(
-      `https://api.worldbank.org/v2/country/${encodeURIComponent(iso3)}/indicator/${indicator}?format=json&mrnev=1`,
-      6000
-    );
-    const rows = Array.isArray(payload) && payload[1] ? payload[1] : [];
-    if (rows[0] && rows[0].value !== null && rows[0].value !== undefined) {
-      return { value: Number(rows[0].value), year: String(rows[0].date || "") };
-    }
-  } catch {
-    // Graceful null fallback
-  }
-  return { value: null, year: null };
-}
-
-export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
-  const query = String(codeOrName || "").trim();
+export async function fetchCountryIntelLive(
+  codeOrName: string,
+  contextData: Partial<LayerDataMap> = {}
+): Promise<CountryIntel | null> {
+  const query = codeOrName.trim();
   if (!query) return null;
   const base = getApiBase();
 
-  // 1. Try FastAPI SQLite + World Bank cached backend first
   try {
     const data = await fetchJsonSafe(
       `${base}/api/country/${encodeURIComponent(query)}`,
       6000
     );
-    if (data && data.iso2) return data;
+    if (data && data.iso2) return data as CountryIntel;
   } catch {
-    // Fall through to 24/7 direct browser APIs (GitHub Pages)
+    // Direct browser fallback
   }
 
-  // 2. Direct browser fallback: mledoze + World Bank + Open-Meteo + local layer cross-filter
   const all = await fetchCountriesRaw();
   const upper = query.toUpperCase();
   const lower = query.toLowerCase();
@@ -601,16 +595,15 @@ export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
         String(c.cca2 || "").toUpperCase() === upper ||
         String(c.cca3 || "").toUpperCase() === upper ||
         String(c.name?.common || "").toLowerCase() === lower
-    ) ||
-    all.find((c) => String(c.name?.common || "").toLowerCase().includes(lower));
+    ) || all.find((c) => String(c.name?.common || "").toLowerCase().includes(lower));
   if (!match) return null;
 
   const iso2 = String(match.cca2 || "").toUpperCase();
   const iso3 = String(match.cca3 || "").toUpperCase();
   const lat = Number(match.latlng?.[0] ?? 0);
   const lon = Number(match.latlng?.[1] ?? 0);
-  const name = match.name?.common || query;
-  const capital = Array.isArray(match.capital) && match.capital[0] ? match.capital[0] : "";
+  const name = String(match.name?.common || query);
+  const capital = Array.isArray(match.capital) && match.capital[0] ? String(match.capital[0]) : "";
 
   const [pops, gdp, net, den, weather] = await Promise.all([
     fetchWbBulkPopulation(),
@@ -633,7 +626,10 @@ export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
       .catch(() => null),
   ]);
 
-  const within = (items = [], kmLimit = 1800) =>
+  const within = <T extends { lat: number; lon: number }>(
+    items: T[] = [],
+    kmLimit = 1800
+  ): (T & { distance_km: number })[] =>
     items
       .filter((it) => typeof it.lat === "number" && typeof it.lon === "number")
       .map((it) => ({ ...it, distance_km: Number(haversineKm(lat, lon, it.lat, it.lon).toFixed(1)) }))
@@ -645,7 +641,10 @@ export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
   const newsHits = (contextData.live_news || []).filter((n) => {
     const loc = String(n.location || "").toLowerCase();
     const title = String(n.title || "").toLowerCase();
-    return (cname && (loc.includes(cname) || title.includes(cname))) || (ccap && (loc.includes(ccap) || title.includes(ccap)));
+    return (
+      (cname && (loc.includes(cname) || title.includes(cname))) ||
+      (ccap && (loc.includes(ccap) || title.includes(ccap)))
+    );
   });
   const hubsNear = within(contextData.hubs?.length ? contextData.hubs : MAJOR_HUBS, 1500);
   const cctvNear = within(contextData.cctv?.length ? contextData.cctv : PUBLIC_CCTV_FEEDS, 2200);
@@ -666,9 +665,10 @@ export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
     region: match.region || "",
     subregion: match.subregion || "",
     un_member: Boolean(match.unMember),
-    currencies: Object.entries(match.currencies || {}).map(
-      ([code, meta]) => `${code} (${meta?.name || code}${meta?.symbol ? " " + meta.symbol : ""})`
-    ),
+    currencies: Object.entries(match.currencies || {}).map(([code, meta]) => {
+      const m = meta as { name?: string; symbol?: string };
+      return `${code} (${m?.name || code}${m?.symbol ? " " + m.symbol : ""})`;
+    }),
     languages: Object.values(match.languages || {}).map(String),
     borders: Array.isArray(match.borders) ? match.borders : [],
     flag_emoji: match.flag || "",
@@ -700,9 +700,66 @@ export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
   };
 }
 
-let _countriesGeoCache = null;
-export async function fetchCountryBorder(countryName) {
-  const target = String(countryName || "").trim().toLowerCase();
+export async function fetchRainRadarFrames(): Promise<{
+  host: string;
+  frames: RainFrame[];
+}> {
+  const data = await fetchJsonSafe("https://api.rainviewer.com/public/weather-maps.json", 8000);
+  const host = data?.host || "https://tilecache.rainviewer.com";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const past: RainFrame[] = (data?.radar?.past || []).map((f: any) => ({
+    time: f.time,
+    path: f.path,
+    host,
+    kind: "past",
+  }));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const nowcast: RainFrame[] = (data?.radar?.nowcast || []).map((f: any) => ({
+    time: f.time,
+    path: f.path,
+    host,
+    kind: "nowcast",
+  }));
+  return { host, frames: [...past, ...nowcast] };
+}
+
+export function getNearestCctv(lat: number, lon: number): CctvFeed {
+  let best = PUBLIC_CCTV_FEEDS[0];
+  let bestDist = Infinity;
+  for (const cam of PUBLIC_CCTV_FEEDS) {
+    const d = haversineKm(lat, lon, cam.lat, cam.lon);
+    if (d < bestDist) {
+      best = cam;
+      bestDist = d;
+    }
+  }
+  return { ...best, distance_km: Number(bestDist.toFixed(1)) };
+}
+
+export async function searchPlaceLive(query: string): Promise<PlaceSearchResult[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const coordMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (coordMatch) {
+    const lat = Number(coordMatch[1]);
+    const lon = Number(coordMatch[2]);
+    if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      return [{ label: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lat, lon }];
+    }
+  }
+  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5`;
+  const rows = await fetchJsonSafe(url, 6000);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (rows || []).map((r: any) => ({
+    label: String(r.display_name),
+    lat: Number(r.lat),
+    lon: Number(r.lon),
+  }));
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function fetchCountryBorder(countryName: string): Promise<any | null> {
+  const target = countryName.trim().toLowerCase();
   if (!target) return null;
   if (!_countriesGeoCache) {
     try {
@@ -715,7 +772,7 @@ export async function fetchCountryBorder(countryName) {
       _countriesGeoCache = [];
     }
   }
-  const aliases = {
+  const aliases: Record<string, string> = {
     usa: "united states of america",
     "united states": "united states of america",
     uk: "united kingdom",
@@ -730,7 +787,8 @@ export async function fetchCountryBorder(countryName) {
   );
 }
 
-export async function fetchAssistantCommand(query) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function fetchAssistantCommand(query: string): Promise<any> {
   const base = getApiBase();
   const res = await fetch(`${base}/api/assistant`, {
     method: "POST",
@@ -743,7 +801,14 @@ export async function fetchAssistantCommand(query) {
   return await res.json();
 }
 
-export async function fetchSweepLive(lat, lon, radiusKm = 50, format = "json", fallbackLayers = {}) {
+export async function fetchSweepLive(
+  lat: number,
+  lon: number,
+  radiusKm = 50,
+  format: "json" | "geojson" = "json",
+  fallbackLayers: Partial<LayerDataMap> = {}
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<any> {
   const base = getApiBase();
   try {
     const data = await fetchJsonSafe(
@@ -757,10 +822,12 @@ export async function fetchSweepLive(lat, lon, radiusKm = 50, format = "json", f
     // Fall through to client-side sweep over loaded layers
   }
 
-  const hits = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const hits: any[] = [];
   for (const [layerName, items] of Object.entries(fallbackLayers || {})) {
     if (!Array.isArray(items) || layerName === "cables" || layerName === "countries") continue;
-    for (const it of items) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const it of items as any[]) {
       if (typeof it?.lat !== "number" || typeof it?.lon !== "number") continue;
       const dist = haversineKm(lat, lon, it.lat, it.lon);
       if (dist <= radiusKm) {
@@ -794,7 +861,7 @@ export async function fetchSweepLive(lat, lon, radiusKm = 50, format = "json", f
     };
   }
 
-  const counts_by_layer = {};
+  const counts_by_layer: Record<string, number> = {};
   for (const h of hits) {
     counts_by_layer[h.layer] = (counts_by_layer[h.layer] || 0) + 1;
   }
@@ -807,9 +874,10 @@ export async function fetchSweepLive(lat, lon, radiusKm = 50, format = "json", f
   };
 }
 
-export async function fetchReconLive(target) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function fetchReconLive(target: string): Promise<any> {
   const base = getApiBase();
-  const res = await fetch(`${base}/api/recon?target=${encodeURIComponent(String(target || "").trim())}`);
+  const res = await fetch(`${base}/api/recon?target=${encodeURIComponent(target.trim())}`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `Recon failed (HTTP ${res.status})`);

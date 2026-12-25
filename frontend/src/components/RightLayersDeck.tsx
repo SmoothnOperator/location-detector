@@ -1,3 +1,5 @@
+"use client";
+
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -24,15 +26,34 @@ import {
   Wind,
 } from "lucide-react";
 import AnimatedList from "./reactbits/AnimatedList.jsx";
+import type { ActiveLayersMap, LayerDataMap, LayerKey } from "@/types/osint";
 
-const springSnappy = { type: "spring", stiffness: 360, damping: 32 };
+const springSnappy = { type: "spring" as const, stiffness: 360, damping: 32 };
 
 const LAYER_PRESETS = [
   { id: "disasters", label: "Disasters" },
   { id: "airsea", label: "Air & Sea" },
   { id: "full", label: "Full OSINT" },
   { id: "clear", label: "Clear" },
-];
+] as const;
+
+interface RightLayersDeckProps {
+  activeLayers: ActiveLayersMap;
+  layerData: LayerDataMap;
+  layerLoading: Partial<Record<LayerKey, boolean>>;
+  onToggleLayer: (id: LayerKey) => void;
+  onApplyPreset?: (presetId: string) => void;
+  onCopyShareUrl?: () => void;
+  shareCopied?: boolean;
+  aisConfigured?: boolean;
+  heatmapCount: number;
+  confidenceArcCount: number;
+  globeSkin: "day" | "night";
+  onChangeGlobeSkin: (skin: "day" | "night") => void;
+  mapMode: "3d" | "2d";
+  onChangeMapMode: (mode: "3d" | "2d") => void;
+  rainFrameCount?: number;
+}
 
 export default function RightLayersDeck({
   activeLayers,
@@ -47,24 +68,39 @@ export default function RightLayersDeck({
   confidenceArcCount,
   globeSkin,
   onChangeGlobeSkin,
+  mapMode,
+  onChangeMapMode,
   rainFrameCount = 0,
-}) {
-  const [openGroups, setOpenGroups] = useState({
+}: RightLayersDeckProps) {
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     events: true,
     infra: true,
     overlays: true,
   });
 
-  const toggleGroup = (key) => {
+  const toggleGroup = (key: string) => {
     setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const formatMeta = (item) => {
-    if (layerLoading[item.id]) return "...";
-    return activeLayers[item.id] ? String(item.count) : "OFF";
+  const formatMeta = (id: LayerKey, count: number | string) => {
+    if (layerLoading[id]) return "...";
+    return activeLayers[id] ? String(count) : "OFF";
   };
 
-  const groups = [
+  const groups: {
+    key: string;
+    title: string;
+    dotColor: string;
+    accentColor: string;
+    maxHeight: number;
+    items: {
+      id: LayerKey;
+      title: string;
+      description: string;
+      icon: React.ReactNode;
+      count: number | string;
+    }[];
+  }[] = [
     {
       key: "events",
       title: "Live Events",
@@ -105,7 +141,7 @@ export default function RightLayersDeck({
           title: "CCTV Cams",
           description: "TfL · DOT · Windy",
           icon: <Video className="h-3.5 w-3.5 text-emerald-400" />,
-          count: (layerData.cctv || []).length,
+          count: layerData.cctv.length,
         },
       ],
     },
@@ -121,7 +157,7 @@ export default function RightLayersDeck({
           title: "Countries (250)",
           description: "World Bank + profiles",
           icon: <Globe className="h-3.5 w-3.5 text-violet-400" />,
-          count: (layerData.countries || []).length,
+          count: layerData.countries.length,
         },
         {
           id: "satellites",
@@ -135,7 +171,7 @@ export default function RightLayersDeck({
           title: "Maritime Lanes",
           description: aisConfigured ? "AIS ready · Chokepoints" : "Curated chokepoints",
           icon: <Ship className="h-3.5 w-3.5 text-teal-300" />,
-          count: (layerData.maritime || []).length,
+          count: layerData.maritime.length,
         },
         {
           id: "cables",
@@ -172,7 +208,7 @@ export default function RightLayersDeck({
           title: "Wind Vectors",
           description: "Open-Meteo live",
           icon: <Wind className="h-3.5 w-3.5 text-sky-300" />,
-          count: (layerData.weather_grid || []).length,
+          count: layerData.weather_grid.length,
         },
         {
           id: "rainRadar",
@@ -208,7 +244,6 @@ export default function RightLayersDeck({
 
   return (
     <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1005] flex w-[268px] flex-col gap-2 overflow-y-auto pr-0.5">
-      {/* Compact Presets & Shareable ?layers= Bar */}
       {(onApplyPreset || onCopyShareUrl) && (
         <motion.div
           initial={{ opacity: 0, x: 16 }}
@@ -259,12 +294,13 @@ export default function RightLayersDeck({
           </div>
         </motion.div>
       )}
+
       {groups.map((group) => {
         const isOpen = openGroups[group.key];
         const activeCount = group.items.filter((i) => activeLayers[i.id]).length;
         const listItems = group.items.map((item) => ({
           ...item,
-          meta: formatMeta(item),
+          meta: formatMeta(item.id, item.count),
         }));
 
         return (
@@ -275,7 +311,6 @@ export default function RightLayersDeck({
             transition={springSnappy}
             className="shrink-0 overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950/95 shadow-xl"
           >
-            {/* Card header */}
             <button
               type="button"
               onClick={() => toggleGroup(group.key)}
@@ -313,8 +348,10 @@ export default function RightLayersDeck({
                   className="border-t border-zinc-800/80"
                 >
                   <AnimatedList
-                    items={listItems}
-                    onItemSelect={(item) => onToggleLayer(item.id)}
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    items={listItems as any}
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    onItemSelect={(item: any) => onToggleLayer(item.id)}
                     animation="pop"
                     animateOnce
                     frame={false}
@@ -322,37 +359,68 @@ export default function RightLayersDeck({
                     accentColor={group.accentColor}
                     radius={10}
                     gap={6}
-                    width="100%"
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    width={"100%" as any}
                     maxHeight={group.maxHeight}
                     fadeSize={28}
                     enableArrowNavigation={false}
                     stagger={0.04}
+                    renderItem={undefined}
+                    style={undefined}
                   />
 
                   {group.key === "overlays" && (
-                    <div className="grid grid-cols-2 gap-1.5 px-2 pb-2.5 pt-0.5">
-                      {[
-                        { id: "day", label: "Day", icon: Sun },
-                        { id: "night", label: "Night", icon: Moon },
-                      ].map((s) => {
-                        const Icon = s.icon;
-                        const active = globeSkin === s.id;
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => onChangeGlobeSkin(s.id)}
-                            className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[10px] font-medium transition ${
-                              active
-                                ? "border-zinc-600 bg-zinc-800 text-zinc-50"
-                                : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                            }`}
-                          >
-                            <Icon className="h-3 w-3" />
-                            {s.label}
-                          </button>
-                        );
-                      })}
+                    <div className="space-y-1.5 px-2 pb-2.5 pt-0.5">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { id: "night", label: "Black & Grey", icon: Moon },
+                            { id: "day", label: "Satellite", icon: Sun },
+                          ] as const
+                        ).map((s) => {
+                          const Icon = s.icon;
+                          const active = globeSkin === s.id;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => onChangeGlobeSkin(s.id)}
+                              className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10px] font-medium transition ${
+                                active
+                                  ? "border-zinc-500 bg-zinc-800 text-zinc-50"
+                                  : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                              }`}
+                            >
+                              <Icon className="h-3 w-3" />
+                              {s.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { id: "2d", label: "2D Map" },
+                            { id: "3d", label: "3D Globe" },
+                          ] as const
+                        ).map((m) => {
+                          const active = mapMode === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => onChangeMapMode(m.id)}
+                              className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 font-mono text-[10px] font-semibold transition ${
+                                active
+                                  ? "border-zinc-500 bg-zinc-200 text-zinc-950"
+                                  : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </motion.div>
