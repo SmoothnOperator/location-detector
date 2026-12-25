@@ -35,17 +35,22 @@ import {
   Video,
   ScanText,
   Ruler,
+  Radar,
+  Shield,
 } from "lucide-react";
 import MapLibreGlobe from "@/components/MapLibreGlobe";
 import IntroSplash from "@/components/IntroSplash";
 import RightLayersDeck from "@/components/RightLayersDeck";
 import SpaceBackdrop from "@/components/SpaceBackdrop";
 import {
+  fetchAssistantCommand,
   fetchCountryBorder,
   fetchCountryIntelLive,
   fetchLayerLive,
   fetchPointIntelLive,
   fetchRainRadarFrames,
+  fetchReconLive,
+  fetchSweepLive,
   getApiBase,
   getNearestCctv,
   haversineKm,
@@ -55,6 +60,8 @@ import {
 import type {
   ActiveLayersMap,
   ActualPoint,
+  AssistantAction,
+  AssistantResponse,
   CctvFeed,
   CountryIntel,
   ExifInfo,
@@ -67,6 +74,14 @@ import type {
   PointIntel,
   Prediction,
   RainFrame,
+  ReasoningInfo,
+  ReconArc,
+  ReconData,
+  StreamStage,
+  SweepCircle,
+  SweepResult,
+  VerifyImageryData,
+  ViewportBounds,
 } from "@/types/osint";
 import ClickSpark from "@/components/reactbits/ClickSpark.jsx";
 import DecryptedText from "@/components/reactbits/DecryptedText.jsx";
@@ -149,7 +164,57 @@ const PRESET_MAP: Record<string, LayerKey[]> = {
 
 const springSnappy = { type: "spring" as const, stiffness: 360, damping: 30 };
 
-type TabId = "locate" | "news" | "history" | "log" | "settings";
+const PIPELINE_STEPS = [
+  { id: "exif", label: "EXIF" },
+  { id: "geoclip", label: "GeoCLIP" },
+  { id: "ocr", label: "OCR" },
+  { id: "geocode", label: "Geocode" },
+  { id: "landmarks", label: "Landmarks" },
+  { id: "vlm", label: "VLM" },
+];
+
+const ALLOWED_ASSISTANT_ACTIONS = new Set([
+  "fly_to",
+  "set_layers",
+  "query_scans",
+  "open_country_intel",
+]);
+
+function isAssistantQuery(raw: string): boolean {
+  const q = raw.trim();
+  if (!q) return false;
+  if (/^\/ai\b/i.test(q)) return true;
+  if (/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.test(q)) return false;
+  return (
+    q.includes("?") ||
+    /\b(show|hide|enable|disable|turn\s+on|turn\s+off|fly|zoom|find|filter|inspect|open|compare|scans|history|error|what|where|which|list)\b/i.test(
+      q
+    )
+  );
+}
+
+function latLonToTile(lat: number, lon: number, zoom = 17) {
+  const latClamped = Math.max(-85.05112878, Math.min(85.05112878, Number(lat)));
+  const lonClamped = Math.max(-180, Math.min(180, Number(lon)));
+  const n = 1 << zoom;
+  const x = Math.max(0, Math.min(n - 1, Math.floor(((lonClamped + 180) / 360) * n)));
+  const latRad = (latClamped * Math.PI) / 180;
+  const y = Math.max(
+    0,
+    Math.min(
+      n - 1,
+      Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n)
+    )
+  );
+  return {
+    z: zoom,
+    x,
+    y,
+    url: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${y}/${x}`,
+  };
+}
+
+type TabId = "locate" | "news" | "recon" | "history" | "log" | "settings";
 
 export default function OsirisWorkspace() {
   const [showIntro, setShowIntro] = useState(true);
@@ -214,6 +279,13 @@ export default function OsirisWorkspace() {
   const [countryIntel, setCountryIntel] = useState<CountryIntel | null>(null);
   const [countryIntelLoading, setCountryIntelLoading] = useState(false);
   const [ocrText, setOcrText] = useState<string[]>([]);
+  const [reasoning, setReasoning] = useState<ReasoningInfo | null>(null);
+  const [streamStages, setStreamStages] = useState<StreamStage[]>([]);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyData, setVerifyData] = useState<VerifyImageryData | null>(null);
+  const [verifyMode, setVerifyMode] = useState<"satellite" | "mapillary">("satellite");
+  const [verifyIdx, setVerifyIdx] = useState(0);
   const [flyTarget, setFlyTarget] = useState<FlyTarget | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [highlightCountry, setHighlightCountry] = useState<any>(null);
@@ -225,6 +297,22 @@ export default function OsirisWorkspace() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<PlaceSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [assistantResult, setAssistantResult] = useState<AssistantResponse | null>(null);
+
+  const [sweepCircle, setSweepCircle] = useState<SweepCircle | null>(null);
+  const [sweepResult, setSweepResult] = useState<SweepResult | null>(null);
+  const [sweepLoading, setSweepLoading] = useState(false);
+  const [sweepOpen, setSweepOpen] = useState(false);
+
+  const [scanFilterLabel, setScanFilterLabel] = useState("");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [filteredScans, setFilteredScans] = useState<any[] | null>(null);
+
+  const [reconTarget, setReconTarget] = useState("");
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconError, setReconError] = useState("");
+  const [reconData, setReconData] = useState<ReconData | null>(null);
+  const [reconArc, setReconArc] = useState<ReconArc | null>(null);
 
   const [shareCopied, setShareCopied] = useState(false);
   const [apiUrlInput, setApiUrlInput] = useState(() => getApiBase());
@@ -517,16 +605,222 @@ export default function OsirisWorkspace() {
       .catch(() => {});
   };
 
+  const runGeofenceSweep = useCallback(
+    async (lat: number, lon: number, radiusKm = 50) => {
+      setSweepCircle({ lat, lon, radiusKm });
+      setSweepOpen(true);
+      setSweepLoading(true);
+      setFlyTarget({ lat, lng: lon, zoom: 9, ts: Date.now() });
+      pushLog(`Running ${radiusKm} km geofence sweep at ${lat.toFixed(3)}, ${lon.toFixed(3)}...`);
+      try {
+        const res: SweepResult = await fetchSweepLive(lat, lon, radiusKm, "json", layerData);
+        setSweepResult(res);
+        pushLog(`Sweep found ${res.count || 0} nearby OSINT signals`);
+      } catch {
+        setSweepResult({ center: { lat, lon }, radius_km: radiusKm, count: 0, counts_by_layer: {}, items: [] });
+        pushLog("Warning: geofence sweep failed");
+      } finally {
+        setSweepLoading(false);
+      }
+    },
+    [layerData, pushLog]
+  );
+
+  const exportSweepGeoJson = useCallback(async () => {
+    if (!sweepCircle) return;
+    const fc = await fetchSweepLive(
+      sweepCircle.lat,
+      sweepCircle.lon,
+      sweepCircle.radiusKm || 50,
+      "geojson",
+      layerData
+    );
+    const blob = new Blob([JSON.stringify(fc, null, 2)], { type: "application/geo+json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `geodetector_sweep_${sweepCircle.radiusKm || 50}km.geojson`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushLog(`Exported GeoJSON (${fc.features?.length || 0} features)`);
+  }, [layerData, pushLog, sweepCircle]);
+
+  const handleReconSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const t = reconTarget.trim();
+    if (!t) return;
+    setReconLoading(true);
+    setReconError("");
+    setReconData(null);
+    pushLog(`Running Cyber-OSINT recon: ${t}...`);
+    try {
+      const data: ReconData = await fetchReconLive(t);
+      setReconData(data);
+      if (typeof data.lat === "number" && typeof data.lon === "number") {
+        const refLat = actual?.lat ?? predictions[0]?.lat ?? 28.6139;
+        const refLon = actual?.lon ?? predictions[0]?.lon ?? 77.209;
+        setReconArc({
+          startLat: refLat,
+          startLng: refLon,
+          endLat: data.lat,
+          endLng: data.lon,
+          label: `${data.target} (${data.resolved_ip || "host"})`,
+        });
+        setFlyTarget({ lat: data.lat, lng: data.lon, zoom: 4.5, ts: Date.now() });
+        pushLog(`Recon mapped ${data.target} -> ${data.resolved_ip || "?"}`);
+      } else {
+        setReconArc(null);
+        pushLog(`Recon complete for ${data.target} (no geo coordinates)`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Recon lookup failed";
+      setReconError(msg);
+      pushLog(`Recon error: ${msg}`);
+    } finally {
+      setReconLoading(false);
+    }
+  };
+
+  const handleViewportChange = useCallback(
+    ({ altitude, bbox }: ViewportBounds) => {
+      if (altitude >= 1.2 || !Array.isArray(bbox)) return;
+      const dynamicIds: LayerKey[] = (["flights", "earthquakes", "wildfires", "news"] as LayerKey[]).filter(
+        (id) => activeLayers[id]
+      );
+      if (dynamicIds.length === 0) return;
+      dynamicIds.forEach((id) => {
+        fetchLayerLive(id, bbox)
+          .then(({ items }) => {
+            if (Array.isArray(items)) {
+              setLayerData((prev) => ({ ...prev, [id]: items }));
+            }
+          })
+          .catch(() => {});
+      });
+    },
+    [activeLayers]
+  );
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const dispatchAssistantActions = useCallback(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    async (actions: AssistantAction[] = [], scans: any[] = []) => {
+      for (const act of actions) {
+        if (!act || !ALLOWED_ASSISTANT_ACTIONS.has(act.type)) continue;
+        if (act.type === "fly_to" && typeof act.lat === "number" && typeof act.lon === "number") {
+          setFlyTarget({
+            lat: act.lat,
+            lng: act.lon,
+            altitude: typeof act.altitude === "number" ? act.altitude : 0.75,
+            ts: Date.now(),
+          });
+          pushLog(`OI Assist: fly_to(${act.lat.toFixed(2)}, ${act.lon.toFixed(2)})`);
+        } else if (act.type === "set_layers") {
+          const toEnable = (act.enable || []).filter((k): k is LayerKey =>
+            VALID_URL_LAYERS.includes(k as LayerKey)
+          );
+          const toDisable = (act.disable || []).filter((k): k is LayerKey =>
+            VALID_URL_LAYERS.includes(k as LayerKey)
+          );
+          if (toEnable.length || toDisable.length) {
+            setActiveLayers((prev) => {
+              const next = { ...prev };
+              for (const k of toEnable) next[k] = true;
+              for (const k of toDisable) next[k] = false;
+              return next;
+            });
+            toEnable.forEach((id) => {
+              if (id === "rainRadar") {
+                fetchRainRadarFrames()
+                  .then(({ frames }) => {
+                    setRainFrames(frames);
+                    setRainIndex(Math.max(0, frames.length - 1));
+                  })
+                  .catch(() => {});
+              } else if (!LOCAL_ONLY_LAYERS.has(id)) {
+                setLayerLoading((prev) => ({ ...prev, [id]: true }));
+                fetchLayerLive(id)
+                  .then(({ items }) => setLayerData((prev) => ({ ...prev, [id]: items })))
+                  .catch(() => {})
+                  .finally(() => setLayerLoading((prev) => ({ ...prev, [id]: false })));
+              }
+            });
+            pushLog(`OI Assist: layers +[${toEnable.join(",")}] -[${toDisable.join(",")}]`);
+          }
+        } else if (act.type === "query_scans") {
+          const labelParts: string[] = [];
+          if (act.country) labelParts.push(act.country);
+          if (typeof act.max_error_km === "number") labelParts.push(`<= ${act.max_error_km} km`);
+          setScanFilterLabel(labelParts.join(" · ") || "All scans");
+          setFilteredScans(Array.isArray(scans) ? scans : []);
+          setActiveTab("history");
+          setDrawerOpen(true);
+          pushLog(`OI Assist: filtered scans (${(scans || []).length})`);
+        } else if (act.type === "open_country_intel" && act.iso2) {
+          inspectCountry(act.iso2);
+        }
+      }
+    },
+    [inspectCountry, pushLog]
+  );
+
+  const openVisualVerify = useCallback(async (lat: number, lon: number) => {
+    setVerifyOpen(true);
+    setVerifyLoading(true);
+    setVerifyIdx(0);
+    setVerifyData({
+      lat,
+      lon,
+      esri_tile: latLonToTile(lat, lon, 17),
+      mapillary_configured: false,
+      mapillary_images: [],
+    });
+    setVerifyMode("satellite");
+    try {
+      const base = getApiBase();
+      const res = await fetch(
+        `${base}/api/verify-imagery?lat=${lat.toFixed(6)}&lon=${lon.toFixed(6)}`
+      );
+      if (res.ok) {
+        const data: VerifyImageryData = await res.json();
+        setVerifyData(data);
+        if (data.mapillary_images && data.mapillary_images.length > 0) {
+          setVerifyMode("mapillary");
+        }
+      }
+    } catch {
+      // Keep client-computed Esri zoom-17 tile
+    } finally {
+      setVerifyLoading(false);
+    }
+  }, []);
+
   const handleSearchSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!searchQuery.trim()) return;
+    const q = searchQuery.trim();
+    if (!q) return;
     setSearching(true);
+    setAssistantResult(null);
     try {
-      const results = await searchPlaceLive(searchQuery);
+      if (isAssistantQuery(q)) {
+        const resp: AssistantResponse = await fetchAssistantCommand(q);
+        setSearchResults([]);
+        setAssistantResult(resp);
+        await dispatchAssistantActions(resp.actions || [], resp.scans || []);
+        return;
+      }
+      const results = await searchPlaceLive(q);
       setSearchResults(results);
       if (results.length === 1) jumpToPlace(results[0]);
     } catch {
       setSearchResults([]);
+      if (isAssistantQuery(q)) {
+        setAssistantResult({
+          summary: "Assistant endpoint unreachable. Connect the FastAPI backend or try a city name / lat, lon.",
+          actions: [],
+          provider: "offline",
+        });
+      }
     } finally {
       setSearching(false);
     }
@@ -592,6 +886,43 @@ export default function OsirisWorkspace() {
     }
   };
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const applyPredictionPayload = useCallback((data: any) => {
+    const preds: Prediction[] = data.predictions || [];
+    setPredictions(preds);
+    setPlaceName(data.place_name || "");
+    setLandmarks(data.nearby_landmarks || []);
+    setExifInfo(data.exif_info || null);
+    setExifGps(data.exif_gps || null);
+    setOcrText(data.ocr_text || []);
+    setReasoning(data.reasoning || null);
+    if (data.device) setDevice(String(data.device).toUpperCase());
+    if (data.actual) setActual(data.actual);
+    setErrorKm(typeof data.error_km === "number" ? data.error_km : null);
+
+    if (preds[0]) {
+      const top = preds[0];
+      pushLog(
+        `Locked #1: ${top.lat.toFixed(4)}, ${top.lon.toFixed(4)} (${(
+          top.probability * 100
+        ).toFixed(1)}%)`
+      );
+      const entry: HistoryEntry = {
+        id: Date.now(),
+        label: data.place_name || `${top.lat.toFixed(3)}, ${top.lon.toFixed(3)}`,
+        predictions: preds,
+        errorKm: typeof data.error_km === "number" ? data.error_km : null,
+        reasoning: data.reasoning || null,
+        ts: new Date().toLocaleTimeString(),
+      };
+      setHistory((prev) => {
+        const nextHistory = [entry, ...prev].slice(0, 12);
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(nextHistory));
+        return nextHistory;
+      });
+    }
+  }, [pushLog]);
+
   const handlePredict = async () => {
     if (!file && !imageUrl.trim()) {
       setErrorMsg("Upload a photo, paste with Ctrl+V, or enter an image URL.");
@@ -601,6 +932,8 @@ export default function OsirisWorkspace() {
     setLoading(true);
     setErrorMsg("");
     setSelectedRank(null);
+    setReasoning(null);
+    setStreamStages([]);
     pushLog(`Scanning image (Top-${topK}, world)...`);
 
     const formData = new FormData();
@@ -615,6 +948,53 @@ export default function OsirisWorkspace() {
 
     try {
       const base = getApiBase();
+      const streamRes = await fetch(`${base}/api/predict/stream`, {
+        method: "POST",
+        body: formData,
+      });
+      const contentType = streamRes.headers.get("content-type") || "";
+      if (streamRes.ok && contentType.includes("text/event-stream") && streamRes.body) {
+        const reader = streamRes.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let finalPayload: any = null;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const chunks = buffer.split("\n\n");
+          buffer = chunks.pop() || "";
+          for (const chunk of chunks) {
+            let evName = "message";
+            const dataLines: string[] = [];
+            for (const line of chunk.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (!dataLines.length) continue;
+            const parsed = JSON.parse(dataLines.join("\n"));
+            if (evName === "stage") {
+              setStreamStages((prev) => [
+                ...prev.filter((s) => s.step !== parsed.step),
+                parsed,
+              ]);
+            } else if (evName === "result") {
+              finalPayload = parsed;
+            } else if (evName === "error") {
+              throw new Error(parsed.detail || "Prediction stream failed");
+            }
+          }
+        }
+        if (!finalPayload) throw new Error("Stream ended before returning prediction results.");
+        applyPredictionPayload(finalPayload);
+        return;
+      }
+
+      if (streamRes.status !== 404 && streamRes.status !== 405 && !streamRes.ok) {
+        const err = await streamRes.json().catch(() => ({}));
+        throw new Error(err.detail || `Server error (${streamRes.status})`);
+      }
+
       const res = await fetch(`${base}/api/predict`, { method: "POST", body: formData });
       if (!res.ok) {
         if (res.status === 404 || res.status === 405) {
@@ -625,36 +1005,7 @@ export default function OsirisWorkspace() {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || `Server error (${res.status})`);
       }
-      const data = await res.json();
-      const preds: Prediction[] = data.predictions || [];
-      setPredictions(preds);
-      setPlaceName(data.place_name || "");
-      setLandmarks(data.nearby_landmarks || []);
-      setExifInfo(data.exif_info || null);
-      setExifGps(data.exif_gps || null);
-      setOcrText(data.ocr_text || []);
-      if (data.device) setDevice(String(data.device).toUpperCase());
-      if (data.actual) setActual(data.actual);
-      setErrorKm(typeof data.error_km === "number" ? data.error_km : null);
-
-      if (preds[0]) {
-        const top = preds[0];
-        pushLog(
-          `Locked #1: ${top.lat.toFixed(4)}, ${top.lon.toFixed(4)} (${(
-            top.probability * 100
-          ).toFixed(1)}%)`
-        );
-        const entry: HistoryEntry = {
-          id: Date.now(),
-          label: data.place_name || `${top.lat.toFixed(3)}, ${top.lon.toFixed(3)}`,
-          predictions: preds,
-          errorKm: typeof data.error_km === "number" ? data.error_km : null,
-          ts: new Date().toLocaleTimeString(),
-        };
-        const nextHistory = [entry, ...history].slice(0, 12);
-        setHistory(nextHistory);
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(nextHistory));
-      }
+      applyPredictionPayload(await res.json());
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Backend connection failed.";
       setErrorMsg(msg);
@@ -868,6 +1219,7 @@ export default function OsirisWorkspace() {
       label: "Live News",
       badge: layerData.live_news.length > 0 ? layerData.live_news.length : null,
     },
+    { id: "recon", icon: Shield, label: "Cyber Recon" },
     {
       id: "history",
       icon: History,
@@ -881,6 +1233,7 @@ export default function OsirisWorkspace() {
   const tabTitles: Record<TabId, string> = {
     locate: "Locate Photo",
     news: "Live News Feed",
+    recon: "Cyber-OSINT Recon",
     history: "Scan History",
     log: "Activity Log",
     settings: "Backend & Settings",
@@ -930,6 +1283,9 @@ export default function OsirisWorkspace() {
             }}
             rulerPoints={rulerPoints}
             highlightCountry={highlightCountry}
+            sweepCircle={sweepCircle}
+            reconArc={reconArc}
+            onViewportChange={handleViewportChange}
             dockLeftOffset={drawerOpen ? 392 : 52}
             dockRightOffset={showRightDeck ? 284 : 0}
           />
@@ -1076,11 +1432,34 @@ export default function OsirisWorkspace() {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search city, landmark, or lat, lon..."
+                    placeholder="Search city, lat, lon, or /ai show earthquakes..."
                     className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
                   />
                   {searching && <Loader2 className="h-4 w-4 animate-spin text-sky-400" />}
                 </form>
+                {assistantResult && (
+                  <div className="border-b border-zinc-800 bg-sky-500/5 px-3.5 py-2.5">
+                    <div className="mb-1 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-sky-300">
+                      <span>OI Assist</span>
+                      <span>{assistantResult.provider || "ai"}</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-zinc-200">
+                      {assistantResult.summary}
+                    </p>
+                    {Array.isArray(assistantResult.actions) && assistantResult.actions.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {assistantResult.actions.map((a, idx) => (
+                          <span
+                            key={idx}
+                            className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[9px] text-sky-200"
+                          >
+                            {a.type}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {searchResults.length > 0 && (
                   <div className="max-h-64 divide-y divide-zinc-800/70 overflow-y-auto">
                     {searchResults.map((r, i) => (
@@ -1099,9 +1478,225 @@ export default function OsirisWorkspace() {
                   </div>
                 )}
                 <div className="flex items-center justify-between px-3.5 py-1.5 font-mono text-[10px] text-zinc-500">
-                  <span>Enter to search · Esc to close</span>
-                  <span>OpenStreetMap Nominatim</span>
+                  <span>Enter to search or run /ai command · Esc to close</span>
+                  <span>Nominatim + OI Assist</span>
                 </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Area Dossier / 50 km Geofence Sweep Drawer */}
+        <AnimatePresence>
+          {sweepOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 16 }}
+              className="fixed bottom-4 right-4 z-[1350] w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-emerald-500/40 bg-zinc-950/95 p-3.5 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                    <Radar className="h-3.5 w-3.5" />
+                    Area Dossier ({sweepCircle?.radiusKm || 50} km Sweep)
+                  </div>
+                  <div className="font-mono text-[10px] text-zinc-400">
+                    {sweepCircle
+                      ? `${sweepCircle.lat.toFixed(4)}, ${sweepCircle.lon.toFixed(4)}`
+                      : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSweepOpen(false);
+                    setSweepCircle(null);
+                  }}
+                  className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {sweepLoading ? (
+                <div className="flex items-center justify-center gap-2 py-6 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                  Sweeping nearby OSINT snapshots...
+                </div>
+              ) : sweepResult ? (
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] text-zinc-300">
+                      {sweepResult.count} signals found
+                    </span>
+                    <button
+                      type="button"
+                      onClick={exportSweepGeoJson}
+                      className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 font-mono text-[10px] text-emerald-200 transition hover:bg-emerald-500/20"
+                    >
+                      <Download className="h-3 w-3" />
+                      Export GeoJSON
+                    </button>
+                  </div>
+                  {sweepResult.counts_by_layer && Object.keys(sweepResult.counts_by_layer).length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {Object.entries(sweepResult.counts_by_layer).map(([lname, cnt]) => (
+                        <span
+                          key={lname}
+                          className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300"
+                        >
+                          {lname}: {cnt}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="slim-scroll max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                    {(sweepResult.items || []).length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-4 text-center text-[11px] text-zinc-500">
+                        No cached OSINT signals within {sweepCircle?.radiusKm || 50} km.
+                      </div>
+                    ) : (
+                      sweepResult.items.slice(0, 30).map((it, idx) => (
+                        <button
+                          key={`${it.layer}-${idx}`}
+                          type="button"
+                          onClick={() =>
+                            setFlyTarget({ lat: it.lat, lng: it.lon, zoom: 10, ts: Date.now() })
+                          }
+                          className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5 text-left text-[10px] transition hover:border-emerald-500/40"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-zinc-200">{it.title}</div>
+                            <div className="font-mono text-[9px] uppercase text-zinc-500">{it.layer}</div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[9px] text-emerald-300">
+                            {it.distance_km} km
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Visual Verification Split-View Modal */}
+        <AnimatePresence>
+          {verifyOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setVerifyOpen(false)}
+              className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/70 px-4"
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 8 }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-3xl overflow-hidden rounded-2xl border border-sky-500/35 bg-zinc-950/95 p-4 shadow-2xl"
+              >
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold text-zinc-100">
+                      Visual Verification Split-View
+                    </div>
+                    <div className="font-mono text-[10px] text-zinc-400">
+                      {verifyData
+                        ? `${verifyData.lat.toFixed(5)}, ${verifyData.lon.toFixed(5)} · Esri Z${verifyData.esri_tile?.z ?? 17}`
+                        : "Loading reference imagery..."}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setVerifyMode("satellite")}
+                        className={`rounded-md px-2 py-1 font-medium transition ${
+                          verifyMode === "satellite"
+                            ? "bg-sky-500/20 text-sky-200"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        Esri Satellite (Z17)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVerifyMode("mapillary")}
+                        disabled={!verifyData?.mapillary_images?.length}
+                        className={`rounded-md px-2 py-1 font-medium transition disabled:opacity-40 ${
+                          verifyMode === "mapillary"
+                            ? "bg-emerald-500/20 text-emerald-200"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        Mapillary ({verifyData?.mapillary_images?.length || 0})
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVerifyOpen(false)}
+                      className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
+                    <div className="border-b border-zinc-800 px-3 py-1.5 font-mono text-[10px] text-zinc-400">
+                      Uploaded Photo
+                    </div>
+                    <div className="flex h-72 items-center justify-center bg-zinc-950">
+                      {previewUrl ? (
+                        <img src={previewUrl} alt="Uploaded target" className="h-full w-full object-contain" />
+                      ) : (
+                        <span className="text-xs text-zinc-500">No photo loaded</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
+                    <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-1.5 font-mono text-[10px] text-zinc-400">
+                      <span>
+                        {verifyMode === "mapillary" ? "Mapillary Street-Level" : "Esri World Imagery (Z17)"}
+                      </span>
+                      {verifyMode === "mapillary" && verifyData?.mapillary_images?.[verifyIdx]?.compass_angle != null && (
+                        <span className="text-emerald-300">
+                          HDG {Math.round(verifyData.mapillary_images[verifyIdx].compass_angle!)}°
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex h-72 items-center justify-center bg-zinc-950">
+                      {verifyLoading && !verifyData?.esri_tile?.url ? (
+                        <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+                      ) : verifyMode === "mapillary" && verifyData?.mapillary_images?.[verifyIdx] ? (
+                        <img
+                          src={verifyData.mapillary_images[verifyIdx].thumb_1024_url}
+                          alt="Mapillary street view"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : verifyData?.esri_tile?.url ? (
+                        <img
+                          src={verifyData.esri_tile.url}
+                          alt="Esri World Imagery satellite crop"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-xs text-zinc-500">No imagery available</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {!verifyData?.mapillary_configured && (
+                  <div className="mt-2 font-mono text-[10px] text-zinc-500">
+                    Tip: Set <code className="text-zinc-300">MAPILLARY_TOKEN</code> on the backend for street-level photos within 250 m.
+                  </div>
+                )}
               </motion.div>
             </motion.div>
           )}
@@ -1474,6 +2069,39 @@ export default function OsirisWorkspace() {
                         </motion.button>
                       </StarBorder>
 
+                      {(loading || streamStages.length > 0) && (
+                        <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2">
+                          <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+                            <span>Pipeline Telemetry</span>
+                            <span>{loading ? "Streaming..." : "Complete"}</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {PIPELINE_STEPS.map((step) => {
+                              const hit = streamStages.find((s) => s.step === step.id);
+                              const done = hit?.status === "done";
+                              const skipped = hit?.status === "skipped";
+                              return (
+                                <div
+                                  key={step.id}
+                                  className={`flex items-center justify-between rounded border px-1.5 py-1 font-mono text-[9px] ${
+                                    done
+                                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                                      : skipped
+                                      ? "border-zinc-800 bg-zinc-950/60 text-zinc-500"
+                                      : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
+                                  }`}
+                                >
+                                  <span className="truncate">{step.label}</span>
+                                  <span className="ml-1 shrink-0 text-[8px] opacity-80">
+                                    {done ? `${Math.round(hit?.ms || 0)}ms` : skipped ? "skip" : loading ? "…" : "—"}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-3 gap-2">
                         <SpotlightCard onClick={undefined} className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-2.5 py-2">
                           <div className="text-[10px] text-zinc-500">Top Conf</div>
@@ -1551,7 +2179,27 @@ export default function OsirisWorkspace() {
                               <MapPin className="h-3.5 w-3.5 text-sky-400" />
                               Predictions
                             </span>
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {predictions[0] && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => runGeofenceSweep(predictions[0].lat, predictions[0].lon, 50)}
+                                    className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300 transition hover:bg-emerald-500/20"
+                                  >
+                                    <Radar className="h-2.5 w-2.5" />
+                                    50 km
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openVisualVerify(predictions[0].lat, predictions[0].lon)}
+                                    className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 transition hover:bg-sky-500/20"
+                                  >
+                                    <Camera className="h-2.5 w-2.5" />
+                                    Verify
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => exportReport("json")}
@@ -1647,6 +2295,40 @@ export default function OsirisWorkspace() {
                         </div>
                       )}
 
+                      {reasoning && (
+                        <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                              <ScanText className="h-3.5 w-3.5" />
+                              AI Evidence Breakdown
+                            </span>
+                            <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[9px] text-sky-200">
+                              {reasoning.confidence_tier || "Medium"} · #{reasoning.selected_rank}
+                            </span>
+                          </div>
+                          {reasoning.ocr_match_summary && (
+                            <p className="mb-2 text-[11px] leading-relaxed text-zinc-300">
+                              {reasoning.ocr_match_summary}
+                            </p>
+                          )}
+                          {Array.isArray(reasoning.evidence_clues) && reasoning.evidence_clues.length > 0 && (
+                            <ul className="space-y-1">
+                              {reasoning.evidence_clues.map((clue, idx) => (
+                                <li key={idx} className="flex items-start gap-1.5 text-[11px] text-zinc-200">
+                                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                                  <span>{clue}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {reasoning.provider && (
+                            <div className="mt-2 font-mono text-[9px] text-zinc-500">
+                              Fused via {reasoning.provider} · {reasoning.model}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {landmarks.length > 0 && (
                         <div className="rounded-lg border border-zinc-800/90 bg-zinc-900/50 p-3">
                           <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
@@ -1731,12 +2413,16 @@ export default function OsirisWorkspace() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setSelectedCctv(getNearestCctv(pointIntel.lat, pointIntel.lon))
+                                  setSelectedCctv(
+                                    pointIntel.nearest_cctv || getNearestCctv(pointIntel.lat, pointIntel.lon)
+                                  )
                                 }
                                 className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
                               >
                                 <Video className="h-3 w-3" />
-                                Nearby Cam
+                                {pointIntel.nearest_cctv
+                                  ? `Cam (${pointIntel.nearest_cctv.distance_km}km)`
+                                  : "Nearby Cam"}
                               </button>
                               <button
                                 type="button"
@@ -1751,6 +2437,14 @@ export default function OsirisWorkspace() {
                                 {shareCopied ? "Copied!" : "Share Pin"}
                               </button>
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => runGeofenceSweep(pointIntel.lat, pointIntel.lon, 50)}
+                              className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-[10px] font-medium text-emerald-200 transition hover:bg-emerald-500/20"
+                            >
+                              <Radar className="h-3 w-3" />
+                              50 km Sweep
+                            </button>
                             {pointIntel.capital?.country && (
                               <button
                                 type="button"
@@ -1975,6 +2669,115 @@ export default function OsirisWorkspace() {
                     </motion.div>
                   )}
 
+                  {activeTab === "recon" && (
+                    <motion.div
+                      key="tab-recon"
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -8 }}
+                      transition={{ duration: 0.18 }}
+                      className="space-y-3"
+                    >
+                      <form onSubmit={handleReconSubmit} className="space-y-2">
+                        <div className="text-[11px] text-zinc-400">
+                          DNS, WHOIS, IP/ASN geolocation &amp; URLhaus threat lookup. Private/loopback IPs are blocked.
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={reconTarget}
+                            onChange={(e) => setReconTarget(e.target.value)}
+                            placeholder="example.com or 1.1.1.1"
+                            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-600 outline-none focus:border-violet-500/60"
+                          />
+                          <button
+                            type="submit"
+                            disabled={reconLoading}
+                            className="shrink-0 rounded-lg border border-violet-500/45 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
+                          >
+                            {reconLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Scan"}
+                          </button>
+                        </div>
+                      </form>
+                      {reconError && (
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                          {reconError}
+                        </div>
+                      )}
+                      {reconData && (
+                        <div className="space-y-2.5">
+                          <div className="rounded-lg border border-violet-500/30 bg-violet-500/5 p-3 font-mono text-[10px]">
+                            <div className="mb-1.5 flex items-center justify-between">
+                              <span className="text-xs font-semibold text-violet-200">{reconData.target}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[9px] uppercase ${
+                                  reconData.threat_intel?.listed
+                                    ? "bg-rose-500/20 text-rose-300"
+                                    : "bg-emerald-500/15 text-emerald-300"
+                                }`}
+                              >
+                                {reconData.threat_intel?.listed
+                                  ? `URLhaus (${reconData.threat_intel.url_count})`
+                                  : reconData.threat_intel?.status === "unavailable"
+                                  ? "Threat N/A"
+                                  : "Clean"}
+                              </span>
+                            </div>
+                            <div className="space-y-1 text-zinc-300">
+                              <div>
+                                <span className="text-zinc-500">IP </span>
+                                {reconData.resolved_ip || "—"}
+                              </div>
+                              {reconData.geo && (
+                                <>
+                                  <div>
+                                    <span className="text-zinc-500">LOC </span>
+                                    {[reconData.geo.city, reconData.geo.region, reconData.geo.country]
+                                      .filter(Boolean)
+                                      .join(", ") || "—"}
+                                  </div>
+                                  <div>
+                                    <span className="text-zinc-500">ASN </span>
+                                    {reconData.geo.asn || reconData.geo.isp || "—"}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          {reconData.whois && (
+                            <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5 font-mono text-[10px] text-zinc-300">
+                              <div className="mb-1 text-[9px] uppercase tracking-wider text-zinc-500">WHOIS</div>
+                              <div><span className="text-zinc-500">Registrar </span>{reconData.whois.registrar || "—"}</div>
+                              <div><span className="text-zinc-500">Created </span>{reconData.whois.creation_date || "—"}</div>
+                            </div>
+                          )}
+                          <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5 font-mono text-[10px]">
+                            <div className="mb-1.5 text-[9px] uppercase tracking-wider text-zinc-500">DNS Records</div>
+                            <div className="space-y-1">
+                              {Object.entries(reconData.dns_records || {}).map(([rtype, vals]) => (
+                                <div key={rtype} className="grid grid-cols-[44px_1fr] gap-2 border-b border-zinc-800/60 pb-1 last:border-b-0 last:pb-0">
+                                  <span className="font-semibold text-sky-300">{rtype}</span>
+                                  <span className="break-all text-zinc-300">
+                                    {Array.isArray(vals) && vals.length > 0 ? vals.join(", ") : "—"}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                          {reconArc && (
+                            <button
+                              type="button"
+                              onClick={() => setReconArc(null)}
+                              className="w-full rounded-lg border border-zinc-800 bg-zinc-900/60 py-1.5 text-[10px] text-zinc-400 hover:text-zinc-200"
+                            >
+                              Clear Globe Arc
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </motion.div>
+                  )}
+
                   {activeTab === "news" && (
                     <motion.div
                       key="tab-news"
@@ -2105,7 +2908,61 @@ export default function OsirisWorkspace() {
                           </button>
                         )}
                       </div>
-                      {history.length === 0 ? (
+                      {filteredScans !== null && (
+                        <div className="mb-2 flex items-center justify-between rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[10px] text-sky-200">
+                          <span className="truncate">
+                            Filter: {scanFilterLabel} ({filteredScans.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFilteredScans(null);
+                              setScanFilterLabel("");
+                            }}
+                            className="ml-2 text-zinc-400 hover:text-white"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
+                      {filteredScans !== null ? (
+                        filteredScans.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
+                            No saved scans matched filter.
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {filteredScans.map((row, idx) => (
+                              <button
+                                key={row.id ?? idx}
+                                type="button"
+                                onClick={() => {
+                                  setPredictions(row.predictions || []);
+                                  setPlaceName(row.place_name || `${row.top_lat}, ${row.top_lon}`);
+                                  setErrorKm(row.error_km ?? null);
+                                  setReasoning(row.reasoning || null);
+                                  setActiveTab("locate");
+                                }}
+                                className="flex w-full items-center justify-between rounded-lg border border-sky-500/25 bg-zinc-900/50 px-3 py-2 text-left transition hover:border-sky-400/50 hover:bg-zinc-900"
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-medium text-zinc-200">
+                                    {row.place_name || row.source_name || "Scan"}
+                                  </div>
+                                  {row.error_km != null && (
+                                    <div className="font-mono text-[10px] text-emerald-400">
+                                      Error: {row.error_km} km
+                                    </div>
+                                  )}
+                                </div>
+                                <span className="ml-2 shrink-0 font-mono text-[10px] text-zinc-500">
+                                  {(row.created_at || "").slice(0, 10)}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )
+                      ) : history.length === 0 ? (
                         <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
                           No scans yet. Locate a photo to save it here.
                         </div>

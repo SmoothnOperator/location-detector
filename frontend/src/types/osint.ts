@@ -47,6 +47,7 @@ export interface PointIntel {
   };
   weather?: WeatherInfo | null;
   place_name?: string | null;
+  nearest_cctv?: CctvFeed | null;
 }
 
 export interface EarthquakeItem {
@@ -227,7 +228,121 @@ export interface HistoryEntry {
   label: string;
   predictions: Prediction[];
   errorKm: number | null;
+  reasoning?: ReasoningInfo | null;
   ts: string;
+}
+
+export interface ReasoningInfo {
+  selected_rank?: number;
+  confidence_tier?: string;
+  ocr_match_summary?: string;
+  evidence_clues?: string[];
+  provider?: string;
+  model?: string;
+}
+
+export interface StreamStage {
+  step: string;
+  status: "done" | "skipped" | "running" | string;
+  ms?: number;
+}
+
+export interface VerifyImageryData {
+  lat: number;
+  lon: number;
+  esri_tile?: { z: number; x: number; y: number; url: string };
+  mapillary_configured?: boolean;
+  mapillary_images?: {
+    id: string;
+    thumb_1024_url: string;
+    compass_angle?: number | null;
+  }[];
+}
+
+export interface AssistantAction {
+  type: "fly_to" | "set_layers" | "query_scans" | "open_country_intel" | string;
+  lat?: number;
+  lon?: number;
+  altitude?: number;
+  enable?: string[];
+  disable?: string[];
+  country?: string;
+  max_error_km?: number;
+  iso2?: string;
+}
+
+export interface AssistantResponse {
+  summary: string;
+  actions: AssistantAction[];
+  provider?: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  scans?: any[];
+}
+
+export interface SweepCircle {
+  lat: number;
+  lon: number;
+  radiusKm: number;
+}
+
+export interface SweepItem {
+  layer: string;
+  title: string;
+  lat: number;
+  lon: number;
+  distance_km: number;
+  source?: string;
+  url?: string | null;
+}
+
+export interface SweepResult {
+  center?: { lat: number; lon: number };
+  radius_km?: number;
+  count: number;
+  counts_by_layer?: Record<string, number>;
+  items: SweepItem[];
+  type?: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  features?: any[];
+}
+
+export interface ReconData {
+  target: string;
+  resolved_ip?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  geo?: {
+    city?: string;
+    region?: string;
+    country?: string;
+    asn?: string;
+    isp?: string;
+  } | null;
+  whois?: {
+    registrar?: string;
+    creation_date?: string;
+  } | null;
+  dns_records?: Record<string, string[]>;
+  threat_intel?: {
+    listed?: boolean;
+    url_count?: number;
+    status?: string;
+  } | null;
+}
+
+export interface ReconArc {
+  startLat: number;
+  startLng: number;
+  endLat: number;
+  endLng: number;
+  label?: string;
+}
+
+export interface ViewportBounds {
+  lat: number;
+  lng: number;
+  altitude: number;
+  bbox: [number, number, number, number];
 }
 
 export interface PlaceSearchResult {

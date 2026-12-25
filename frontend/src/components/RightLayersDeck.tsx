@@ -139,7 +139,7 @@ export default function RightLayersDeck({
         {
           id: "cctv",
           title: "CCTV Cams",
-          description: "Public directory",
+          description: "TfL · DOT · Windy",
           icon: <Video className="h-3.5 w-3.5 text-emerald-400" />,
           count: layerData.cctv.length,
         },

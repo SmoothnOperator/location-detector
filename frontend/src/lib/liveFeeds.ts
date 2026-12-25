@@ -272,7 +272,8 @@ async function fetchWbIndicator(
 }
 
 export async function fetchLayerLive(
-  layerId: LayerKey | "live_news"
+  layerId: LayerKey | "live_news",
+  bbox: [number, number, number, number] | null = null
 ): Promise<{
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   items: any[];
@@ -280,12 +281,16 @@ export async function fetchLayerLive(
   aisConfigured?: boolean;
 }> {
   const base = getApiBase();
+  const bboxQuery =
+    Array.isArray(bbox) && bbox.length === 4
+      ? `?bbox=${bbox.map((v) => Number(v).toFixed(4)).join(",")}`
+      : "";
   try {
-    const data = await fetchJsonSafe(`${base}/api/layers/${layerId}`, 4500);
-    if (data && Array.isArray(data.items) && data.items.length > 0) {
+    const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
+    if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
       return {
         items: data.items,
-        source: "backend",
+        source: bboxQuery ? "backend-bbox" : "backend",
         aisConfigured: Boolean(data.ais_configured),
       };
     }
@@ -780,4 +785,102 @@ export async function fetchCountryBorder(countryName: string): Promise<any | nul
       return name === norm || name.includes(norm) || norm.includes(name);
     }) || null
   );
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function fetchAssistantCommand(query: string): Promise<any> {
+  const base = getApiBase();
+  const res = await fetch(`${base}/api/assistant`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) {
+    throw new Error(`Assistant HTTP ${res.status}`);
+  }
+  return await res.json();
+}
+
+export async function fetchSweepLive(
+  lat: number,
+  lon: number,
+  radiusKm = 50,
+  format: "json" | "geojson" = "json",
+  fallbackLayers: Partial<LayerDataMap> = {}
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<any> {
+  const base = getApiBase();
+  try {
+    const data = await fetchJsonSafe(
+      `${base}/api/sweep?lat=${Number(lat).toFixed(5)}&lon=${Number(lon).toFixed(5)}&radius_km=${Number(radiusKm)}&format=${format}`,
+      6000
+    );
+    if (data && (format === "geojson" ? data.type === "FeatureCollection" : Array.isArray(data.items))) {
+      return data;
+    }
+  } catch {
+    // Fall through to client-side sweep over loaded layers
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const hits: any[] = [];
+  for (const [layerName, items] of Object.entries(fallbackLayers || {})) {
+    if (!Array.isArray(items) || layerName === "cables" || layerName === "countries") continue;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const it of items as any[]) {
+      if (typeof it?.lat !== "number" || typeof it?.lon !== "number") continue;
+      const dist = haversineKm(lat, lon, it.lat, it.lon);
+      if (dist <= radiusKm) {
+        hits.push({
+          layer: layerName,
+          title: it.title || it.name || it.place || it.callsign || it.city || layerName,
+          lat: Number(it.lat.toFixed(6)),
+          lon: Number(it.lon.toFixed(6)),
+          distance_km: Number(dist.toFixed(2)),
+          source: it.source || layerName,
+          url: it.url || it.link || null,
+        });
+      }
+    }
+  }
+  hits.sort((a, b) => a.distance_km - b.distance_km);
+
+  if (format === "geojson") {
+    return {
+      type: "FeatureCollection",
+      properties: {
+        center: [Number(lon.toFixed(6)), Number(lat.toFixed(6))],
+        radius_km: Number(radiusKm),
+        count: hits.length,
+      },
+      features: hits.map((h) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [h.lon, h.lat] },
+        properties: { layer: h.layer, title: h.title, distance_km: h.distance_km, source: h.source },
+      })),
+    };
+  }
+
+  const counts_by_layer: Record<string, number> = {};
+  for (const h of hits) {
+    counts_by_layer[h.layer] = (counts_by_layer[h.layer] || 0) + 1;
+  }
+  return {
+    center: { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) },
+    radius_km: Number(radiusKm),
+    count: hits.length,
+    counts_by_layer,
+    items: hits,
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function fetchReconLive(target: string): Promise<any> {
+  const base = getApiBase();
+  const res = await fetch(`${base}/api/recon?target=${encodeURIComponent(target.trim())}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Recon failed (HTTP ${res.status})`);
+  }
+  return await res.json();
 }

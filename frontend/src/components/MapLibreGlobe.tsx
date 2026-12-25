@@ -17,10 +17,48 @@ import type {
   NewsIncidentItem,
   Prediction,
   RainFrame,
+  ReconArc,
   SatelliteItem,
+  SweepCircle,
+  ViewportBounds,
   WeatherGridItem,
   WildfireItem,
 } from "@/types/osint";
+
+function buildGeofencePolygon(
+  lat: number,
+  lon: number,
+  radiusKm = 50,
+  steps = 48
+): GeoJSON.Feature<GeoJSON.Polygon> {
+  const earthRadiusKm = 6371.0088;
+  const latRad = (lat * Math.PI) / 180;
+  const lonRad = (lon * Math.PI) / 180;
+  const angularDist = radiusKm / earthRadiusKm;
+  const ring: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const bearing = (i / steps) * 2 * Math.PI;
+    const pLat = Math.asin(
+      Math.sin(latRad) * Math.cos(angularDist) +
+        Math.cos(latRad) * Math.sin(angularDist) * Math.cos(bearing)
+    );
+    const pLon =
+      lonRad +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angularDist) * Math.cos(latRad),
+        Math.cos(angularDist) - Math.sin(latRad) * Math.sin(pLat)
+      );
+    ring.push([
+      Number((((pLon * 180) / Math.PI + 540) % 360 - 180).toFixed(4)),
+      Number(((pLat * 180) / Math.PI).toFixed(4)),
+    ]);
+  }
+  return {
+    type: "Feature",
+    properties: { name: "Sweep Geofence", radius_km: radiusKm },
+    geometry: { type: "Polygon", coordinates: [ring] },
+  };
+}
 
 const WORLD_CENTER: [number, number] = [20, 20];
 const WORLD_ZOOM = 1.75;
@@ -112,6 +150,9 @@ interface MapLibreGlobeProps {
   rulerPoints?: { lat: number; lon: number }[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   highlightCountry?: any;
+  sweepCircle?: SweepCircle | null;
+  reconArc?: ReconArc | null;
+  onViewportChange?: (vp: ViewportBounds) => void;
   dockLeftOffset?: number;
   dockRightOffset?: number;
 }
@@ -147,6 +188,9 @@ export default function MapLibreGlobe({
   onToggleRuler,
   rulerPoints = [],
   highlightCountry = null,
+  sweepCircle = null,
+  reconArc = null,
+  onViewportChange,
   dockLeftOffset = 0,
   dockRightOffset = 0,
 }: MapLibreGlobeProps) {
@@ -158,6 +202,7 @@ export default function MapLibreGlobe({
   const onMapClickRef = useRef(onMapClick);
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
+  const onViewportChangeRef = useRef(onViewportChange);
   const autoRotateRef = useRef(true);
   const mapModeRef = useRef(mapMode);
   const userInteractingRef = useRef(false);
@@ -177,6 +222,9 @@ export default function MapLibreGlobe({
   useEffect(() => {
     onSelectCctvRef.current = onSelectCctv;
   }, [onSelectCctv]);
+  useEffect(() => {
+    onViewportChangeRef.current = onViewportChange;
+  }, [onViewportChange]);
   useEffect(() => {
     autoRotateRef.current = autoRotate;
   }, [autoRotate]);
@@ -243,6 +291,8 @@ export default function MapLibreGlobe({
           },
           "solar-src": { type: "geojson", data: emptyFC() },
           "highlight-src": { type: "geojson", data: emptyFC() },
+          "sweep-src": { type: "geojson", data: emptyFC() },
+          "recon-src": { type: "geojson", data: emptyFC() },
           "cables-src": { type: "geojson", data: emptyFC() },
           "arcs-src": { type: "geojson", data: emptyFC() },
           "wind-src": { type: "geojson", data: emptyFC() },
@@ -328,6 +378,35 @@ export default function MapLibreGlobe({
             paint: {
               "line-color": "#38bdf8",
               "line-width": 2.2,
+            },
+          },
+          {
+            id: "sweep-fill",
+            type: "fill",
+            source: "sweep-src",
+            paint: {
+              "fill-color": "#10b981",
+              "fill-opacity": 0.14,
+            },
+          },
+          {
+            id: "sweep-line",
+            type: "line",
+            source: "sweep-src",
+            paint: {
+              "line-color": "#10b981",
+              "line-width": 2,
+            },
+          },
+          {
+            id: "recon-point-layer",
+            type: "circle",
+            source: "recon-src",
+            paint: {
+              "circle-radius": 7,
+              "circle-color": "#a78bfa",
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#09090b",
             },
           },
           {
@@ -560,6 +639,26 @@ export default function MapLibreGlobe({
     map.on("dragend", resumeDrag);
     map.on("zoomend", resumeDrag);
 
+    // 500 ms debounced regional viewport listener for ?bbox= layer loading
+    let vpTimer: ReturnType<typeof setTimeout> | undefined;
+    const emitViewport = () => {
+      if (!onViewportChangeRef.current) return;
+      if (vpTimer) clearTimeout(vpTimer);
+      vpTimer = setTimeout(() => {
+        const b = map.getBounds();
+        const c = map.getCenter();
+        const zoom = map.getZoom();
+        const altitude = 2.2 / Math.max(0.5, zoom);
+        onViewportChangeRef.current?.({
+          lat: c.lat,
+          lng: c.lng,
+          altitude,
+          bbox: [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()],
+        });
+      }, 500);
+    };
+    map.on("moveend", emitViewport);
+
     // Subtle OSIRIS globe rotation when idle & zoomed out
     let lastTs = performance.now();
     let rafId = 0;
@@ -586,6 +685,8 @@ export default function MapLibreGlobe({
     mapRef.current = map;
 
     return () => {
+      if (vpTimer) clearTimeout(vpTimer);
+      map.off("moveend", emitViewport);
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", onResize);
       markersRef.current.forEach((m) => m.remove());
@@ -688,10 +789,22 @@ export default function MapLibreGlobe({
       );
     }
 
+    const swSrc = map.getSource("sweep-src") as maplibregl.GeoJSONSource | undefined;
+    if (swSrc) {
+      swSrc.setData(
+        sweepCircle
+          ? {
+              type: "FeatureCollection",
+              features: [buildGeofencePolygon(sweepCircle.lat, sweepCircle.lon, sweepCircle.radiusKm || 50)],
+            }
+          : emptyFC()
+      );
+    }
+
     if (!showSolarTerminator) return;
     const id = setInterval(syncSolar, 60000);
     return () => clearInterval(id);
-  }, [showSolarTerminator, highlightCountry, styleTick]);
+  }, [showSolarTerminator, highlightCountry, sweepCircle, styleTick]);
 
   // Update all GPU GeoJSON layer sources
   useEffect(() => {
@@ -787,7 +900,35 @@ export default function MapLibreGlobe({
         },
       });
     }
+    if (reconArc) {
+      arcFeatures.push({
+        type: "Feature",
+        properties: { color: "#a78bfa", width: 2.4 },
+        geometry: {
+          type: "LineString",
+          coordinates: greatCircleLine(
+            reconArc.startLat,
+            reconArc.startLng,
+            reconArc.endLat,
+            reconArc.endLng
+          ),
+        },
+      });
+    }
     setData("arcs-src", arcFeatures);
+
+    setData(
+      "recon-src",
+      reconArc
+        ? [
+            {
+              type: "Feature",
+              properties: { label: `Recon Host: ${reconArc.label || "Target Server"}` },
+              geometry: { type: "Point", coordinates: [reconArc.endLng, reconArc.endLat] },
+            },
+          ]
+        : []
+    );
 
     setData(
       "heatmap-src",
@@ -908,6 +1049,7 @@ export default function MapLibreGlobe({
     heatmapPoints,
     showConfidenceArcs,
     rulerPoints,
+    reconArc,
     styleTick,
   ]);
 

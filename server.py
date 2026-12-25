@@ -12,10 +12,12 @@ Features:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import ipaddress
 import json
+import math
 import os
 import socket
 import tempfile
@@ -25,27 +27,40 @@ import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import AsyncIterator, Dict, List, Optional, Tuple
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from pydantic import BaseModel
+
+from assistant_utils import run_map_assistant
 from backend_data import (
     ais_configured,
+    build_geojson_feature_collection,
     clear_scans,
+    filter_items_by_bbox,
     get_cctv_feeds,
     get_countries,
     get_country_detail,
     get_data_summary,
+    get_latest_snapshot,
     get_live_news,
     get_maritime,
+    get_nearest_cctv_camera,
     get_weather_grid,
     list_scans,
+    query_scans,
     record_scan,
     refresh_all_snapshots,
     save_layer_snapshot,
+    sweep_layer_snapshots,
+    sync_cctv_cameras,
 )
+from recon_utils import run_recon, sanitize_recon_target
 from geo_utils import INDIA_CENTER, compute_metrics, extract_exif_gps, haversine_km
 from layers import (
     get_capitals,
@@ -60,8 +75,9 @@ from layers import (
     get_submarine_cables,
     get_weather_at,
 )
-from ocr_utils import extract_ocr_clues, is_ocr_available
-from predictor import LocationPredictor
+from ocr_utils import extract_ocr_clues, extract_ocr_clues_with_conf, is_ocr_available
+from predictor import LocationPredictor, get_cuda_diagnostics
+from vlm_utils import fuse_evidence, is_vlm_available
 
 # ---------------------------------------------------------------------------
 # Configuration & Telemetry
@@ -80,16 +96,26 @@ _RATE_BUCKETS: Dict[str, List[float]] = {}
 _STOP_EVENT = threading.Event()
 
 
+_CCTV_SYNC_INTERVAL_S = 6 * 3600  # 6 hours
+
+
 def _bg_refresh_loop(interval_s: int) -> None:
-    """Periodically refresh OSINT feeds into SQLite cache."""
+    """Periodically refresh OSINT feeds and sync public CCTV camera networks (every 6h)."""
     # Small delay so server finishes binding immediately
     if _STOP_EVENT.wait(timeout=3):
         return
+    last_cctv_sync = 0.0
     while not _STOP_EVENT.is_set():
         try:
             refresh_all_snapshots()
         except Exception:
             pass
+        if time.time() - last_cctv_sync >= _CCTV_SYNC_INTERVAL_S:
+            try:
+                sync_cctv_cameras()
+                last_cctv_sync = time.time()
+            except Exception:
+                pass
         _STOP_EVENT.wait(timeout=max(60, interval_s))
 
 
@@ -296,15 +322,11 @@ def _extract_exif_info(image_path: Path) -> Dict[str, Optional[str]]:
 
 @app.get("/api/health")
 def health():
-    import torch
-
-    cuda_ok = torch.cuda.is_available()
-    gpu_name = torch.cuda.get_device_name(0) if cuda_ok else None
-    vram_gb = (
-        round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 1)
-        if cuda_ok
-        else None
-    )
+    cuda_diag = get_cuda_diagnostics()
+    cuda_ok = bool(cuda_diag["cuda_available"])
+    gpu_name = cuda_diag["gpu_name"]
+    vram_gb = cuda_diag["vram_gb"]
+    cuda_version = cuda_diag["cuda_version"]
     with _METRICS_LOCK:
         total = _INFERENCE_COUNT
         avg_ms = round(_INFERENCE_TOTAL_MS / total, 1) if total else None
@@ -315,8 +337,13 @@ def health():
         "device": "cuda" if cuda_ok else "cpu",
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
-        "cuda_version": torch.version.cuda,
+        "cuda_version": cuda_version,
+        "cuda_diagnostic": cuda_diag,
+        "onnx_available": cuda_diag["onnx_available"],
+        "onnx_model_exists": cuda_diag["onnx_model_exists"],
+        "recommended_backend": cuda_diag["recommended_backend"],
         "ocr_available": is_ocr_available(),
+        "vlm_available": is_vlm_available(),
         "ais_configured": ais_configured(),
         "loaded_regions": list(_PREDICTORS.keys()),
         "uptime_s": round(time.time() - _START_TIME, 1),
@@ -326,9 +353,34 @@ def health():
     }
 
 
+def _parse_bbox_param(raw_bbox: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
+    """Parse `?bbox=minLat,minLon,maxLat,maxLon` into a validated 4-float tuple."""
+    if not raw_bbox or not raw_bbox.strip():
+        return None
+    parts = [p.strip() for p in raw_bbox.split(",")]
+    if len(parts) != 4:
+        raise HTTPException(
+            status_code=400,
+            detail="bbox must have 4 comma-separated floats: minLat,minLon,maxLat,maxLon",
+        )
+    try:
+        min_lat, min_lon, max_lat, max_lon = (float(p) for p in parts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="bbox coordinates must be numeric") from exc
+    if not (-90.0 <= min_lat <= max_lat <= 90.0) or not (-180.0 <= min_lon <= max_lon <= 180.0):
+        raise HTTPException(status_code=400, detail="bbox coordinates out of range or inverted")
+    return (min_lat, min_lon, max_lat, max_lon)
+
+
 @app.get("/api/layers/{layer_name}")
-def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float] = None):
+def get_layer(
+    layer_name: str,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    bbox: Optional[str] = None,
+):
     name = layer_name.lower().strip()
+    parsed_bbox = _parse_bbox_param(bbox)
     handlers = {
         "earthquakes": get_earthquakes,
         "satellites": get_satellites,
@@ -345,9 +397,22 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         "countries": get_countries,
     }
     if name in handlers:
-        items = handlers[name]()
-        save_layer_snapshot(name, items)
+        if parsed_bbox is not None and name == "flights":
+            items = get_flights(limit=250, bbox=parsed_bbox)
+            if not items:
+                cached = get_latest_snapshot("flights")
+                items = filter_items_by_bbox(cached, parsed_bbox, cap=250)
+        else:
+            raw_items = handlers[name]()
+            save_layer_snapshot(name, raw_items)
+            if parsed_bbox is not None and name not in ("cables",):
+                items = filter_items_by_bbox(raw_items, parsed_bbox, cap=250)
+            else:
+                items = raw_items
         payload = {"layer": name, "count": len(items), "items": items}
+        if parsed_bbox is not None:
+            payload["bbox"] = list(parsed_bbox)
+            payload["cap"] = 250
         if name == "maritime":
             payload["ais_configured"] = ais_configured()
         return payload
@@ -357,6 +422,62 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         items = get_nearby_landmarks(lat, lon)
         return {"layer": "landmarks", "count": len(items), "items": items}
     raise HTTPException(status_code=404, detail=f"Unknown layer '{layer_name}'")
+
+
+class AssistantRequest(BaseModel):
+    query: str
+
+
+@app.post("/api/assistant")
+async def map_assistant(body: AssistantRequest):
+    """Natural-language map command endpoint (OSIRIS OI Assist style)."""
+    result = await run_map_assistant(body.query)
+    matched_scans: List[dict] = []
+    for act in result.get("actions") or []:
+        if act.get("type") == "query_scans":
+            matched_scans = query_scans(
+                country=act.get("country"),
+                max_error_km=act.get("max_error_km"),
+            )
+            break
+    result["scans"] = matched_scans
+    return result
+
+
+@app.get("/api/sweep")
+def geofence_sweep(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    format: str = "json",
+    layers: Optional[str] = None,
+):
+    """Sweep latest SQLite layer snapshots within `radius_km` of `(lat, lon)`.
+
+    Pass `format=geojson` for an RFC 7946 FeatureCollection export.
+    """
+    if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+        raise HTTPException(status_code=400, detail="lat/lon out of bounds")
+    safe_radius = max(1.0, min(2500.0, float(radius_km)))
+    layer_list = (
+        [s.strip().lower() for s in layers.split(",") if s.strip()]
+        if layers
+        else None
+    )
+    hits = sweep_layer_snapshots(lat, lon, radius_km=safe_radius, layers=layer_list)
+    if format.lower().strip() == "geojson":
+        return build_geojson_feature_collection(hits, lat, lon, safe_radius)
+
+    counts_by_layer: Dict[str, int] = {}
+    for h in hits:
+        counts_by_layer[h["layer"]] = counts_by_layer.get(h["layer"], 0) + 1
+    return {
+        "center": {"lat": round(lat, 6), "lon": round(lon, 6)},
+        "radius_km": safe_radius,
+        "count": len(hits),
+        "counts_by_layer": counts_by_layer,
+        "items": hits,
+    }
 
 
 @app.get("/api/data/summary")
@@ -388,14 +509,28 @@ def delete_scans():
 
 @app.get("/api/point-intel")
 def point_intel(lat: float, lon: float):
-    """Return live weather, nearest capital, approximate local time, and place name at (lat, lon)."""
+    """Return live weather, nearest capital, approximate local time, place name, and closest CCTV (<=100 km)."""
     return {
         "lat": round(lat, 5),
         "lon": round(lon, 5),
         "capital": get_nearest_capital(lat, lon),
         "weather": get_weather_at(lat, lon),
         "place_name": _reverse_geocode(lat, lon),
+        "nearest_cctv": get_nearest_cctv_camera(lat, lon, max_km=100.0),
     }
+
+
+@app.get("/api/recon")
+def cyber_recon(target: str):
+    """Cyber-OSINT reconnaissance endpoint (DNS, WHOIS, IP/ASN geolocation, URLhaus).
+
+    Strictly rejects private, loopback, link-local, and reserved IP addresses (SSRF guard).
+    """
+    try:
+        sanitize_recon_target(target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return run_recon(target)
 
 
 @app.get("/api/country/{code}")
@@ -458,8 +593,230 @@ def country_intel(code: str):
 
 
 # ---------------------------------------------------------------------------
+# Visual Verification (Mapillary Street-Level + Esri Zoom-17 Satellite Crop)
+# ---------------------------------------------------------------------------
+
+
+def _latlon_to_tile(lat: float, lon: float, zoom: int = 17) -> Tuple[int, int]:
+    """Convert WGS84 (lat, lon) to Web Mercator XYZ tile indices (x, y)."""
+    lat_clamped = max(-85.05112878, min(85.05112878, float(lat)))
+    lon_clamped = max(-180.0, min(180.0, float(lon)))
+    n = 1 << int(zoom)
+    x = int((lon_clamped + 180.0) / 360.0 * n)
+    lat_rad = math.radians(lat_clamped)
+    y = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    x = max(0, min(n - 1, x))
+    y = max(0, min(n - 1, y))
+    return x, y
+
+
+def _build_bbox_around(lat: float, lon: float, radius_m: float = 250.0) -> Tuple[float, float, float, float]:
+    """Return (min_lon, min_lat, max_lon, max_lat) bbox covering `radius_m` meters around (lat, lon)."""
+    dlat = radius_m / 111_320.0
+    cos_lat = max(0.1, math.cos(math.radians(lat)))
+    dlon = radius_m / (111_320.0 * cos_lat)
+    return (
+        round(max(-180.0, lon - dlon), 6),
+        round(max(-90.0, lat - dlat), 6),
+        round(min(180.0, lon + dlon), 6),
+        round(min(90.0, lat + dlat), 6),
+    )
+
+
+@app.get("/api/verify-imagery")
+async def verify_imagery(lat: float, lon: float, radius_m: float = 250.0):
+    """Return Esri zoom-17 satellite tile crop and nearby Mapillary street-level imagery."""
+    if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+        raise HTTPException(status_code=400, detail="lat/lon out of bounds")
+    safe_radius = max(50.0, min(2000.0, float(radius_m)))
+    zoom = 17
+    tx, ty = _latlon_to_tile(lat, lon, zoom=zoom)
+    esri_url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
+
+    min_lon, min_lat, max_lon, max_lat = _build_bbox_around(lat, lon, radius_m=safe_radius)
+    bbox_str = f"{min_lon},{min_lat},{max_lon},{max_lat}"
+    token = os.getenv("MAPILLARY_TOKEN", "").strip()
+    mapillary_images: List[dict] = []
+    mapillary_error: Optional[str] = None
+
+    if token:
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.get(
+                    "https://graph.mapillary.com/images",
+                    params={
+                        "access_token": token,
+                        "fields": "id,thumb_1024_url,captured_at,compass_angle,geometry",
+                        "bbox": bbox_str,
+                        "limit": 6,
+                    },
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+            for item in payload.get("data") or []:
+                if not item.get("thumb_1024_url"):
+                    continue
+                coords = (item.get("geometry") or {}).get("coordinates") or []
+                mapillary_images.append(
+                    {
+                        "id": str(item.get("id")),
+                        "thumb_1024_url": item.get("thumb_1024_url"),
+                        "captured_at": item.get("captured_at"),
+                        "compass_angle": item.get("compass_angle"),
+                        "lon": coords[0] if len(coords) >= 2 else None,
+                        "lat": coords[1] if len(coords) >= 2 else None,
+                    }
+                )
+        except Exception as exc:
+            mapillary_error = str(exc)
+
+    return {
+        "lat": round(lat, 6),
+        "lon": round(lon, 6),
+        "radius_m": safe_radius,
+        "bbox": bbox_str,
+        "esri_tile": {
+            "z": zoom,
+            "x": tx,
+            "y": ty,
+            "url": esri_url,
+        },
+        "mapillary_configured": bool(token),
+        "mapillary_images": mapillary_images,
+        "mapillary_error": mapillary_error,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Prediction & Batch Evaluation Endpoints
 # ---------------------------------------------------------------------------
+
+
+def _sse_frame(event_name: str, payload: dict) -> str:
+    """Format a Server-Sent Events (SSE) frame."""
+    return f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
+
+
+async def _prepare_uploaded_image(
+    file: Optional[UploadFile],
+    image_url: Optional[str],
+) -> Tuple[Path, str]:
+    """Read/download and verify an uploaded image file or public image URL."""
+    if file is None and not image_url:
+        raise HTTPException(status_code=400, detail="Provide an image file or image_url")
+
+    if file is not None:
+        suffix = Path(file.filename or "upload.jpg").suffix or ".jpg"
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        if not content:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413, detail="Image exceeds 10 MB upload limit"
+            )
+        source_name = file.filename or "upload"
+    else:
+        if not image_url:
+            raise HTTPException(status_code=400, detail="Provide an image file or image_url")
+        safe_url = validate_public_image_url(image_url)
+        suffix = ".jpg"
+        req = urllib.request.Request(
+            safe_url,
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            content = resp.read(MAX_UPLOAD_BYTES + 1)
+        if not content:
+            raise HTTPException(status_code=400, detail="Downloaded image is empty")
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413, detail="Remote image exceeds 10 MB limit"
+            )
+        source_name = image_url
+
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+
+    try:
+        validate_image_file(tmp_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    return tmp_path, source_name
+
+
+def _finalize_prediction_payload(
+    *,
+    source_name: str,
+    region: str,
+    device_name: str,
+    elapsed_ms: float,
+    predictions: List[dict],
+    top_place: Optional[str],
+    landmarks: List[dict],
+    exif_gps: Optional[Tuple[float, float]],
+    exif_info: Dict[str, Optional[str]],
+    ocr_text: List[str],
+    reasoning: Optional[dict],
+    true_lat: Optional[float],
+    true_lon: Optional[float],
+) -> dict:
+    """Compute distance error, persist scan to SQLite, and build unified API response."""
+    actual: Optional[dict] = None
+    if true_lat is not None and true_lon is not None:
+        actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
+    elif exif_gps is not None:
+        actual = {"lat": exif_gps[0], "lon": exif_gps[1], "source": "exif"}
+
+    error_km: Optional[float] = None
+    tier: Optional[str] = None
+    if actual is not None and predictions:
+        error_km = round(
+            haversine_km(
+                predictions[0]["lat"],
+                predictions[0]["lon"],
+                actual["lat"],
+                actual["lon"],
+            ),
+            2,
+        )
+        tier = _accuracy_tier(error_km)
+
+    scan_id = record_scan(
+        source_name=source_name,
+        region=region.lower(),
+        device=device_name,
+        place_name=top_place,
+        predictions=predictions,
+        error_km=error_km,
+        accuracy_tier=tier,
+        exif_info=exif_info,
+        reasoning=reasoning,
+    )
+
+    return {
+        "scan_id": scan_id,
+        "region": region.lower(),
+        "device": device_name,
+        "inference_ms": round(elapsed_ms, 1),
+        "place_name": top_place,
+        "nearby_landmarks": landmarks,
+        "predictions": predictions,
+        "exif_gps": (
+            {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}
+            if exif_gps
+            else None
+        ),
+        "exif_info": exif_info,
+        "ocr_text": ocr_text,
+        "reasoning": reasoning,
+        "vlm_available": is_vlm_available(),
+        "actual": actual,
+        "error_km": error_km,
+        "accuracy_tier": tier,
+    }
 
 
 @app.post("/api/predict")
@@ -479,44 +836,11 @@ async def predict_location(
 
     if top_k < 1 or top_k > 10:
         raise HTTPException(status_code=400, detail="top_k must be between 1 and 10")
-    if file is None and not image_url:
-        raise HTTPException(status_code=400, detail="Provide an image file or image_url")
 
     tmp_path: Optional[Path] = None
 
     try:
-        if file is not None:
-            suffix = Path(file.filename or "upload.jpg").suffix or ".jpg"
-            content = await file.read(MAX_UPLOAD_BYTES + 1)
-            if not content:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty")
-            if len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413, detail="Image exceeds 10 MB upload limit"
-                )
-        else:
-            if not image_url:
-                raise HTTPException(status_code=400, detail="Provide an image file or image_url")
-            safe_url = validate_public_image_url(image_url)
-            suffix = ".jpg"
-            req = urllib.request.Request(
-                safe_url,
-                headers={"User-Agent": "LocationDetectorHUD/2.0"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                content = resp.read(MAX_UPLOAD_BYTES + 1)
-            if not content:
-                raise HTTPException(status_code=400, detail="Downloaded image is empty")
-            if len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413, detail="Remote image exceeds 10 MB limit"
-                )
-
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-
-        validate_image_file(tmp_path)
+        tmp_path, source_name = await _prepare_uploaded_image(file, image_url)
 
         t0 = time.perf_counter()
         predictor = get_predictor(region)
@@ -550,60 +874,200 @@ async def predict_location(
 
         exif_gps = extract_exif_gps(tmp_path)
         exif_info = _extract_exif_info(tmp_path)
-        ocr_text = extract_ocr_clues(tmp_path)
-        actual: Optional[dict] = None
-        if true_lat is not None and true_lon is not None:
-            actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
-        elif exif_gps is not None:
-            actual = {"lat": exif_gps[0], "lon": exif_gps[1], "source": "exif"}
-
-        error_km: Optional[float] = None
-        tier: Optional[str] = None
-        if actual is not None and predictions:
-            error_km = round(
-                haversine_km(
-                    predictions[0]["lat"],
-                    predictions[0]["lon"],
-                    actual["lat"],
-                    actual["lon"],
-                ),
-                2,
-            )
-            tier = _accuracy_tier(error_km)
-
-        scan_id = record_scan(
-            source_name=(file.filename if file is not None else image_url) or "upload",
-            region=region.lower(),
-            device=predictor.device,
-            place_name=top_place,
-            predictions=predictions,
-            error_km=error_km,
-            accuracy_tier=tier,
+        ocr_items = extract_ocr_clues_with_conf(tmp_path, min_conf=0.4)
+        ocr_text = [item["text"] for item in ocr_items]
+        reasoning = await fuse_evidence(
+            tmp_path,
+            predictions[:5],
+            ocr_text,
             exif_info=exif_info,
         )
 
-        return {
-            "scan_id": scan_id,
-            "region": region.lower(),
-            "device": predictor.device,
-            "inference_ms": round(elapsed_ms, 1),
-            "place_name": top_place,
-            "nearby_landmarks": landmarks,
-            "predictions": predictions,
-            "exif_gps": (
-                {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}
-                if exif_gps
-                else None
-            ),
-            "exif_info": exif_info,
-            "ocr_text": ocr_text,
-            "actual": actual,
-            "error_km": error_km,
-            "accuracy_tier": tier,
-        }
+        return _finalize_prediction_payload(
+            source_name=source_name,
+            region=region,
+            device_name=predictor.device,
+            elapsed_ms=elapsed_ms,
+            predictions=predictions,
+            top_place=top_place,
+            landmarks=landmarks,
+            exif_gps=exif_gps,
+            exif_info=exif_info,
+            ocr_text=ocr_text,
+            reasoning=reasoning,
+            true_lat=true_lat,
+            true_lon=true_lon,
+        )
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
+
+
+@app.post("/api/predict/stream")
+async def predict_location_stream(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+    image_url: Optional[str] = Form(None),
+    region: str = Form("world"),
+    top_k: int = Form(5),
+    true_lat: Optional[float] = Form(None),
+    true_lon: Optional[float] = Form(None),
+):
+    """Streaming prediction pipeline using Server-Sent Events (SSE)."""
+    client_ip = request.client.host if request.client else "unknown"
+    check_rate_limit(client_ip)
+
+    if top_k < 1 or top_k > 10:
+        raise HTTPException(status_code=400, detail="top_k must be between 1 and 10")
+
+    tmp_path, source_name = await _prepare_uploaded_image(file, image_url)
+
+    async def event_generator() -> AsyncIterator[str]:
+        global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
+        try:
+            # Stage 1: EXIF metadata extraction
+            t_exif = time.perf_counter()
+            exif_gps = await asyncio.to_thread(extract_exif_gps, tmp_path)
+            exif_info = await asyncio.to_thread(_extract_exif_info, tmp_path)
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "exif",
+                    "status": "done",
+                    "ms": round((time.perf_counter() - t_exif) * 1000.0, 1),
+                },
+            )
+
+            # Stage 2: GeoCLIP visual inference
+            t_geo = time.perf_counter()
+            predictor = await asyncio.to_thread(get_predictor, region)
+            raw_preds = await asyncio.to_thread(predictor.predict, tmp_path, top_k=top_k)
+            elapsed_ms = (time.perf_counter() - t_geo) * 1000.0
+            with _METRICS_LOCK:
+                _INFERENCE_COUNT += 1
+                _INFERENCE_TOTAL_MS += elapsed_ms
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "geoclip",
+                    "status": "done",
+                    "ms": round(elapsed_ms, 1),
+                },
+            )
+
+            # Stage 3: EasyOCR sign/text clues
+            t_ocr = time.perf_counter()
+            ocr_items = await asyncio.to_thread(
+                extract_ocr_clues_with_conf, tmp_path, 8, 0.4
+            )
+            ocr_text = [item["text"] for item in ocr_items]
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "ocr",
+                    "status": "done" if is_ocr_available() else "skipped",
+                    "ms": round((time.perf_counter() - t_ocr) * 1000.0, 1),
+                    "count": len(ocr_text),
+                },
+            )
+
+            # Stage 4: Reverse geocoding (Top 3)
+            t_rc = time.perf_counter()
+            place_names: List[Optional[str]] = []
+            for rank, (lat, lon, _prob) in enumerate(raw_preds, start=1):
+                if rank <= 3:
+                    place_names.append(await asyncio.to_thread(_reverse_geocode, lat, lon))
+                else:
+                    place_names.append(None)
+            top_place = place_names[0] if place_names else None
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "geocode",
+                    "status": "done",
+                    "ms": round((time.perf_counter() - t_rc) * 1000.0, 1),
+                },
+            )
+
+            predictions: List[dict] = [
+                {
+                    "rank": rank,
+                    "lat": round(lat, 6),
+                    "lon": round(lon, 6),
+                    "probability": round(prob, 6),
+                    "place_name": place_names[rank - 1],
+                    "google_maps_url": f"https://www.google.com/maps?q={lat:.6f},{lon:.6f}",
+                }
+                for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
+            ]
+
+            # Stage 5: Nearby OSM landmarks
+            t_lm = time.perf_counter()
+            landmarks = (
+                await asyncio.to_thread(
+                    get_nearby_landmarks, raw_preds[0][0], raw_preds[0][1]
+                )
+                if raw_preds
+                else []
+            )
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "landmarks",
+                    "status": "done",
+                    "ms": round((time.perf_counter() - t_lm) * 1000.0, 1),
+                    "count": len(landmarks),
+                },
+            )
+
+            # Stage 6: VLM Evidence Fusion
+            t_vlm = time.perf_counter()
+            reasoning = await fuse_evidence(
+                tmp_path,
+                predictions[:5],
+                ocr_text,
+                exif_info=exif_info,
+            )
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "vlm",
+                    "status": "done" if reasoning is not None else "skipped",
+                    "ms": round((time.perf_counter() - t_vlm) * 1000.0, 1),
+                },
+            )
+
+            payload = _finalize_prediction_payload(
+                source_name=source_name,
+                region=region,
+                device_name=predictor.device,
+                elapsed_ms=elapsed_ms,
+                predictions=predictions,
+                top_place=top_place,
+                landmarks=landmarks,
+                exif_gps=exif_gps,
+                exif_info=exif_info,
+                ocr_text=ocr_text,
+                reasoning=reasoning,
+                true_lat=true_lat,
+                true_lon=true_lon,
+            )
+            yield _sse_frame("result", payload)
+        except Exception as exc:
+            yield _sse_frame("error", {"detail": str(exc)})
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/evaluate")

@@ -13,6 +13,7 @@ Provides:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -26,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from geo_utils import haversine_km
 from layers import (
     get_capitals,
     get_earthquakes,
@@ -67,10 +69,18 @@ def init_db() -> None:
                     error_km REAL,
                     accuracy_tier TEXT,
                     predictions_json TEXT NOT NULL,
-                    exif_json TEXT
+                    exif_json TEXT,
+                    reasoning_json TEXT
                 )
                 """
             )
+            # Safe schema migration for pre-v2.1 databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(scans)").fetchall()
+            }
+            if "reasoning_json" not in cols:
+                conn.execute("ALTER TABLE scans ADD COLUMN reasoning_json TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS layer_snapshots (
@@ -123,6 +133,42 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cctv_cameras (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    stream_url TEXT,
+                    preview_url TEXT,
+                    source TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            # Seed curated cameras so the table is never empty offline
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        cam["id"],
+                        cam["name"],
+                        float(cam["lat"]),
+                        float(cam["lon"]),
+                        cam.get("url"),
+                        cam.get("preview_url"),
+                        cam.get("source", "public-directory"),
+                        now_iso,
+                    )
+                    for cam in PUBLIC_CCTV_FEEDS
+                ],
+            )
 
 
 def record_scan(
@@ -135,6 +181,7 @@ def record_scan(
     error_km: Optional[float],
     accuracy_tier: Optional[str],
     exif_info: Optional[Dict[str, Any]],
+    reasoning: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """Persist a completed geolocation scan into SQLite and return its row id."""
     if not predictions:
@@ -148,8 +195,8 @@ def record_scan(
                 INSERT INTO scans (
                     created_at, source_name, region, device, place_name,
                     top_lat, top_lon, top_prob, error_km, accuracy_tier,
-                    predictions_json, exif_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    predictions_json, exif_json, reasoning_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -164,6 +211,7 @@ def record_scan(
                     accuracy_tier,
                     json.dumps(predictions),
                     json.dumps(exif_info) if exif_info else None,
+                    json.dumps(reasoning) if reasoning else None,
                 ),
             )
             return int(cur.lastrowid)
@@ -194,6 +242,7 @@ def list_scans(limit: int = 50) -> List[Dict[str, Any]]:
                 "accuracy_tier": row["accuracy_tier"],
                 "predictions": json.loads(row["predictions_json"]),
                 "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
+                "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
             }
         )
     return results
@@ -205,6 +254,206 @@ def clear_scans() -> int:
         with closing(_connect()) as conn, conn:
             cur = conn.execute("DELETE FROM scans")
             return cur.rowcount
+
+
+def query_scans(
+    country: Optional[str] = None,
+    max_error_km: Optional[float] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Filter persistent SQLite scans by place/country substring and optional max_error_km."""
+    safe_limit = max(1, min(200, int(limit)))
+    clauses: List[str] = []
+    params: List[Any] = []
+    if country and country.strip():
+        clauses.append("LOWER(COALESCE(place_name, '')) LIKE LOWER(?)")
+        params.append(f"%{country.strip()}%")
+    if max_error_km is not None:
+        clauses.append("error_km IS NOT NULL AND error_km <= ?")
+        params.append(float(max_error_km))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(safe_limit)
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM scans {where_sql} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "source_name": row["source_name"],
+            "region": row["region"],
+            "device": row["device"],
+            "place_name": row["place_name"],
+            "top_lat": row["top_lat"],
+            "top_lon": row["top_lon"],
+            "top_prob": row["top_prob"],
+            "error_km": row["error_km"],
+            "accuracy_tier": row["accuracy_tier"],
+            "predictions": json.loads(row["predictions_json"]),
+            "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
+            "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
+        }
+        for row in rows
+    ]
+
+
+def get_latest_snapshot(layer_name: str) -> List[Dict[str, Any]]:
+    """Return the most recently persisted snapshot items for a given layer."""
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM layer_snapshots WHERE layer_name = ? ORDER BY id DESC LIMIT 1",
+                (layer_name,),
+            ).fetchone()
+    if row is None:
+        return []
+    try:
+        data = json.loads(row["payload_json"])
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def filter_items_by_bbox(
+    items: List[Dict[str, Any]],
+    bbox: Tuple[float, float, float, float],
+    cap: int = 250,
+) -> List[Dict[str, Any]]:
+    """Filter point records to (min_lat, min_lon, max_lat, max_lon) bounding box."""
+    min_lat, min_lon, max_lat, max_lon = bbox
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        try:
+            lat = float(it["lat"])
+            lon = float(it["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+            out.append(it)
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _item_title(layer_name: str, item: Dict[str, Any]) -> str:
+    return str(
+        item.get("title")
+        or item.get("name")
+        or item.get("place")
+        or item.get("callsign")
+        or item.get("city")
+        or layer_name
+    )
+
+
+def sweep_layer_snapshots(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    layers: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Sweep the latest `layer_snapshots` in SQLite within `radius_km` of `(lat, lon)`.
+
+    Uses a bounding-box pre-filter followed by exact Haversine distance filtering.
+    """
+    safe_radius = max(1.0, min(2500.0, float(radius_km)))
+    dlat = safe_radius / 111.0
+    cos_lat = max(0.15, math.cos(math.radians(lat)))
+    dlon = safe_radius / (111.0 * cos_lat)
+    min_lat, max_lat = lat - dlat, lat + dlat
+    min_lon, max_lon = lon - dlon, lon + dlon
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT s.layer_name, s.payload_json
+                FROM layer_snapshots s
+                INNER JOIN (
+                    SELECT layer_name, MAX(id) AS max_id
+                    FROM layer_snapshots
+                    GROUP BY layer_name
+                ) latest ON s.id = latest.max_id
+                """
+            ).fetchall()
+
+    allowed = set(layers) if layers else None
+    hits: List[Dict[str, Any]] = []
+    for row in rows:
+        lname = row["layer_name"]
+        if lname in ("cables", "countries"):
+            continue
+        if allowed is not None and lname not in allowed:
+            continue
+        try:
+            items = json.loads(row["payload_json"])
+        except Exception:
+            continue
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            try:
+                ilat = float(it["lat"])
+                ilon = float(it["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            # Fast bounding-box pre-filter
+            if not (min_lat <= ilat <= max_lat and min_lon <= ilon <= max_lon):
+                continue
+            dist = haversine_km(lat, lon, ilat, ilon)
+            if dist <= safe_radius:
+                hits.append(
+                    {
+                        "layer": lname,
+                        "title": _item_title(lname, it),
+                        "lat": round(ilat, 6),
+                        "lon": round(ilon, 6),
+                        "distance_km": round(dist, 2),
+                        "source": it.get("source") or lname,
+                        "url": it.get("url") or it.get("link") or it.get("stream_url"),
+                    }
+                )
+    hits.sort(key=lambda h: h["distance_km"])
+    return hits
+
+
+def build_geojson_feature_collection(
+    items: List[Dict[str, Any]],
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+) -> Dict[str, Any]:
+    """Serialize sweep matches into an RFC 7946 GeoJSON FeatureCollection."""
+    features = [
+        {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [float(it["lon"]), float(it["lat"])],
+            },
+            "properties": {
+                "layer": it["layer"],
+                "title": it["title"],
+                "distance_km": float(it["distance_km"]),
+                "source": it.get("source"),
+            },
+        }
+        for it in items
+    ]
+    return {
+        "type": "FeatureCollection",
+        "properties": {
+            "center": [round(float(center_lon), 6), round(float(center_lat), 6)],
+            "radius_km": round(float(radius_km), 2),
+            "count": len(features),
+        },
+        "features": features,
+    }
 
 
 def save_layer_snapshot(layer_name: str, items: List[Dict[str, Any]]) -> None:
@@ -313,9 +562,250 @@ PUBLIC_CCTV_FEEDS: List[Dict[str, Any]] = [
 ]
 
 
-def get_cctv_feeds() -> List[Dict[str, Any]]:
-    """Return curated public live webcam directory links with GPS coordinates."""
-    return PUBLIC_CCTV_FEEDS
+def _fetch_tfl_jamcams(limit: int = 80) -> List[Dict[str, Any]]:
+    """Fetch public Transport for London JamCam feed entries."""
+    try:
+        req = urllib.request.Request(
+            "https://api.tfl.gov.uk/Place/Type/JamCam",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for item in (rows or [])[:limit]:
+            lat = item.get("lat")
+            lon = item.get("lon")
+            if lat is None or lon is None:
+                continue
+            props = {
+                p.get("key"): p.get("value")
+                for p in (item.get("additionalProperties") or [])
+                if isinstance(p, dict)
+            }
+            out.append(
+                {
+                    "id": f"tfl-{item.get('id')}",
+                    "name": item.get("commonName") or "TfL JamCam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": props.get("videoUrl") or props.get("imageUrl"),
+                    "preview_url": props.get("imageUrl"),
+                    "source": "tfl-jamcam",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_caltrans_cameras(limit: int = 60) -> List[Dict[str, Any]]:
+    """Fetch public Caltrans District 4 (Bay Area) CCTV camera list."""
+    try:
+        req = urllib.request.Request(
+            "https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for entry in (payload.get("data") or [])[:limit]:
+            cctv = entry.get("cctv") or {}
+            loc = cctv.get("location") or {}
+            img_data = (cctv.get("imageData") or {}).get("static") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if not lat or not lon:
+                continue
+            out.append(
+                {
+                    "id": f"caltrans-{loc.get('district', 'd4')}-{cctv.get('index', len(out))}",
+                    "name": loc.get("locationName") or "Caltrans Traffic Cam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": (cctv.get("imageData") or {}).get("streamingVideoURL")
+                    or img_data.get("currentImageURL"),
+                    "preview_url": img_data.get("currentImageURL"),
+                    "source": "caltrans-dot",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_windy_webcams(limit: int = 40) -> List[Dict[str, Any]]:
+    """Fetch global webcams from Windy Webcams API v3 when `WINDY_API_KEY` is configured."""
+    key = os.getenv("WINDY_API_KEY", "").strip()
+    if not key:
+        return []
+    try:
+        url = f"https://api.windy.com/webcams/api/v3/webcams?limit={limit}&include=location,images,urls"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "LocationDetectorHUD/2.0", "x-windy-api-key": key},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for wc in payload.get("webcams") or []:
+            loc = wc.get("location") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if lat is None or lon is None:
+                continue
+            urls = wc.get("urls") or {}
+            imgs = (wc.get("images") or {}).get("current") or {}
+            out.append(
+                {
+                    "id": f"windy-{wc.get('webcamId')}",
+                    "name": wc.get("title") or "Windy Webcam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": urls.get("detail") or urls.get("player"),
+                    "preview_url": imgs.get("preview") or imgs.get("thumbnail"),
+                    "source": "windy-v3",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def sync_cctv_cameras() -> int:
+    """Ingest public TfL, Caltrans DOT, and Windy v3 cameras into `cctv_cameras` SQLite table."""
+    init_db()
+    collected: List[Dict[str, Any]] = []
+    collected.extend(_fetch_tfl_jamcams())
+    collected.extend(_fetch_caltrans_cameras())
+    collected.extend(_fetch_windy_webcams())
+    if not collected:
+        return 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            c["id"],
+            c["name"],
+            float(c["lat"]),
+            float(c["lon"]),
+            c.get("stream_url"),
+            c.get("preview_url"),
+            c.get("source", "public-directory"),
+            now_iso,
+        )
+        for c in collected
+    ]
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    stream_url=excluded.stream_url,
+                    preview_url=excluded.preview_url,
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+    return len(rows)
+
+
+def upsert_cctv_camera(cam: Dict[str, Any]) -> None:
+    """Insert or update a single CCTV camera record in SQLite."""
+    init_db()
+    now_iso = cam.get("updated_at") or datetime.now(timezone.utc).isoformat()
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    stream_url=excluded.stream_url,
+                    preview_url=excluded.preview_url,
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    str(cam["id"]),
+                    str(cam["name"]),
+                    float(cam["lat"]),
+                    float(cam["lon"]),
+                    cam.get("stream_url") or cam.get("url"),
+                    cam.get("preview_url"),
+                    str(cam.get("source", "public-directory")),
+                    now_iso,
+                ),
+            )
+
+
+def get_nearest_cctv_camera(
+    lat: float,
+    lon: float,
+    max_km: float = 100.0,
+) -> Optional[Dict[str, Any]]:
+    """Query `cctv_cameras` ordered by Haversine distance; return closest within `max_km`."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras"
+            ).fetchall()
+    best: Optional[Dict[str, Any]] = None
+    best_dist = float("inf")
+    for r in rows:
+        d = haversine_km(lat, lon, float(r["lat"]), float(r["lon"]))
+        if d <= max_km and d < best_dist:
+            best_dist = d
+            best = {
+                "id": r["id"],
+                "name": r["name"],
+                "lat": r["lat"],
+                "lon": r["lon"],
+                "stream_url": r["stream_url"],
+                "url": r["stream_url"],
+                "preview_url": r["preview_url"],
+                "source": r["source"],
+                "updated_at": r["updated_at"],
+                "distance_km": round(d, 2),
+            }
+    return best
+
+
+def get_cctv_feeds(limit: int = 200) -> List[Dict[str, Any]]:
+    """Return cached public live webcam records from `cctv_cameras` SQLite table."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+    if not rows:
+        return PUBLIC_CCTV_FEEDS
+    return [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "lat": r["lat"],
+            "lon": r["lon"],
+            "stream_url": r["stream_url"],
+            "url": r["stream_url"],
+            "preview_url": r["preview_url"],
+            "source": r["source"],
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    ]
 
 
 _WEATHER_STATIONS = [
