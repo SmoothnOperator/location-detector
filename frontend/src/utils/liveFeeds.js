@@ -166,15 +166,19 @@ async function fetchJsonSafe(url, timeoutMs = 7000) {
   }
 }
 
-export async function fetchLayerLive(layerId) {
+export async function fetchLayerLive(layerId, bbox = null) {
   const base = getApiBase();
+  const bboxQuery =
+    Array.isArray(bbox) && bbox.length === 4
+      ? `?bbox=${bbox.map((v) => Number(v).toFixed(4)).join(",")}`
+      : "";
   // 1. Try local/configured FastAPI backend first
   try {
-    const data = await fetchJsonSafe(`${base}/api/layers/${layerId}`, 4500);
-    if (data && Array.isArray(data.items) && data.items.length > 0) {
+    const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
+    if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
       return {
         items: data.items,
-        source: "backend",
+        source: bboxQuery ? "backend-bbox" : "backend",
         aisConfigured: Boolean(data.ais_configured),
       };
     }
@@ -724,4 +728,81 @@ export async function fetchCountryBorder(countryName) {
       return name === norm || name.includes(norm) || norm.includes(name);
     }) || null
   );
+}
+
+export async function fetchAssistantCommand(query) {
+  const base = getApiBase();
+  const res = await fetch(`${base}/api/assistant`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) {
+    throw new Error(`Assistant HTTP ${res.status}`);
+  }
+  return await res.json();
+}
+
+export async function fetchSweepLive(lat, lon, radiusKm = 50, format = "json", fallbackLayers = {}) {
+  const base = getApiBase();
+  try {
+    const data = await fetchJsonSafe(
+      `${base}/api/sweep?lat=${Number(lat).toFixed(5)}&lon=${Number(lon).toFixed(5)}&radius_km=${Number(radiusKm)}&format=${format}`,
+      6000
+    );
+    if (data && (format === "geojson" ? data.type === "FeatureCollection" : Array.isArray(data.items))) {
+      return data;
+    }
+  } catch {
+    // Fall through to client-side sweep over loaded layers
+  }
+
+  const hits = [];
+  for (const [layerName, items] of Object.entries(fallbackLayers || {})) {
+    if (!Array.isArray(items) || layerName === "cables" || layerName === "countries") continue;
+    for (const it of items) {
+      if (typeof it?.lat !== "number" || typeof it?.lon !== "number") continue;
+      const dist = haversineKm(lat, lon, it.lat, it.lon);
+      if (dist <= radiusKm) {
+        hits.push({
+          layer: layerName,
+          title: it.title || it.name || it.place || it.callsign || it.city || layerName,
+          lat: Number(it.lat.toFixed(6)),
+          lon: Number(it.lon.toFixed(6)),
+          distance_km: Number(dist.toFixed(2)),
+          source: it.source || layerName,
+          url: it.url || it.link || null,
+        });
+      }
+    }
+  }
+  hits.sort((a, b) => a.distance_km - b.distance_km);
+
+  if (format === "geojson") {
+    return {
+      type: "FeatureCollection",
+      properties: {
+        center: [Number(lon.toFixed(6)), Number(lat.toFixed(6))],
+        radius_km: Number(radiusKm),
+        count: hits.length,
+      },
+      features: hits.map((h) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [h.lon, h.lat] },
+        properties: { layer: h.layer, title: h.title, distance_km: h.distance_km, source: h.source },
+      })),
+    };
+  }
+
+  const counts_by_layer = {};
+  for (const h of hits) {
+    counts_by_layer[h.layer] = (counts_by_layer[h.layer] || 0) + 1;
+  }
+  return {
+    center: { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) },
+    radius_km: Number(radiusKm),
+    count: hits.length,
+    counts_by_layer,
+    items: hits,
+  };
 }

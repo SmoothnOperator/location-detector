@@ -118,20 +118,51 @@ def get_nearby_landmarks(lat: float, lon: float, radius_m: int = 10000) -> List[
 # ---------------------------------------------------------------------------
 
 
-def get_flights(limit: int = 120) -> List[Dict[str, Any]]:
-    """Fetch live aircraft positions from OpenSky Network (cached 45s)."""
-    cached = _get_cached("flights")
+def get_flights(
+    limit: int = 120,
+    bbox: Optional[Tuple[float, float, float, float]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch live aircraft positions from OpenSky Network (cached 45s).
+
+    When `bbox=(min_lat, min_lon, max_lat, max_lon)` is supplied, queries OpenSky
+    with the regional bounding box and allows up to 250 local aircraft.
+    """
+    cache_key = (
+        f"flights:{bbox[0]:.1f},{bbox[1]:.1f},{bbox[2]:.1f},{bbox[3]:.1f}:{limit}"
+        if bbox is not None
+        else f"flights:global:{limit}"
+    )
+    cached = _get_cached(cache_key)
     if cached is not None:
         return cached
 
-    url = "https://opensky-network.org/api/states/all"
+    if bbox is not None:
+        min_lat, min_lon, max_lat, max_lon = bbox
+        query = urllib.parse.urlencode(
+            {
+                "lamin": f"{min_lat:.4f}",
+                "lomin": f"{min_lon:.4f}",
+                "lamax": f"{max_lat:.4f}",
+                "lomax": f"{max_lon:.4f}",
+            }
+        )
+        url = f"https://opensky-network.org/api/states/all?{query}"
+    else:
+        url = "https://opensky-network.org/api/states/all"
     try:
         raw = _fetch_json(url, timeout=10)
         states = raw.get("states") or []
         items: List[Dict[str, Any]] = []
-        # Evenly sample across returned states for global coverage without GPU overload
         valid = [s for s in states if len(s) >= 8 and s[5] is not None and s[6] is not None]
-        step = max(1, len(valid) // limit)
+        if bbox is not None:
+            min_lat, min_lon, max_lat, max_lon = bbox
+            valid = [
+                s
+                for s in valid
+                if min_lat <= float(s[6]) <= max_lat and min_lon <= float(s[5]) <= max_lon
+            ]
+        # Evenly sample across returned states for global coverage without GPU overload
+        step = max(1, len(valid) // max(1, limit))
         for s in valid[::step][:limit]:
             items.append(
                 {
@@ -144,7 +175,7 @@ def get_flights(limit: int = 120) -> List[Dict[str, Any]]:
                     "velocity_ms": round(float(s[9] or 0), 1) if len(s) > 9 and s[9] is not None else 0.0,
                 }
             )
-        return _set_cached("flights", 45, items)
+        return _set_cached(cache_key, 45, items)
     except Exception:
         return []
 

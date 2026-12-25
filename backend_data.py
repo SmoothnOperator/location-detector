@@ -13,6 +13,7 @@ Provides:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -26,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from geo_utils import haversine_km
 from layers import (
     get_capitals,
     get_earthquakes,
@@ -216,6 +218,206 @@ def clear_scans() -> int:
         with closing(_connect()) as conn, conn:
             cur = conn.execute("DELETE FROM scans")
             return cur.rowcount
+
+
+def query_scans(
+    country: Optional[str] = None,
+    max_error_km: Optional[float] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Filter persistent SQLite scans by place/country substring and optional max_error_km."""
+    safe_limit = max(1, min(200, int(limit)))
+    clauses: List[str] = []
+    params: List[Any] = []
+    if country and country.strip():
+        clauses.append("LOWER(COALESCE(place_name, '')) LIKE LOWER(?)")
+        params.append(f"%{country.strip()}%")
+    if max_error_km is not None:
+        clauses.append("error_km IS NOT NULL AND error_km <= ?")
+        params.append(float(max_error_km))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(safe_limit)
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM scans {where_sql} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "source_name": row["source_name"],
+            "region": row["region"],
+            "device": row["device"],
+            "place_name": row["place_name"],
+            "top_lat": row["top_lat"],
+            "top_lon": row["top_lon"],
+            "top_prob": row["top_prob"],
+            "error_km": row["error_km"],
+            "accuracy_tier": row["accuracy_tier"],
+            "predictions": json.loads(row["predictions_json"]),
+            "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
+            "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
+        }
+        for row in rows
+    ]
+
+
+def get_latest_snapshot(layer_name: str) -> List[Dict[str, Any]]:
+    """Return the most recently persisted snapshot items for a given layer."""
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM layer_snapshots WHERE layer_name = ? ORDER BY id DESC LIMIT 1",
+                (layer_name,),
+            ).fetchone()
+    if row is None:
+        return []
+    try:
+        data = json.loads(row["payload_json"])
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def filter_items_by_bbox(
+    items: List[Dict[str, Any]],
+    bbox: Tuple[float, float, float, float],
+    cap: int = 250,
+) -> List[Dict[str, Any]]:
+    """Filter point records to (min_lat, min_lon, max_lat, max_lon) bounding box."""
+    min_lat, min_lon, max_lat, max_lon = bbox
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        try:
+            lat = float(it["lat"])
+            lon = float(it["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+            out.append(it)
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _item_title(layer_name: str, item: Dict[str, Any]) -> str:
+    return str(
+        item.get("title")
+        or item.get("name")
+        or item.get("place")
+        or item.get("callsign")
+        or item.get("city")
+        or layer_name
+    )
+
+
+def sweep_layer_snapshots(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    layers: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Sweep the latest `layer_snapshots` in SQLite within `radius_km` of `(lat, lon)`.
+
+    Uses a bounding-box pre-filter followed by exact Haversine distance filtering.
+    """
+    safe_radius = max(1.0, min(2500.0, float(radius_km)))
+    dlat = safe_radius / 111.0
+    cos_lat = max(0.15, math.cos(math.radians(lat)))
+    dlon = safe_radius / (111.0 * cos_lat)
+    min_lat, max_lat = lat - dlat, lat + dlat
+    min_lon, max_lon = lon - dlon, lon + dlon
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT s.layer_name, s.payload_json
+                FROM layer_snapshots s
+                INNER JOIN (
+                    SELECT layer_name, MAX(id) AS max_id
+                    FROM layer_snapshots
+                    GROUP BY layer_name
+                ) latest ON s.id = latest.max_id
+                """
+            ).fetchall()
+
+    allowed = set(layers) if layers else None
+    hits: List[Dict[str, Any]] = []
+    for row in rows:
+        lname = row["layer_name"]
+        if lname in ("cables", "countries"):
+            continue
+        if allowed is not None and lname not in allowed:
+            continue
+        try:
+            items = json.loads(row["payload_json"])
+        except Exception:
+            continue
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            try:
+                ilat = float(it["lat"])
+                ilon = float(it["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            # Fast bounding-box pre-filter
+            if not (min_lat <= ilat <= max_lat and min_lon <= ilon <= max_lon):
+                continue
+            dist = haversine_km(lat, lon, ilat, ilon)
+            if dist <= safe_radius:
+                hits.append(
+                    {
+                        "layer": lname,
+                        "title": _item_title(lname, it),
+                        "lat": round(ilat, 6),
+                        "lon": round(ilon, 6),
+                        "distance_km": round(dist, 2),
+                        "source": it.get("source") or lname,
+                        "url": it.get("url") or it.get("link") or it.get("stream_url"),
+                    }
+                )
+    hits.sort(key=lambda h: h["distance_km"])
+    return hits
+
+
+def build_geojson_feature_collection(
+    items: List[Dict[str, Any]],
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+) -> Dict[str, Any]:
+    """Serialize sweep matches into an RFC 7946 GeoJSON FeatureCollection."""
+    features = [
+        {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [float(it["lon"]), float(it["lat"])],
+            },
+            "properties": {
+                "layer": it["layer"],
+                "title": it["title"],
+                "distance_km": float(it["distance_km"]),
+                "source": it.get("source"),
+            },
+        }
+        for it in items
+    ]
+    return {
+        "type": "FeatureCollection",
+        "properties": {
+            "center": [round(float(center_lon), 6), round(float(center_lat), 6)],
+            "radius_km": round(float(radius_km), 2),
+            "count": len(features),
+        },
+        "features": features,
+    }
 
 
 def save_layer_snapshot(layer_name: str, items: List[Dict[str, Any]]) -> None:

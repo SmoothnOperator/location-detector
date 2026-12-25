@@ -35,20 +35,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from pydantic import BaseModel
+
+from assistant_utils import run_map_assistant
 from backend_data import (
     ais_configured,
+    build_geojson_feature_collection,
     clear_scans,
+    filter_items_by_bbox,
     get_cctv_feeds,
     get_countries,
     get_country_detail,
     get_data_summary,
+    get_latest_snapshot,
     get_live_news,
     get_maritime,
     get_weather_grid,
     list_scans,
+    query_scans,
     record_scan,
     refresh_all_snapshots,
     save_layer_snapshot,
+    sweep_layer_snapshots,
 )
 from geo_utils import INDIA_CENTER, compute_metrics, extract_exif_gps, haversine_km
 from layers import (
@@ -340,9 +348,34 @@ def health():
     }
 
 
+def _parse_bbox_param(raw_bbox: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
+    """Parse `?bbox=minLat,minLon,maxLat,maxLon` into a validated 4-float tuple."""
+    if not raw_bbox or not raw_bbox.strip():
+        return None
+    parts = [p.strip() for p in raw_bbox.split(",")]
+    if len(parts) != 4:
+        raise HTTPException(
+            status_code=400,
+            detail="bbox must have 4 comma-separated floats: minLat,minLon,maxLat,maxLon",
+        )
+    try:
+        min_lat, min_lon, max_lat, max_lon = (float(p) for p in parts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="bbox coordinates must be numeric") from exc
+    if not (-90.0 <= min_lat <= max_lat <= 90.0) or not (-180.0 <= min_lon <= max_lon <= 180.0):
+        raise HTTPException(status_code=400, detail="bbox coordinates out of range or inverted")
+    return (min_lat, min_lon, max_lat, max_lon)
+
+
 @app.get("/api/layers/{layer_name}")
-def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float] = None):
+def get_layer(
+    layer_name: str,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    bbox: Optional[str] = None,
+):
     name = layer_name.lower().strip()
+    parsed_bbox = _parse_bbox_param(bbox)
     handlers = {
         "earthquakes": get_earthquakes,
         "satellites": get_satellites,
@@ -359,9 +392,22 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         "countries": get_countries,
     }
     if name in handlers:
-        items = handlers[name]()
-        save_layer_snapshot(name, items)
+        if parsed_bbox is not None and name == "flights":
+            items = get_flights(limit=250, bbox=parsed_bbox)
+            if not items:
+                cached = get_latest_snapshot("flights")
+                items = filter_items_by_bbox(cached, parsed_bbox, cap=250)
+        else:
+            raw_items = handlers[name]()
+            save_layer_snapshot(name, raw_items)
+            if parsed_bbox is not None and name not in ("cables",):
+                items = filter_items_by_bbox(raw_items, parsed_bbox, cap=250)
+            else:
+                items = raw_items
         payload = {"layer": name, "count": len(items), "items": items}
+        if parsed_bbox is not None:
+            payload["bbox"] = list(parsed_bbox)
+            payload["cap"] = 250
         if name == "maritime":
             payload["ais_configured"] = ais_configured()
         return payload
@@ -371,6 +417,62 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         items = get_nearby_landmarks(lat, lon)
         return {"layer": "landmarks", "count": len(items), "items": items}
     raise HTTPException(status_code=404, detail=f"Unknown layer '{layer_name}'")
+
+
+class AssistantRequest(BaseModel):
+    query: str
+
+
+@app.post("/api/assistant")
+async def map_assistant(body: AssistantRequest):
+    """Natural-language map command endpoint (OSIRIS OI Assist style)."""
+    result = await run_map_assistant(body.query)
+    matched_scans: List[dict] = []
+    for act in result.get("actions") or []:
+        if act.get("type") == "query_scans":
+            matched_scans = query_scans(
+                country=act.get("country"),
+                max_error_km=act.get("max_error_km"),
+            )
+            break
+    result["scans"] = matched_scans
+    return result
+
+
+@app.get("/api/sweep")
+def geofence_sweep(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    format: str = "json",
+    layers: Optional[str] = None,
+):
+    """Sweep latest SQLite layer snapshots within `radius_km` of `(lat, lon)`.
+
+    Pass `format=geojson` for an RFC 7946 FeatureCollection export.
+    """
+    if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+        raise HTTPException(status_code=400, detail="lat/lon out of bounds")
+    safe_radius = max(1.0, min(2500.0, float(radius_km)))
+    layer_list = (
+        [s.strip().lower() for s in layers.split(",") if s.strip()]
+        if layers
+        else None
+    )
+    hits = sweep_layer_snapshots(lat, lon, radius_km=safe_radius, layers=layer_list)
+    if format.lower().strip() == "geojson":
+        return build_geojson_feature_collection(hits, lat, lon, safe_radius)
+
+    counts_by_layer: Dict[str, int] = {}
+    for h in hits:
+        counts_by_layer[h["layer"]] = counts_by_layer.get(h["layer"], 0) + 1
+    return {
+        "center": {"lat": round(lat, 6), "lon": round(lon, 6)},
+        "radius_km": safe_radius,
+        "count": len(hits),
+        "counts_by_layer": counts_by_layer,
+        "items": hits,
+    }
 
 
 @app.get("/api/data/summary")

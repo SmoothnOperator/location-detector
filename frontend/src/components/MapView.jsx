@@ -172,6 +172,39 @@ const AMBIENT_HUB_RINGS = [
   { lat: 55.75, lng: 37.61, maxR: 4.0, speed: 1.7, period: 2100, color: () => "rgba(192,132,252,0.65)" },
 ];
 
+function buildGeofencePolygon(lat, lon, radiusKm = 50, steps = 36) {
+  const earthRadiusKm = 6371.0088;
+  const latRad = (lat * Math.PI) / 180;
+  const lonRad = (lon * Math.PI) / 180;
+  const angularDist = radiusKm / earthRadiusKm;
+  const ring = [];
+  for (let i = 0; i <= steps; i++) {
+    const bearing = (i / steps) * 2 * Math.PI;
+    const pLat = Math.asin(
+      Math.sin(latRad) * Math.cos(angularDist) +
+        Math.cos(latRad) * Math.sin(angularDist) * Math.cos(bearing)
+    );
+    const pLon =
+      lonRad +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angularDist) * Math.cos(latRad),
+        Math.cos(angularDist) - Math.sin(latRad) * Math.sin(pLat)
+      );
+    ring.push([
+      Number((((pLon * 180) / Math.PI + 540) % 360 - 180).toFixed(4)),
+      Number(((pLat * 180) / Math.PI).toFixed(4)),
+    ]);
+  }
+  return {
+    type: "Feature",
+    properties: { name: "Sweep Geofence", radius_km: radiusKm },
+    geometry: {
+      type: "Polygon",
+      coordinates: [ring],
+    },
+  };
+}
+
 function buildNightPolygon(now = new Date()) {
   const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
   const dayOfYear = Math.floor((now - startOfYear) / 86400000) + 1;
@@ -311,6 +344,8 @@ export default function MapView({
   onToggleRuler = null,
   rulerPoints = [],
   highlightCountry = null,
+  sweepCircle = null,
+  onViewportChange = null,
   dockLeftOffset = 0,
   dockRightOffset = 0,
 }) {
@@ -323,6 +358,7 @@ export default function MapView({
   const onMapClickRef = useRef(onMapClick);
   const onSelectCctvRef = useRef(onSelectCctv);
   const onSelectCountryRef = useRef(onSelectCountry);
+  const onViewportChangeRef = useRef(onViewportChange);
   const [autoRotate, setAutoRotate] = React.useState(true);
 
   useEffect(() => {
@@ -340,6 +376,10 @@ export default function MapView({
   useEffect(() => {
     onSelectCountryRef.current = onSelectCountry;
   }, [onSelectCountry]);
+
+  useEffect(() => {
+    onViewportChangeRef.current = onViewportChange;
+  }, [onViewportChange]);
 
   // Initialize lively 3D Globe filled with names, radar rings, arcs & orbital grid
   useEffect(() => {
@@ -544,6 +584,32 @@ export default function MapView({
     globe.pointOfView(WORLD_POV, 0);
     globeRef.current = globe;
 
+    // 500 ms debounced regional viewport listener for ?bbox= layer loading
+    let vpTimer = null;
+    const handleControlsChange = () => {
+      if (!onViewportChangeRef.current || !globeRef.current) return;
+      if (vpTimer) clearTimeout(vpTimer);
+      vpTimer = setTimeout(() => {
+        if (!globeRef.current) return;
+        const pov = globeRef.current.pointOfView();
+        if (!pov || typeof pov.altitude !== "number") return;
+        const halfLat = Math.max(2, Math.min(60, pov.altitude * 32));
+        const cosLat = Math.max(0.25, Math.cos((pov.lat * Math.PI) / 180));
+        const halfLon = Math.max(2, Math.min(90, halfLat / cosLat));
+        const minLat = Math.max(-90, pov.lat - halfLat);
+        const maxLat = Math.min(90, pov.lat + halfLat);
+        const minLon = Math.max(-180, pov.lng - halfLon);
+        const maxLon = Math.min(180, pov.lng + halfLon);
+        onViewportChangeRef.current({
+          lat: pov.lat,
+          lng: pov.lng,
+          altitude: pov.altitude,
+          bbox: [minLat, minLon, maxLat, maxLon],
+        });
+      }, 500);
+    };
+    controls.addEventListener("change", handleControlsChange);
+
     const handleResize = () => {
       if (!containerRef.current || !globeRef.current) return;
       globeRef.current
@@ -553,6 +619,8 @@ export default function MapView({
     window.addEventListener("resize", handleResize);
 
     return () => {
+      if (vpTimer) clearTimeout(vpTimer);
+      controls.removeEventListener("change", handleControlsChange);
       window.removeEventListener("resize", handleResize);
       if (cloudsRafRef.current) cancelAnimationFrame(cloudsRafRef.current);
       cloudsRef.current = null;
@@ -615,7 +683,7 @@ export default function MapView({
     globe.controls().autoRotate = autoRotate && predictions.length === 0;
   }, [autoRotate, predictions.length]);
 
-  // Solar terminator night shadow + single highlighted country border polygon
+  // Solar terminator night shadow + highlighted country border + geofence sweep ring
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
@@ -627,27 +695,32 @@ export default function MapView({
       if (highlightCountry) {
         polys.push(highlightCountry);
       }
+      if (sweepCircle && typeof sweepCircle.lat === "number" && typeof sweepCircle.lon === "number") {
+        polys.push(buildGeofencePolygon(sweepCircle.lat, sweepCircle.lon, sweepCircle.radiusKm || 50, 36));
+      }
       globeRef.current?.polygonsData(polys);
     };
     globe
-      .polygonCapColor((feat) =>
-        feat?.properties?.name === "Night Side"
-          ? "rgba(2, 6, 23, 0.52)"
-          : "rgba(56, 189, 248, 0.08)"
-      )
-      .polygonStrokeColor((feat) =>
-        feat?.properties?.name === "Night Side"
-          ? "rgba(56, 189, 248, 0.4)"
-          : "#38bdf8"
-      )
-      .polygonAltitude((feat) =>
-        feat?.properties?.name === "Night Side" ? 0.003 : 0.008
-      );
+      .polygonCapColor((feat) => {
+        if (feat?.properties?.name === "Night Side") return "rgba(2, 6, 23, 0.52)";
+        if (feat?.properties?.name === "Sweep Geofence") return "rgba(16, 185, 129, 0.14)";
+        return "rgba(56, 189, 248, 0.08)";
+      })
+      .polygonStrokeColor((feat) => {
+        if (feat?.properties?.name === "Night Side") return "rgba(56, 189, 248, 0.4)";
+        if (feat?.properties?.name === "Sweep Geofence") return "#10b981";
+        return "#38bdf8";
+      })
+      .polygonAltitude((feat) => {
+        if (feat?.properties?.name === "Night Side") return 0.003;
+        if (feat?.properties?.name === "Sweep Geofence") return 0.012;
+        return 0.008;
+      });
     syncPolygons();
     if (!showSolarTerminator) return;
     const id = setInterval(syncPolygons, 60000);
     return () => clearInterval(id);
-  }, [showSolarTerminator, highlightCountry]);
+  }, [showSolarTerminator, highlightCountry, sweepCircle]);
 
   // Submarine cables pathsData
   useEffect(() => {

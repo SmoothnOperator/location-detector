@@ -48,11 +48,13 @@ import IntroSplash from "./components/IntroSplash.jsx";
 import RightLayersDeck from "./components/RightLayersDeck.jsx";
 import SpaceBackdrop from "./components/SpaceBackdrop.jsx";
 import {
+  fetchAssistantCommand,
   fetchCountryBorder,
   fetchCountryIntelLive,
   fetchLayerLive,
   fetchPointIntelLive,
   fetchRainRadarFrames,
+  fetchSweepLive,
   getApiBase,
   getNearestCctv,
   searchPlaceLive,
@@ -168,6 +170,26 @@ const PIPELINE_STEPS = [
   { id: "vlm", label: "VLM" },
 ];
 
+const ALLOWED_ASSISTANT_ACTIONS = new Set([
+  "fly_to",
+  "set_layers",
+  "query_scans",
+  "open_country_intel",
+]);
+
+function isAssistantQuery(raw) {
+  const q = String(raw || "").trim();
+  if (!q) return false;
+  if (/^\/ai\b/i.test(q)) return true;
+  if (/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.test(q)) return false;
+  return (
+    q.includes("?") ||
+    /\b(show|hide|enable|disable|turn\s+on|turn\s+off|fly|zoom|find|filter|inspect|open|compare|scans|history|error|what|where|which|list)\b/i.test(
+      q
+    )
+  );
+}
+
 const springSnappy = { type: "spring", stiffness: 360, damping: 30 };
 
 export default function App() {
@@ -246,11 +268,22 @@ export default function App() {
   const [rulerMode, setRulerMode] = useState(false);
   const [rulerPoints, setRulerPoints] = useState([]);
 
-  // Global search (Ctrl+K)
+  // Global search & natural-language assistant (Ctrl+K)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
+  const [assistantResult, setAssistantResult] = useState(null);
+
+  // Geofence Sweep (50 km circle + Area Dossier)
+  const [sweepCircle, setSweepCircle] = useState(null);
+  const [sweepResult, setSweepResult] = useState(null);
+  const [sweepLoading, setSweepLoading] = useState(false);
+  const [sweepOpen, setSweepOpen] = useState(false);
+
+  // Filtered scan history from OI Assist query_scans
+  const [scanFilterLabel, setScanFilterLabel] = useState("");
+  const [filteredScans, setFilteredScans] = useState(null);
 
   // Share link feedback
   const [shareCopied, setShareCopied] = useState(false);
@@ -534,18 +567,157 @@ export default function App() {
     [layerData, pushLog]
   );
 
+  const runGeofenceSweep = useCallback(
+    async (lat, lon, radiusKm = 50) => {
+      setSweepCircle({ lat, lon, radiusKm });
+      setSweepOpen(true);
+      setSweepLoading(true);
+      setFlyTarget({ lat, lng: lon, altitude: 0.48, ts: Date.now() });
+      pushLog(`Running ${radiusKm} km geofence sweep at ${lat.toFixed(3)}, ${lon.toFixed(3)}...`);
+      try {
+        const res = await fetchSweepLive(lat, lon, radiusKm, "json", layerData);
+        setSweepResult(res);
+        pushLog(`Sweep found ${res.count || 0} nearby OSINT signals`);
+      } catch {
+        setSweepResult({ center: { lat, lon }, radius_km: radiusKm, count: 0, counts_by_layer: {}, items: [] });
+        pushLog("Warning: geofence sweep failed");
+      } finally {
+        setSweepLoading(false);
+      }
+    },
+    [layerData, pushLog]
+  );
+
+  const exportSweepGeoJson = useCallback(async () => {
+    if (!sweepCircle) return;
+    const fc = await fetchSweepLive(
+      sweepCircle.lat,
+      sweepCircle.lon,
+      sweepCircle.radiusKm || 50,
+      "geojson",
+      layerData
+    );
+    const blob = new Blob([JSON.stringify(fc, null, 2)], {
+      type: "application/geo+json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `geodetector_sweep_${sweepCircle.radiusKm || 50}km.geojson`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushLog(`Exported GeoJSON (${fc.features?.length || 0} features)`);
+  }, [layerData, pushLog, sweepCircle]);
+
+  const handleViewportChange = useCallback(
+    ({ altitude, bbox }) => {
+      if (altitude >= 1.2 || !Array.isArray(bbox)) return;
+      const dynamicIds = ["flights", "earthquakes", "wildfires", "news"].filter(
+        (id) => activeLayers[id]
+      );
+      if (dynamicIds.length === 0) return;
+      dynamicIds.forEach((id) => {
+        fetchLayerLive(id, bbox)
+          .then(({ items }) => {
+            if (Array.isArray(items)) {
+              setLayerData((prev) => ({ ...prev, [id]: items }));
+            }
+          })
+          .catch(() => {});
+      });
+    },
+    [activeLayers]
+  );
+
+  const dispatchAssistantActions = useCallback(
+    async (actions = [], scans = []) => {
+      for (const act of actions) {
+        if (!act || !ALLOWED_ASSISTANT_ACTIONS.has(act.type)) continue;
+        if (act.type === "fly_to" && typeof act.lat === "number" && typeof act.lon === "number") {
+          setFlyTarget({
+            lat: act.lat,
+            lng: act.lon,
+            altitude: typeof act.altitude === "number" ? act.altitude : 0.75,
+            ts: Date.now(),
+          });
+          pushLog(`OI Assist: fly_to(${act.lat.toFixed(2)}, ${act.lon.toFixed(2)})`);
+        } else if (act.type === "set_layers") {
+          const toEnable = (act.enable || []).filter((k) => VALID_URL_LAYERS.includes(k));
+          const toDisable = (act.disable || []).filter((k) => VALID_URL_LAYERS.includes(k));
+          if (toEnable.length || toDisable.length) {
+            setActiveLayers((prev) => {
+              const next = { ...prev };
+              for (const k of toEnable) next[k] = true;
+              for (const k of toDisable) next[k] = false;
+              return next;
+            });
+            toEnable.forEach((id) => {
+              if (id === "rainRadar") {
+                fetchRainRadarFrames()
+                  .then(({ frames }) => {
+                    setRainFrames(frames);
+                    setRainIndex(Math.max(0, frames.length - 1));
+                  })
+                  .catch(() => {});
+              } else if (!["solarTerminator", "heatmap", "confidenceArcs"].includes(id)) {
+                setLayerLoading((prev) => ({ ...prev, [id]: true }));
+                fetchLayerLive(id)
+                  .then(({ items }) => {
+                    setLayerData((prev) => ({ ...prev, [id]: items }));
+                  })
+                  .catch(() => {})
+                  .finally(() => {
+                    setLayerLoading((prev) => ({ ...prev, [id]: false }));
+                  });
+              }
+            });
+            pushLog(`OI Assist: layers +[${toEnable.join(",")}] -[${toDisable.join(",")}]`);
+          }
+        } else if (act.type === "query_scans") {
+          const labelParts = [];
+          if (act.country) labelParts.push(act.country);
+          if (typeof act.max_error_km === "number") labelParts.push(`<= ${act.max_error_km} km`);
+          setScanFilterLabel(labelParts.join(" · ") || "All scans");
+          setFilteredScans(Array.isArray(scans) ? scans : []);
+          setActiveTab("history");
+          setDrawerOpen(true);
+          pushLog(`OI Assist: filtered scans (${(scans || []).length})`);
+        } else if (act.type === "open_country_intel" && act.iso2) {
+          inspectCountry(act.iso2);
+        }
+      }
+    },
+    [inspectCountry, pushLog]
+  );
+
   const handleSearchSubmit = async (e) => {
     e?.preventDefault();
-    if (!searchQuery.trim()) return;
+    const q = searchQuery.trim();
+    if (!q) return;
     setSearching(true);
+    setAssistantResult(null);
     try {
-      const results = await searchPlaceLive(searchQuery);
+      if (isAssistantQuery(q)) {
+        const resp = await fetchAssistantCommand(q);
+        setSearchResults([]);
+        setAssistantResult(resp);
+        await dispatchAssistantActions(resp.actions || [], resp.scans || []);
+        return;
+      }
+      const results = await searchPlaceLive(q);
       setSearchResults(results);
       if (results.length === 1) {
         jumpToPlace(results[0]);
       }
     } catch {
       setSearchResults([]);
+      if (isAssistantQuery(q)) {
+        setAssistantResult({
+          summary: "Assistant endpoint unreachable. Connect the FastAPI backend or try a city name / lat, lon.",
+          actions: [],
+          provider: "offline",
+        });
+      }
     } finally {
       setSearching(false);
     }
@@ -1079,6 +1251,8 @@ export default function App() {
         }}
         rulerPoints={rulerPoints}
         highlightCountry={highlightCountry}
+        sweepCircle={sweepCircle}
+        onViewportChange={handleViewportChange}
         dockLeftOffset={drawerOpen ? 392 : 52}
         dockRightOffset={showRightDeck ? 284 : 0}
       />
@@ -1224,11 +1398,34 @@ export default function App() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search city, landmark, or lat, lon..."
+                  placeholder="Search city, lat, lon, or ask OI Assist (/ai show earthquakes in Japan)..."
                   className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
                 />
                 {searching && <Loader2 className="h-4 w-4 animate-spin text-sky-400" />}
               </form>
+              {assistantResult && (
+                <div className="border-b border-zinc-800 bg-sky-500/5 px-3.5 py-2.5">
+                  <div className="mb-1 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-sky-300">
+                    <span>OI Assist</span>
+                    <span>{assistantResult.provider || "ai"}</span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-zinc-200">
+                    {assistantResult.summary}
+                  </p>
+                  {Array.isArray(assistantResult.actions) && assistantResult.actions.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {assistantResult.actions.map((a, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[9px] text-sky-200"
+                        >
+                          {a.type}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               {searchResults.length > 0 && (
                 <div className="max-h-64 divide-y divide-zinc-800/70 overflow-y-auto">
                   {searchResults.map((r, i) => (
@@ -1247,8 +1444,8 @@ export default function App() {
                 </div>
               )}
               <div className="flex items-center justify-between px-3.5 py-1.5 font-mono text-[10px] text-zinc-500">
-                <span>Enter to search · Esc to close</span>
-                <span>OpenStreetMap Nominatim</span>
+                <span>Enter to search or run /ai command · Esc to close</span>
+                <span>Nominatim + OI Assist</span>
               </div>
             </motion.div>
           </motion.div>
@@ -1273,6 +1470,110 @@ export default function App() {
             onChangeGlobeSkin={setGlobeSkin}
             rainFrameCount={rainFrames.length}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Area Dossier / 50 km Geofence Sweep Drawer */}
+      <AnimatePresence>
+        {sweepOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 16 }}
+            className="fixed bottom-4 right-4 z-[1350] w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-emerald-500/40 bg-zinc-950/95 p-3.5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                  <Radar className="h-3.5 w-3.5" />
+                  Area Dossier ({sweepCircle?.radiusKm || 50} km Sweep)
+                </div>
+                <div className="font-mono text-[10px] text-zinc-400">
+                  {sweepCircle
+                    ? `${sweepCircle.lat.toFixed(4)}, ${sweepCircle.lon.toFixed(4)}`
+                    : ""}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSweepOpen(false);
+                  setSweepCircle(null);
+                }}
+                className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {sweepLoading ? (
+              <div className="flex items-center justify-center gap-2 py-6 text-xs text-zinc-400">
+                <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                Sweeping nearby OSINT snapshots...
+              </div>
+            ) : sweepResult ? (
+              <div className="mt-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] text-zinc-300">
+                    {sweepResult.count} signals found
+                  </span>
+                  <button
+                    type="button"
+                    onClick={exportSweepGeoJson}
+                    className="flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 font-mono text-[10px] text-emerald-200 transition hover:bg-emerald-500/20"
+                  >
+                    <Download className="h-3 w-3" />
+                    Export GeoJSON
+                  </button>
+                </div>
+
+                {sweepResult.counts_by_layer && Object.keys(sweepResult.counts_by_layer).length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {Object.entries(sweepResult.counts_by_layer).map(([lname, cnt]) => (
+                      <span
+                        key={lname}
+                        className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300"
+                      >
+                        {lname}: {cnt}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="slim-scroll max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                  {(sweepResult.items || []).length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-4 text-center text-[11px] text-zinc-500">
+                      No cached OSINT signals within {sweepCircle?.radiusKm || 50} km.
+                    </div>
+                  ) : (
+                    sweepResult.items.slice(0, 30).map((it, idx) => (
+                      <button
+                        key={`${it.layer}-${idx}`}
+                        type="button"
+                        onClick={() =>
+                          setFlyTarget({
+                            lat: it.lat,
+                            lng: it.lon,
+                            altitude: 0.28,
+                            ts: Date.now(),
+                          })
+                        }
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-900/60 px-2.5 py-1.5 text-left text-[10px] transition hover:border-emerald-500/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-zinc-200">{it.title}</div>
+                          <div className="font-mono text-[9px] uppercase text-zinc-500">{it.layer}</div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[9px] text-emerald-300">
+                          {it.distance_km} km
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -1902,16 +2203,28 @@ export default function App() {
                           </span>
                           <div className="flex items-center gap-1">
                             {predictions[0] && (
-                              <motion.button
-                                whileTap={{ scale: 0.92 }}
-                                type="button"
-                                onClick={() => openVisualVerify(predictions[0].lat, predictions[0].lon)}
-                                className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20"
-                                title="Side-by-side comparison with Mapillary / Esri Satellite"
-                              >
-                                <Camera className="h-2.5 w-2.5" />
-                                Verify Match
-                              </motion.button>
+                              <>
+                                <motion.button
+                                  whileTap={{ scale: 0.92 }}
+                                  type="button"
+                                  onClick={() => runGeofenceSweep(predictions[0].lat, predictions[0].lon, 50)}
+                                  className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300 transition hover:border-emerald-400 hover:bg-emerald-500/20"
+                                  title="Sweep all cached OSINT signals within 50 km"
+                                >
+                                  <Radar className="h-2.5 w-2.5" />
+                                  50 km Sweep
+                                </motion.button>
+                                <motion.button
+                                  whileTap={{ scale: 0.92 }}
+                                  type="button"
+                                  onClick={() => openVisualVerify(predictions[0].lat, predictions[0].lon)}
+                                  className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20"
+                                  title="Side-by-side comparison with Mapillary / Esri Satellite"
+                                >
+                                  <Camera className="h-2.5 w-2.5" />
+                                  Verify Match
+                                </motion.button>
+                              </>
                             )}
                             <motion.button
                               whileTap={{ scale: 0.92 }}
@@ -2204,6 +2517,14 @@ export default function App() {
                               {shareCopied ? "Copied!" : "Share Pin"}
                             </button>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => runGeofenceSweep(pointIntel.lat, pointIntel.lon, 50)}
+                            className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-[10px] font-medium text-emerald-200 transition hover:bg-emerald-500/20"
+                          >
+                            <Radar className="h-3 w-3" />
+                            50 km Sweep
+                          </button>
                           {pointIntel.capital?.country && (
                             <button
                               type="button"
@@ -2771,7 +3092,62 @@ export default function App() {
                       )}
                     </div>
 
-                    {history.length === 0 ? (
+                    {filteredScans !== null && (
+                      <div className="mb-2 flex items-center justify-between rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[10px] text-sky-200">
+                        <span className="truncate">Filter: {scanFilterLabel} ({filteredScans.length})</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFilteredScans(null);
+                            setScanFilterLabel("");
+                          }}
+                          className="ml-2 text-zinc-400 hover:text-white"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                    {filteredScans !== null ? (
+                      filteredScans.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
+                          No saved scans matched filter.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {filteredScans.map((row, idx) => (
+                            <motion.button
+                              key={row.id ?? idx}
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ delay: idx * 0.04 }}
+                              type="button"
+                              onClick={() => {
+                                setPredictions(row.predictions || []);
+                                setPlaceName(row.place_name || `${row.top_lat}, ${row.top_lon}`);
+                                setErrorKm(row.error_km ?? null);
+                                setReasoning(row.reasoning || null);
+                                setActiveTab("locate");
+                              }}
+                              className="flex w-full items-center justify-between rounded-lg border border-sky-500/25 bg-zinc-900/50 px-3 py-2 text-left transition-colors hover:border-sky-400/50 hover:bg-zinc-900"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-medium text-zinc-200">
+                                  {row.place_name || row.source_name || "Scan"}
+                                </div>
+                                {row.error_km != null && (
+                                  <div className="font-mono text-[10px] text-emerald-400">
+                                    Error: {row.error_km} km
+                                  </div>
+                                )}
+                              </div>
+                              <span className="ml-2 shrink-0 font-mono text-[10px] text-zinc-500">
+                                {(row.created_at || "").slice(0, 10)}
+                              </span>
+                            </motion.button>
+                          ))}
+                        </div>
+                      )
+                    ) : history.length === 0 ? (
                       <div className="rounded-lg border border-dashed border-zinc-800 px-4 py-8 text-center text-xs text-zinc-500">
                         No scans yet. Locate a photo to save it here.
                       </div>

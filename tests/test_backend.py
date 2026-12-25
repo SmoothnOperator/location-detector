@@ -405,5 +405,114 @@ class TestPhase1FusionAndStreaming(unittest.TestCase):
         self.assertIn("bbox", call_kwargs["params"])
 
 
+class TestPhase2AnalystAndSpatial(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_assistant_allowlist_and_heuristic(self):
+        import assistant_utils
+
+        # Allowlist rejects invalid layer names and invalid iso2
+        raw_actions = [
+            assistant_utils.MapAction(
+                type="set_layers",
+                enable=["earthquakes", "evil_script_layer"],
+                disable=["flights", "DROP TABLE"],
+            ),
+            assistant_utils.MapAction(type="open_country_intel", iso2="INVALID"),
+            assistant_utils.MapAction(type="fly_to", lat=35.68, lon=139.65, altitude=0.6),
+        ]
+        sanitized = assistant_utils.sanitize_actions(raw_actions)
+        self.assertEqual(len(sanitized), 2)
+        self.assertEqual(sanitized[0].enable, ["earthquakes"])
+        self.assertEqual(sanitized[0].disable, ["flights"])
+        self.assertEqual(sanitized[1].type, "fly_to")
+
+        prev = os.environ.pop("VLM_API_KEY", None)
+        try:
+            res = self.client.post(
+                "/api/assistant",
+                json={"query": "/ai show earthquakes and flights in Japan"},
+            )
+        finally:
+            if prev is not None:
+                os.environ["VLM_API_KEY"] = prev
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["provider"], "heuristic")
+        action_types = {a["type"] for a in body["actions"]}
+        self.assertIn("set_layers", action_types)
+        self.assertIn("fly_to", action_types)
+
+    def test_sweep_and_geojson_rfc7946(self):
+        from contextlib import closing
+
+        bd.init_db()
+        test_layer = "_unit_test_sweep"
+        bd.save_layer_snapshot(
+            test_layer,
+            [
+                {"title": "Near Delhi", "lat": 28.65, "lon": 77.22, "source": "test"},
+                {"title": "Far Away Mumbai", "lat": 19.08, "lon": 72.88, "source": "test"},
+            ],
+        )
+        try:
+            rj = self.client.get(f"/api/sweep?lat=28.6139&lon=77.2090&radius_km=50&layers={test_layer}")
+            self.assertEqual(rj.status_code, 200)
+            body = rj.json()
+            self.assertEqual(body["count"], 1)
+            self.assertEqual(body["items"][0]["title"], "Near Delhi")
+
+            rg = self.client.get(
+                f"/api/sweep?lat=28.6139&lon=77.2090&radius_km=50&layers={test_layer}&format=geojson"
+            )
+            self.assertEqual(rg.status_code, 200)
+            fc = rg.json()
+            self.assertEqual(fc["type"], "FeatureCollection")
+            self.assertEqual(len(fc["features"]), 1)
+            feat = fc["features"][0]
+            self.assertEqual(feat["type"], "Feature")
+            self.assertEqual(feat["geometry"]["type"], "Point")
+            # RFC 7946 coordinate order: [lon, lat]
+            self.assertAlmostEqual(feat["geometry"]["coordinates"][0], 77.22, places=2)
+            self.assertAlmostEqual(feat["geometry"]["coordinates"][1], 28.65, places=2)
+            self.assertIn("layer", feat["properties"])
+            self.assertIn("title", feat["properties"])
+            self.assertIn("distance_km", feat["properties"])
+        finally:
+            with bd._DB_LOCK:
+                with closing(bd._connect()) as conn, conn:
+                    conn.execute("DELETE FROM layer_snapshots WHERE layer_name = ?", (test_layer,))
+
+    def test_bbox_filter_on_layers_endpoint(self):
+        from unittest.mock import patch
+
+        fake_flights = [
+            {"id": "1", "callsign": "DEL1", "lat": 28.6, "lon": 77.2, "altitude_m": 5000},
+            {"id": "2", "callsign": "NYC1", "lat": 40.7, "lon": -74.0, "altitude_m": 9000},
+        ]
+        with patch.object(server, "get_flights", return_value=fake_flights[:1]) as mock_fl:
+            res = self.client.get("/api/layers/flights?bbox=27,76,30,79")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["cap"], 250)
+        self.assertEqual(body["items"][0]["callsign"], "DEL1")
+        mock_fl.assert_called_once()
+
+        # Generic layer bbox filtering
+        fake_hubs = [
+            {"name": "DEL", "kind": "airport", "lat": 28.55, "lon": 77.1},
+            {"name": "JFK", "kind": "airport", "lat": 40.64, "lon": -73.78},
+        ]
+        res2 = self.client.get("/api/layers/hubs?bbox=27,76,30,79")
+        self.assertEqual(res2.status_code, 200)
+        self.assertTrue(all(27 <= it["lat"] <= 30 and 76 <= it["lon"] <= 79 for it in res2.json()["items"]))
+
+        # Invalid bbox rejected
+        bad = self.client.get("/api/layers/hubs?bbox=35,76,20,79")
+        self.assertEqual(bad.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
