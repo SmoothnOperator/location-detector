@@ -189,6 +189,27 @@ export async function fetchLayerLive(layerId) {
   if (layerId === "capitals") {
     return { items: WORLD_CAPITALS, source: "builtin" };
   }
+  if (layerId === "countries") {
+    const raw = await fetchCountriesRaw();
+    const pops = await fetchWbBulkPopulation();
+    const items = raw
+      .filter((c) => c.cca2 && c.name?.common && Array.isArray(c.latlng) && c.latlng.length >= 2)
+      .map((c) => ({
+        iso2: String(c.cca2).toUpperCase(),
+        iso3: String(c.cca3 || "").toUpperCase(),
+        name: c.name.common,
+        capital: Array.isArray(c.capital) && c.capital[0] ? c.capital[0] : "",
+        lat: Number(c.latlng[0]),
+        lon: Number(c.latlng[1]),
+        population: pops[String(c.cca3 || "").toUpperCase()] ?? null,
+        region: c.region || "",
+        flag_emoji: c.flag || "",
+        flag_url: `https://flagcdn.com/w80/${String(c.cca2).toLowerCase()}.png`,
+        source: "mledoze+worldbank-direct",
+      }))
+      .sort((a, b) => (b.population || -1) - (a.population || -1));
+    return { items, source: "mledoze-direct" };
+  }
   if (layerId === "maritime") {
     return { items: MARITIME_CHOKEPOINTS, source: "curated-chokepoints", aisConfigured: false };
   }
@@ -498,6 +519,181 @@ export async function searchPlaceLive(query) {
     lat: Number(r.lat),
     lon: Number(r.lon),
   }));
+}
+
+let _countriesMetaCache = null;
+let _wbPopCache = null;
+
+async function fetchCountriesRaw() {
+  if (_countriesMetaCache) return _countriesMetaCache;
+  const data = await fetchJsonSafe(
+    "https://raw.githubusercontent.com/mledoze/countries/master/countries.json",
+    12000
+  );
+  _countriesMetaCache = Array.isArray(data) ? data : [];
+  return _countriesMetaCache;
+}
+
+async function fetchWbBulkPopulation() {
+  if (_wbPopCache) return _wbPopCache;
+  try {
+    const payload = await fetchJsonSafe(
+      "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json&mrnev=1&per_page=350",
+      8000
+    );
+    const rows = Array.isArray(payload) && payload[1] ? payload[1] : [];
+    const map = {};
+    for (const row of rows) {
+      const code = String(row?.countryiso3code || "").toUpperCase();
+      if (code && typeof row?.value === "number") map[code] = Math.round(row.value);
+    }
+    _wbPopCache = map;
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+async function fetchWbIndicator(iso3, indicator) {
+  if (!iso3) return { value: null, year: null };
+  try {
+    const payload = await fetchJsonSafe(
+      `https://api.worldbank.org/v2/country/${encodeURIComponent(iso3)}/indicator/${indicator}?format=json&mrnev=1`,
+      6000
+    );
+    const rows = Array.isArray(payload) && payload[1] ? payload[1] : [];
+    if (rows[0] && rows[0].value !== null && rows[0].value !== undefined) {
+      return { value: Number(rows[0].value), year: String(rows[0].date || "") };
+    }
+  } catch {
+    // Graceful null fallback
+  }
+  return { value: null, year: null };
+}
+
+export async function fetchCountryIntelLive(codeOrName, contextData = {}) {
+  const query = String(codeOrName || "").trim();
+  if (!query) return null;
+  const base = getApiBase();
+
+  // 1. Try FastAPI SQLite + World Bank cached backend first
+  try {
+    const data = await fetchJsonSafe(
+      `${base}/api/country/${encodeURIComponent(query)}`,
+      6000
+    );
+    if (data && data.iso2) return data;
+  } catch {
+    // Fall through to 24/7 direct browser APIs (GitHub Pages)
+  }
+
+  // 2. Direct browser fallback: mledoze + World Bank + Open-Meteo + local layer cross-filter
+  const all = await fetchCountriesRaw();
+  const upper = query.toUpperCase();
+  const lower = query.toLowerCase();
+  const match =
+    all.find(
+      (c) =>
+        String(c.cca2 || "").toUpperCase() === upper ||
+        String(c.cca3 || "").toUpperCase() === upper ||
+        String(c.name?.common || "").toLowerCase() === lower
+    ) ||
+    all.find((c) => String(c.name?.common || "").toLowerCase().includes(lower));
+  if (!match) return null;
+
+  const iso2 = String(match.cca2 || "").toUpperCase();
+  const iso3 = String(match.cca3 || "").toUpperCase();
+  const lat = Number(match.latlng?.[0] ?? 0);
+  const lon = Number(match.latlng?.[1] ?? 0);
+  const name = match.name?.common || query;
+  const capital = Array.isArray(match.capital) && match.capital[0] ? match.capital[0] : "";
+
+  const [pops, gdp, net, den, weather] = await Promise.all([
+    fetchWbBulkPopulation(),
+    fetchWbIndicator(iso3, "NY.GDP.MKTP.CD"),
+    fetchWbIndicator(iso3, "IT.NET.USER.ZS"),
+    fetchWbIndicator(iso3, "EN.POP.DNST"),
+    fetchJsonSafe(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,wind_speed_10m,precipitation`,
+      5000
+    )
+      .then((d) =>
+        d?.current
+          ? {
+              temp_c: d.current.temperature_2m,
+              wind_kmh: d.current.wind_speed_10m,
+              precip_mm: d.current.precipitation,
+            }
+          : null
+      )
+      .catch(() => null),
+  ]);
+
+  const within = (items = [], kmLimit = 1800) =>
+    items
+      .filter((it) => typeof it.lat === "number" && typeof it.lon === "number")
+      .map((it) => ({ ...it, distance_km: Number(haversineKm(lat, lon, it.lat, it.lon).toFixed(1)) }))
+      .filter((it) => it.distance_km <= kmLimit)
+      .sort((a, b) => a.distance_km - b.distance_km);
+
+  const cname = name.toLowerCase();
+  const ccap = capital.toLowerCase();
+  const newsHits = (contextData.live_news || []).filter((n) => {
+    const loc = String(n.location || "").toLowerCase();
+    const title = String(n.title || "").toLowerCase();
+    return (cname && (loc.includes(cname) || title.includes(cname))) || (ccap && (loc.includes(ccap) || title.includes(ccap)));
+  });
+  const hubsNear = within(contextData.hubs?.length ? contextData.hubs : MAJOR_HUBS, 1500);
+  const cctvNear = within(contextData.cctv?.length ? contextData.cctv : PUBLIC_CCTV_FEEDS, 2200);
+  const quakesNear = within(contextData.earthquakes || [], 1800);
+  const firesNear = within(contextData.wildfires || [], 1800);
+  const flightsNear = within(contextData.flights || [], 1200);
+
+  return {
+    iso2,
+    iso3,
+    name,
+    official_name: match.name?.official || name,
+    capital,
+    lat,
+    lon,
+    population: pops[iso3] ?? null,
+    area_km2: typeof match.area === "number" ? match.area : null,
+    region: match.region || "",
+    subregion: match.subregion || "",
+    un_member: Boolean(match.unMember),
+    currencies: Object.entries(match.currencies || {}).map(
+      ([code, meta]) => `${code} (${meta?.name || code}${meta?.symbol ? " " + meta.symbol : ""})`
+    ),
+    languages: Object.values(match.languages || {}).map(String),
+    borders: Array.isArray(match.borders) ? match.borders : [],
+    flag_emoji: match.flag || "",
+    flag_url: `https://flagcdn.com/w80/${iso2.toLowerCase()}.png`,
+    source: "mledoze+worldbank-direct",
+    indicators: {
+      gdp_usd: gdp.value,
+      gdp_year: gdp.year,
+      internet_pct: net.value !== null ? Number(net.value.toFixed(1)) : null,
+      internet_year: net.year,
+      pop_density: den.value !== null ? Number(den.value.toFixed(1)) : null,
+      density_year: den.year,
+      source: "worldbank-direct",
+    },
+    weather,
+    activity: {
+      news: newsHits.slice(0, 5),
+      news_count: newsHits.length,
+      earthquakes: quakesNear.slice(0, 5),
+      earthquakes_count: quakesNear.length,
+      wildfires: firesNear.slice(0, 5),
+      wildfires_count: firesNear.length,
+      flights_count: flightsNear.length,
+      hubs: hubsNear.slice(0, 5),
+      hubs_count: hubsNear.length,
+      cctv: cctvNear.slice(0, 3),
+      cctv_count: cctvNear.length,
+    },
+  };
 }
 
 let _countriesGeoCache = null;

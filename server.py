@@ -35,6 +35,8 @@ from backend_data import (
     ais_configured,
     clear_scans,
     get_cctv_feeds,
+    get_countries,
+    get_country_detail,
     get_data_summary,
     get_live_news,
     get_maritime,
@@ -340,6 +342,7 @@ def get_layer(layer_name: str, lat: Optional[float] = None, lon: Optional[float]
         "cctv": get_cctv_feeds,
         "weather_grid": get_weather_grid,
         "live_news": get_live_news,
+        "countries": get_countries,
     }
     if name in handlers:
         items = handlers[name]()
@@ -395,6 +398,65 @@ def point_intel(lat: float, lon: float):
     }
 
 
+@app.get("/api/country/{code}")
+def country_intel(code: str):
+    """Return full profile, World Bank indicators, live weather, and cross-filtered live activity for one country."""
+    detail = get_country_detail(code, include_indicators=True)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Country '{code}' not found")
+
+    clat, clon = float(detail["lat"]), float(detail["lon"])
+    cname = detail["name"].lower()
+    ccap = (detail.get("capital") or "").lower()
+
+    def _within(items, km_limit):
+        out = []
+        for it in items:
+            try:
+                d = haversine_km(clat, clon, float(it["lat"]), float(it["lon"]))
+                if d <= km_limit:
+                    out.append({**it, "distance_km": round(d, 1)})
+            except Exception:
+                continue
+        out.sort(key=lambda x: x["distance_km"])
+        return out
+
+    # Cross-filter live activity around this country using cached layer feeds
+    news_hits = []
+    try:
+        for n in get_live_news(limit=24):
+            loc = (n.get("location") or "").lower()
+            title = (n.get("title") or "").lower()
+            if (cname and (cname in loc or cname in title)) or (ccap and (ccap in loc or ccap in title)):
+                news_hits.append(n)
+    except Exception:
+        pass
+
+    hubs_near = _within(get_hubs(), 1500)
+    cctv_near = _within(get_cctv_feeds(), 2200)
+    quakes_near = _within(get_earthquakes(), 1800)
+    fires_near = _within(get_eonet_events(), 1800)
+    flights_near = _within(get_flights(), 1200)
+
+    return {
+        **detail,
+        "weather": get_weather_at(clat, clon),
+        "activity": {
+            "news": news_hits[:5],
+            "news_count": len(news_hits),
+            "earthquakes": quakes_near[:5],
+            "earthquakes_count": len(quakes_near),
+            "wildfires": fires_near[:5],
+            "wildfires_count": len(fires_near),
+            "flights_count": len(flights_near),
+            "hubs": hubs_near[:5],
+            "hubs_count": len(hubs_near),
+            "cctv": cctv_near[:3],
+            "cctv_count": len(cctv_near),
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Prediction & Batch Evaluation Endpoints
 # ---------------------------------------------------------------------------
@@ -433,6 +495,8 @@ async def predict_location(
                     status_code=413, detail="Image exceeds 10 MB upload limit"
                 )
         else:
+            if not image_url:
+                raise HTTPException(status_code=400, detail="Provide an image file or image_url")
             safe_url = validate_public_image_url(image_url)
             suffix = ".jpg"
             req = urllib.request.Request(

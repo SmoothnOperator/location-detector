@@ -11,6 +11,7 @@ import {
   CloudSun,
   Flame,
   GitBranch,
+  Globe,
   Moon,
   Newspaper,
   Plane,
@@ -113,8 +114,15 @@ export default function RightLayersDeck({
       title: "Space & Infra",
       dotColor: "bg-sky-400",
       accentColor: "#38bdf8",
-      maxHeight: 280,
+      maxHeight: 310,
       items: [
+        {
+          id: "countries",
+          title: "Countries (250)",
+          description: "World Bank + profiles",
+          icon: <Globe className="h-3.5 w-3.5 text-violet-400" />,
+          count: (layerData.countries || []).length,
+        },
         {
           id: "satellites",
           title: "Satellites",
@@ -199,14 +207,14 @@ export default function RightLayersDeck({
   ];
 
   return (
-    <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1000] flex w-[268px] flex-col gap-2 overflow-y-auto pr-0.5">
+    <div className="slim-scroll fixed right-3 top-14 bottom-3 z-[1005] flex w-[268px] flex-col gap-2 overflow-y-auto pr-0.5">
       {/* Compact Presets & Shareable ?layers= Bar */}
       {(onApplyPreset || onCopyShareUrl) && (
         <motion.div
           initial={{ opacity: 0, x: 16 }}
           animate={{ opacity: 1, x: 0 }}
           transition={springSnappy}
-          className="shrink-0 rounded-2xl border border-zinc-800/90 bg-zinc-950/92 p-2 shadow-xl"
+          className="shrink-0 rounded-2xl border border-zinc-800/90 bg-zinc-950/95 p-2 shadow-xl"
         >
           <div className="mb-1.5 flex items-center justify-between px-1">
             <span className="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
@@ -265,7 +273,7 @@ export default function RightLayersDeck({
             initial={{ opacity: 0, x: 16 }}
             animate={{ opacity: 1, x: 0 }}
             transition={springSnappy}
-            className="shrink-0 overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950/92 shadow-xl"
+            className="shrink-0 overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950/95 shadow-xl"
           >
             {/* Card header */}
             <button

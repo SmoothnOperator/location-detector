@@ -120,14 +120,21 @@ class TestLiveNewsParser(unittest.TestCase):
             <link>https://example.com/markets</link>
             <pubDate>Thu, 24 Dec 2026 11:00:00 GMT</pubDate>
           </item>
+          <item>
+            <title>Winter storms bring flight chaos to US</title>
+            <description>Areas of the US and Canada issued warnings.</description>
+            <link>https://example.com/us-storm</link>
+            <pubDate>Thu, 24 Dec 2026 10:00:00 GMT</pubDate>
+          </item>
         </channel></rss>"""
         parsed = bd._parse_rss_items(sample, "TestRSS", limit=10)
-        self.assertEqual(len(parsed), 2)
+        self.assertEqual(len(parsed), 3)
         self.assertTrue(parsed[0]["geocoded"])
         self.assertEqual(parsed[0]["location"], "Tokyo")
         self.assertAlmostEqual(parsed[0]["lat"], 35.68, places=1)
         self.assertFalse(parsed[1]["geocoded"])
         self.assertIsNone(parsed[1]["lat"])
+        self.assertEqual(parsed[2]["location"], "United States")
 
 
 class TestApiEndpoints(unittest.TestCase):
@@ -183,6 +190,55 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(body["layer"], "live_news")
         self.assertEqual(body["count"], 1)
         self.assertEqual(body["items"][0]["location"], "London")
+
+    def test_countries_and_country_intel_contract(self):
+        from unittest.mock import patch
+
+        fake_country = {
+            "iso2": "XX",
+            "iso3": "XXX",
+            "name": "Testland",
+            "official_name": "Republic of Testland",
+            "capital": "Testville",
+            "lat": 20.0,
+            "lon": 77.0,
+            "population": 1234567,
+            "area_km2": 50000.0,
+            "region": "Asia",
+            "subregion": "Southern Asia",
+            "un_member": True,
+            "currencies": ["TST (Test Dollar)"],
+            "languages": ["English"],
+            "borders": [],
+            "flag_emoji": "🏳️",
+            "flag_url": "https://flagcdn.com/w80/xx.png",
+            "indicators": {
+                "gdp_usd": 100000000000.0,
+                "gdp_year": "2025",
+                "internet_pct": 80.5,
+                "internet_year": "2025",
+                "pop_density": 24.7,
+                "density_year": "2024",
+            },
+        }
+        with patch.object(server, "get_countries", return_value=[fake_country]):
+            lr = self.client.get("/api/layers/countries")
+        self.assertEqual(lr.status_code, 200)
+        self.assertEqual(lr.json()["layer"], "countries")
+        self.assertEqual(lr.json()["count"], 1)
+
+        with patch.object(server, "get_country_detail", return_value=fake_country), \
+             patch.object(server, "get_weather_at", return_value={"temp_c": 26, "wind_kmh": 12, "precip_mm": 0}), \
+             patch.object(server, "get_live_news", return_value=[]), \
+             patch.object(server, "get_earthquakes", return_value=[]), \
+             patch.object(server, "get_eonet_events", return_value=[]), \
+             patch.object(server, "get_flights", return_value=[]):
+            dr = self.client.get("/api/country/XX")
+        self.assertEqual(dr.status_code, 200)
+        body = dr.json()
+        self.assertEqual(body["iso2"], "XX")
+        self.assertEqual(body["indicators"]["gdp_usd"], 100000000000.0)
+        self.assertIn("activity", body)
 
     def test_predict_rejects_bad_upload(self):
         res = self.client.post(

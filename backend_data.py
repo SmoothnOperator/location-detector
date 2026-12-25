@@ -6,6 +6,7 @@ Provides:
 - `get_cctv_feeds()` — curated public live webcam directory links
 - `get_weather_grid()` — real live wind & rain sampled across 12 world cities via Open-Meteo
 - `get_live_news()` — live global RSS headlines (BBC World & Al Jazeera) with geocoding & USGS fallback
+- `sync_countries()` / `get_countries()` / `get_country_detail()` — all ~250 countries/territories (`mledoze/countries` + World Bank live indicators cached in SQLite)
 - `refresh_all_snapshots()` — fetches live feeds and persists snapshot telemetry to SQLite
 """
 
@@ -83,6 +84,44 @@ def init_db() -> None:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_snapshots_layer ON layer_snapshots(layer_name, id DESC)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS countries (
+                    iso2 TEXT PRIMARY KEY,
+                    iso3 TEXT,
+                    name TEXT NOT NULL,
+                    official_name TEXT,
+                    capital TEXT,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    population INTEGER,
+                    area_km2 REAL,
+                    region TEXT,
+                    subregion TEXT,
+                    un_member INTEGER,
+                    currencies_json TEXT,
+                    languages_json TEXT,
+                    borders_json TEXT,
+                    flag_emoji TEXT,
+                    flag_url TEXT,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS country_indicators (
+                    iso3 TEXT PRIMARY KEY,
+                    gdp_usd REAL,
+                    gdp_year TEXT,
+                    internet_pct REAL,
+                    internet_year TEXT,
+                    pop_density REAL,
+                    density_year TEXT,
+                    fetched_at TEXT NOT NULL
+                )
+                """
             )
 
 
@@ -199,6 +238,7 @@ def get_data_summary() -> Dict[str, Any]:
             scan_count, avg_err = conn.execute(
                 "SELECT COUNT(*), AVG(error_km) FROM scans"
             ).fetchone()
+            countries_count = conn.execute("SELECT COUNT(*) FROM countries").fetchone()[0]
             snap_rows = conn.execute(
                 """
                 SELECT s.layer_name, s.fetched_at, s.item_count
@@ -216,6 +256,7 @@ def get_data_summary() -> Dict[str, Any]:
         "db_path": str(DB_PATH),
         "db_exists": DB_PATH.exists(),
         "total_scans": int(scan_count or 0),
+        "countries_count": int(countries_count or 0),
         "avg_error_km": round(float(avg_err), 2) if avg_err is not None else None,
         "snapshots": [
             {
@@ -352,6 +393,7 @@ def refresh_all_snapshots() -> Dict[str, int]:
         "maritime": get_maritime,
         "cctv": get_cctv_feeds,
         "weather_grid": get_weather_grid,
+        "countries": get_countries,
     }
     counts: Dict[str, int] = {}
     for name, fn in feeds.items():
@@ -464,6 +506,14 @@ _PLACE_PATTERNS = [
 _LIVE_NEWS_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
 
 
+_CASE_SENSITIVE_ACRONYMS: List[Tuple[re.Pattern[str], str, float, float]] = [
+    (re.compile(r"\bU\.?S\.?\b"), "United States", 38.90, -77.04),
+    (re.compile(r"\bU\.?K\.?\b"), "United Kingdom", 51.51, -0.13),
+    (re.compile(r"\bUAE\b"), "UAE", 25.20, 55.27),
+    (re.compile(r"\bEU\b"), "Europe", 50.85, 4.35),
+]
+
+
 def _geocode_headline(text: str) -> Tuple[Optional[str], Optional[float], Optional[float]]:
     """Match a news headline/summary to an approximate country/city coordinate."""
     if not text:
@@ -471,6 +521,9 @@ def _geocode_headline(text: str) -> Tuple[Optional[str], Optional[float], Option
     for key, pattern in _PLACE_PATTERNS:
         if pattern.search(text):
             label, lat, lon = _PLACE_LOOKUP[key]
+            return label, lat, lon
+    for pattern, label, lat, lon in _CASE_SENSITIVE_ACRONYMS:
+        if pattern.search(text):
             return label, lat, lon
     return None, None, None
 
@@ -551,3 +604,287 @@ def get_live_news(limit: int = 24) -> List[Dict[str, Any]]:
 
 # Ensure database schema exists immediately on module import
 init_db()
+
+
+# ---------------------------------------------------------------------------
+# All ~250 Countries & Territories (mledoze/countries + World Bank indicators)
+# ---------------------------------------------------------------------------
+
+_COUNTRIES_JSON_URL = "https://raw.githubusercontent.com/mledoze/countries/master/countries.json"
+_WB_BULK_POP_URL = "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json&mrnev=1&per_page=350"
+_COUNTRIES_TTL_S = 86400  # 24h
+_INDICATORS_TTL_S = 7 * 86400  # 7 days
+
+
+def _fetch_wb_bulk_population() -> Dict[str, int]:
+    """Fetch latest population per ISO3 code in a single World Bank API request."""
+    try:
+        req = urllib.request.Request(_WB_BULK_POP_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
+        pops: Dict[str, int] = {}
+        for row in rows or []:
+            iso3 = str(row.get("countryiso3code") or "").upper()
+            val = row.get("value")
+            if iso3 and isinstance(val, (int, float)):
+                pops[iso3] = int(val)
+        return pops
+    except Exception:
+        return {}
+
+
+def _fetch_wb_indicator(iso3: str, indicator: str) -> Tuple[Optional[float], Optional[str]]:
+    """Fetch the most recent non-empty World Bank indicator value for one country."""
+    if not iso3:
+        return None, None
+    url = f"https://api.worldbank.org/v2/country/{urllib.parse.quote(iso3)}/indicator/{indicator}?format=json&mrnev=1"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
+        if rows and rows[0].get("value") is not None:
+            return float(rows[0]["value"]), str(rows[0].get("date") or "")
+    except Exception:
+        pass
+    return None, None
+
+
+def sync_countries(force: bool = False) -> int:
+    """Sync all ~250 countries/territories into SQLite (cached 24h unless force=True)."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute("SELECT COUNT(*), MAX(updated_at) FROM countries").fetchone()
+    count, last_updated = int(row[0] or 0), row[1]
+    if not force and count >= 200 and last_updated:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(last_updated)).total_seconds()
+            if age < _COUNTRIES_TTL_S:
+                return count
+        except ValueError:
+            pass
+
+    try:
+        req = urllib.request.Request(_COUNTRIES_JSON_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw_list = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return count
+
+    pops = _fetch_wb_bulk_population()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    to_insert: List[Tuple[Any, ...]] = []
+    for c in raw_list if isinstance(raw_list, list) else []:
+        iso2 = str(c.get("cca2") or "").upper().strip()
+        latlng = c.get("latlng") or []
+        name_obj = c.get("name") or {}
+        common = str(name_obj.get("common") or "").strip()
+        if not iso2 or not common or len(latlng) < 2:
+            continue
+        iso3 = str(c.get("cca3") or "").upper().strip()
+        caps = c.get("capital") or []
+        capital = str(caps[0]) if caps else ""
+        currencies = [
+            f"{code} ({meta.get('name', code)}{' ' + meta.get('symbol') if meta.get('symbol') else ''})"
+            for code, meta in (c.get("currencies") or {}).items()
+            if isinstance(meta, dict)
+        ]
+        languages = [str(v) for v in (c.get("languages") or {}).values()]
+        borders = [str(b) for b in (c.get("borders") or [])]
+        area = float(c["area"]) if isinstance(c.get("area"), (int, float)) else None
+        to_insert.append(
+            (
+                iso2,
+                iso3,
+                common,
+                str(name_obj.get("official") or common),
+                capital,
+                float(latlng[0]),
+                float(latlng[1]),
+                pops.get(iso3),
+                area,
+                str(c.get("region") or ""),
+                str(c.get("subregion") or ""),
+                1 if c.get("unMember") else 0,
+                json.dumps(currencies),
+                json.dumps(languages),
+                json.dumps(borders),
+                str(c.get("flag") or ""),
+                f"https://flagcdn.com/w80/{iso2.lower()}.png",
+                now_iso,
+            )
+        )
+
+    if not to_insert:
+        return count
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO countries (
+                    iso2, iso3, name, official_name, capital, lat, lon,
+                    population, area_km2, region, subregion, un_member,
+                    currencies_json, languages_json, borders_json,
+                    flag_emoji, flag_url, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(iso2) DO UPDATE SET
+                    iso3=excluded.iso3,
+                    name=excluded.name,
+                    official_name=excluded.official_name,
+                    capital=excluded.capital,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    population=COALESCE(excluded.population, countries.population),
+                    area_km2=excluded.area_km2,
+                    region=excluded.region,
+                    subregion=excluded.subregion,
+                    un_member=excluded.un_member,
+                    currencies_json=excluded.currencies_json,
+                    languages_json=excluded.languages_json,
+                    borders_json=excluded.borders_json,
+                    flag_emoji=excluded.flag_emoji,
+                    flag_url=excluded.flag_url,
+                    updated_at=excluded.updated_at
+                """,
+                to_insert,
+            )
+    return len(to_insert)
+
+
+def get_countries() -> List[Dict[str, Any]]:
+    """Return slim list of all ~250 countries/territories for fast WebGL rendering."""
+    sync_countries(force=False)
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT iso2, iso3, name, capital, lat, lon, population, region, flag_emoji, flag_url
+                FROM countries
+                ORDER BY COALESCE(population, -1) DESC, name ASC
+                """
+            ).fetchall()
+    return [
+        {
+            "iso2": r["iso2"],
+            "iso3": r["iso3"],
+            "name": r["name"],
+            "capital": r["capital"],
+            "lat": r["lat"],
+            "lon": r["lon"],
+            "population": r["population"],
+            "region": r["region"],
+            "flag_emoji": r["flag_emoji"],
+            "flag_url": r["flag_url"],
+            "source": "mledoze+worldbank",
+        }
+        for r in rows
+    ]
+
+
+def get_country_indicators(iso3: str) -> Dict[str, Any]:
+    """Return World Bank GDP, internet users %, and population density (cached 7 days in SQLite)."""
+    code = (iso3 or "").upper().strip()
+    if not code:
+        return {}
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM country_indicators WHERE iso3 = ?", (code,)
+            ).fetchone()
+    if row is not None:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(row["fetched_at"])).total_seconds()
+            if age < _INDICATORS_TTL_S:
+                return {
+                    "gdp_usd": row["gdp_usd"],
+                    "gdp_year": row["gdp_year"],
+                    "internet_pct": row["internet_pct"],
+                    "internet_year": row["internet_year"],
+                    "pop_density": row["pop_density"],
+                    "density_year": row["density_year"],
+                    "source": "worldbank-cached",
+                }
+        except ValueError:
+            pass
+
+    gdp_val, gdp_yr = _fetch_wb_indicator(code, "NY.GDP.MKTP.CD")
+    net_val, net_yr = _fetch_wb_indicator(code, "IT.NET.USER.ZS")
+    den_val, den_yr = _fetch_wb_indicator(code, "EN.POP.DNST")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO country_indicators (
+                    iso3, gdp_usd, gdp_year, internet_pct, internet_year,
+                    pop_density, density_year, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(iso3) DO UPDATE SET
+                    gdp_usd=excluded.gdp_usd,
+                    gdp_year=excluded.gdp_year,
+                    internet_pct=excluded.internet_pct,
+                    internet_year=excluded.internet_year,
+                    pop_density=excluded.pop_density,
+                    density_year=excluded.density_year,
+                    fetched_at=excluded.fetched_at
+                """,
+                (code, gdp_val, gdp_yr, net_val, net_yr, den_val, den_yr, now_iso),
+            )
+    return {
+        "gdp_usd": gdp_val,
+        "gdp_year": gdp_yr,
+        "internet_pct": round(net_val, 1) if net_val is not None else None,
+        "internet_year": net_yr,
+        "pop_density": round(den_val, 1) if den_val is not None else None,
+        "density_year": den_yr,
+        "source": "worldbank-live",
+    }
+
+
+def get_country_detail(code_or_name: str, include_indicators: bool = True) -> Optional[Dict[str, Any]]:
+    """Lookup one country by ISO2, ISO3, or name and attach cached World Bank indicators."""
+    query = (code_or_name or "").strip()
+    if not query:
+        return None
+    sync_countries(force=False)
+    upper = query.upper()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM countries WHERE iso2 = ? OR iso3 = ? OR LOWER(name) = LOWER(?) LIMIT 1",
+                (upper, upper, query),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM countries WHERE LOWER(name) LIKE LOWER(?) LIMIT 1",
+                    (f"%{query}%",),
+                ).fetchone()
+    if row is None:
+        return None
+
+    detail: Dict[str, Any] = {
+        "iso2": row["iso2"],
+        "iso3": row["iso3"],
+        "name": row["name"],
+        "official_name": row["official_name"],
+        "capital": row["capital"],
+        "lat": row["lat"],
+        "lon": row["lon"],
+        "population": row["population"],
+        "area_km2": row["area_km2"],
+        "region": row["region"],
+        "subregion": row["subregion"],
+        "un_member": bool(row["un_member"]),
+        "currencies": json.loads(row["currencies_json"] or "[]"),
+        "languages": json.loads(row["languages_json"] or "[]"),
+        "borders": json.loads(row["borders_json"] or "[]"),
+        "flag_emoji": row["flag_emoji"],
+        "flag_url": row["flag_url"],
+        "source": "mledoze+worldbank",
+    }
+    if include_indicators:
+        detail["indicators"] = get_country_indicators(row["iso3"])
+    return detail

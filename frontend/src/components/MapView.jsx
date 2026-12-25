@@ -296,6 +296,8 @@ export default function MapView({
   cables = [],
   hubs = [],
   capitals = [],
+  countries = [],
+  onSelectCountry = null,
   maritime = [],
   cctv = [],
   weatherGrid = [],
@@ -309,6 +311,8 @@ export default function MapView({
   onToggleRuler = null,
   rulerPoints = [],
   highlightCountry = null,
+  dockLeftOffset = 0,
+  dockRightOffset = 0,
 }) {
   const containerRef = useRef(null);
   const globeRef = useRef(null);
@@ -318,6 +322,7 @@ export default function MapView({
   const skinRef = useRef(globeSkin);
   const onMapClickRef = useRef(onMapClick);
   const onSelectCctvRef = useRef(onSelectCctv);
+  const onSelectCountryRef = useRef(onSelectCountry);
   const [autoRotate, setAutoRotate] = React.useState(true);
 
   useEffect(() => {
@@ -331,6 +336,10 @@ export default function MapView({
   useEffect(() => {
     onSelectCctvRef.current = onSelectCctv;
   }, [onSelectCctv]);
+
+  useEffect(() => {
+    onSelectCountryRef.current = onSelectCountry;
+  }, [onSelectCountry]);
 
   // Initialize lively 3D Globe filled with names, radar rings, arcs & orbital grid
   useEffect(() => {
@@ -366,8 +375,8 @@ export default function MapView({
           onMapClickRef.current(lat, lng);
         }
       })
-      // Crisp Google Earth Classic Roboto / Roboto Italic sprites (zero blocky 3D mesh text)
-      .customLayerData(WORLD_LABELS)
+      // Keep globe surface free of floating text labels
+      .customLayerData([])
       .customThreeObject((d) => createEarthLabelSprite(d))
       .customThreeObjectUpdate((obj, d) => {
         Object.assign(
@@ -384,26 +393,31 @@ export default function MapView({
       .pointLabel("label")
       .pointsTransitionDuration(0)
       .pointsMerge(false)
-      // Animated global data arcs
+      .onPointClick((pt) => {
+        if (pt?.countryIso2) {
+          onSelectCountryRef.current?.(pt.countryIso2);
+        }
+      })
+      // Static functional arcs (no moving light pulses)
       .arcStartLat("startLat")
       .arcStartLng("startLng")
       .arcEndLat("endLat")
       .arcEndLng("endLng")
       .arcColor("color")
-      .arcAltitude((d) => d.altitude ?? 0.22)
+      .arcAltitude((d) => d.altitude ?? 0.16)
       .arcStroke((d) => d.stroke ?? 0.6)
-      .arcDashLength((d) => d.dashLen ?? 0.45)
-      .arcDashGap((d) => d.dashGap ?? 0.28)
-      .arcDashAnimateTime((d) => d.speed || 2200)
-      // Animated submarine fiber cables with flowing pulse
+      .arcDashLength(1)
+      .arcDashGap(0)
+      .arcDashAnimateTime(0)
+      // Static submarine fiber cables (no moving light pulses)
       .pathPoints("coords")
       .pathPointLat((pt) => pt[0])
       .pathPointLng((pt) => pt[1])
       .pathColor((d) => d.color || "rgba(56, 189, 248, 0.7)")
       .pathStroke(1.2)
-      .pathDashLength(0.35)
-      .pathDashGap(0.15)
-      .pathDashAnimateTime(4500)
+      .pathDashLength(1)
+      .pathDashGap(0)
+      .pathDashAnimateTime(0)
       .pathLabel((d) => d.name)
       .pathTransitionDuration(0)
       // Solar terminator night hemisphere polygon
@@ -412,14 +426,8 @@ export default function MapView({
       .polygonStrokeColor(() => "rgba(56, 189, 248, 0.4)")
       .polygonAltitude(0.003)
       .polygonsTransitionDuration(0)
-      // Live expanding radar pulse rings
-      .ringsData(AMBIENT_HUB_RINGS)
-      .ringLat("lat")
-      .ringLng("lng")
-      .ringColor("color")
-      .ringMaxRadius("maxR")
-      .ringPropagationSpeed("speed")
-      .ringRepeatPeriod("period")
+      // No pulsing radar light rings
+      .ringsData([])
       // Minimal HTML markers (predictions, actual pin, satellites)
       .htmlElementsData([])
       .htmlLat("lat")
@@ -457,6 +465,7 @@ export default function MapView({
     const globeMat = globe.globeMaterial();
     globeMat.bumpScale = 8;
     const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin("anonymous");
     loader.load(
       "https://unpkg.com/three-globe/example/img/earth-water.png",
       (waterTex) => {
@@ -490,7 +499,7 @@ export default function MapView({
     // Translucent drifting 3D cloud layer (lightweight 32x32 sphere)
     const cloudRadius = globe.getGlobeRadius() * 1.011;
     loader.load(
-      "https://unpkg.com/three-globe/example/img/earth-clouds.png",
+      "https://raw.githubusercontent.com/vasturiano/globe.gl/master/example/clouds/clouds.png",
       (cloudsTex) => {
         const clouds = new THREE.Mesh(
           new THREE.SphereGeometry(cloudRadius, 32, 32),
@@ -501,6 +510,7 @@ export default function MapView({
             depthWrite: false,
           })
         );
+        clouds.rotation.y = -Math.PI / 2;
         scene.add(clouds);
         cloudsRef.current = clouds;
         const spinClouds = () => {
@@ -646,32 +656,9 @@ export default function MapView({
     globe.pathsData(cables || []);
   }, [cables]);
 
-  // Combine ambient radar rings + scan heatmap rings + #1 prediction ring
+  // Keep pulsing radar light rings disabled
   useEffect(() => {
-    const globe = globeRef.current;
-    if (!globe) return;
-    const rings = [...AMBIENT_HUB_RINGS];
-    (heatmapPoints || []).forEach((pt) => {
-      rings.push({
-        lat: pt.lat,
-        lng: pt.lon,
-        maxR: 6.0,
-        speed: 2.4,
-        period: 1000,
-        color: () => "rgba(16, 185, 129, 0.9)",
-      });
-    });
-    if (predictions.length > 0) {
-      rings.push({
-        lat: predictions[0].lat,
-        lng: predictions[0].lon,
-        maxR: 7.5,
-        speed: 2.8,
-        period: 900,
-        color: () => "#38bdf8",
-      });
-    }
-    globe.ringsData(rings);
+    globeRef.current?.ringsData([]);
   }, [heatmapPoints, predictions]);
 
   // Update GPU points, HTML markers, labels (including live predicted place/capitals), and animated arcs
@@ -719,38 +706,8 @@ export default function MapView({
     });
     globe.htmlElementsData(markers);
 
-    // Extra dynamic labels for toggled capitals, hubs, or maritime chokepoints
-    const dynamicLabels = [...WORLD_LABELS];
-    capitals.forEach((c) => {
-      if (!WORLD_LABELS.some((l) => l.text === c.city.toUpperCase())) {
-        dynamicLabels.push({
-          text: c.city.toUpperCase(),
-          lat: c.lat,
-          lng: c.lon,
-          size: 0.44,
-          color: "#f4f4f5",
-        });
-      }
-    });
-    hubs.forEach((h) => {
-      dynamicLabels.push({
-        text: h.name.split("—")[0].trim(),
-        lat: h.lat,
-        lng: h.lon,
-        size: 0.34,
-        color: h.kind === "port" ? "#2dd4bf" : "#7dd3fc",
-      });
-    });
-    maritime.forEach((m) => {
-      dynamicLabels.push({
-        text: m.name.toUpperCase(),
-        lat: m.lat,
-        lng: m.lon,
-        size: 0.34,
-        color: "#2dd4bf",
-      });
-    });
-    globe.customLayerData(dynamicLabels);
+    // Keep globe surface clean with no floating country/city/place text labels
+    globe.customLayerData([]);
 
     const gpuPoints = predictions.map((p) => ({
       lat: p.lat,
@@ -780,7 +737,7 @@ export default function MapView({
         altitude: 0.035,
         radius: 0.14,
         color: "#7dd3fc",
-        label: `✈ ${fl.callsign} (${fl.country}) · ${fl.altitude_m}m`,
+        label: `✈ ${fl.callsign} · ${fl.altitude_m}m`,
       });
     });
 
@@ -824,7 +781,21 @@ export default function MapView({
         altitude: 0.04,
         radius: 0.2,
         color: "#f4f4f5",
-        label: `★ ${c.city}, ${c.country}`,
+        label: `★ ${c.city}`,
+      });
+    });
+
+    countries.forEach((c) => {
+      const pop = Number(c.population) || 100000;
+      const radius = Math.min(0.42, Math.max(0.16, 0.08 + Math.log10(Math.max(1000, pop)) * 0.032));
+      gpuPoints.push({
+        lat: c.lat,
+        lng: c.lon,
+        altitude: 0.015,
+        radius,
+        color: "#a78bfa",
+        countryIso2: c.iso2,
+        label: `${c.flag_emoji || "●"} ${c.capital || "Click to inspect"}`,
       });
     });
 
@@ -863,13 +834,22 @@ export default function MapView({
       });
     });
 
+    // Static scan heatmap markers (replaces pulsing rings)
+    (heatmapPoints || []).forEach((pt) => {
+      gpuPoints.push({
+        lat: pt.lat,
+        lng: pt.lon,
+        altitude: 0.04,
+        radius: 0.34,
+        color: "#10b981",
+        label: `Saved scan: ${pt.lat.toFixed(3)}, ${pt.lon.toFixed(3)}`,
+      });
+    });
+
     globe.pointsData(gpuPoints);
 
-    const arcs = AMBIENT_ORBITS.map((a, idx) => ({
-      ...a,
-      altitude: 0.16 + (idx % 3) * 0.08,
-      speed: 1700 + (idx % 4) * 450,
-    }));
+    // Only functional arcs (actual error line, confidence links, wind vectors, ruler) — no ambient moving lights
+    const arcs = [];
 
     if (actual && predictions.length > 0) {
       arcs.push({
@@ -953,6 +933,7 @@ export default function MapView({
     news,
     hubs,
     capitals,
+    countries,
     maritime,
     cctv,
     weatherGrid,
@@ -1000,8 +981,12 @@ export default function MapView({
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Minimal horizontal zoom dock — positioned cleanly left of the right layer deck (zero clipping) */}
-      <div className="fixed bottom-4 left-1/2 z-[1000] flex -translate-x-1/2 flex-row overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/90 shadow-lg">
+      {/* Minimal horizontal zoom dock — centered in open globe area between drawer & right deck */}
+      <div
+        style={{ left: dockLeftOffset, right: dockRightOffset }}
+        className="pointer-events-none fixed bottom-4 z-[1000] flex justify-center transition-[left,right] duration-300"
+      >
+        <div className="pointer-events-auto flex flex-row overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/95 shadow-lg">
         <button
           type="button"
           onClick={() => zoomBy(0.68)}
@@ -1052,6 +1037,7 @@ export default function MapView({
         >
           <RotateCcw className="h-3.5 w-3.5" />
         </button>
+        </div>
       </div>
     </div>
   );

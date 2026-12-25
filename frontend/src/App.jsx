@@ -49,6 +49,7 @@ import RightLayersDeck from "./components/RightLayersDeck.jsx";
 import SpaceBackdrop from "./components/SpaceBackdrop.jsx";
 import {
   fetchCountryBorder,
+  fetchCountryIntelLive,
   fetchLayerLive,
   fetchPointIntelLive,
   fetchRainRadarFrames,
@@ -57,13 +58,9 @@ import {
   searchPlaceLive,
   setApiBase,
 } from "./utils/liveFeeds.js";
-import ClickSpark from "./components/reactbits/ClickSpark.jsx";
 import DecryptedText from "./components/reactbits/DecryptedText.jsx";
-import ShinyText from "./components/reactbits/ShinyText.jsx";
 import SpotlightCard from "./components/reactbits/SpotlightCard.jsx";
 import CountUp from "./components/reactbits/CountUp.jsx";
-import StarBorder from "./components/reactbits/StarBorder.jsx";
-import Particles from "./components/reactbits/Particles.jsx";
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0088;
@@ -88,6 +85,15 @@ function formatUtc(date) {
   return date.toISOString().slice(11, 19) + " UTC";
 }
 
+function formatCompact(n) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "—";
+  if (n >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
 const HISTORY_KEY = "geo_detector_history_v1";
 
 const VALID_URL_LAYERS = [
@@ -96,6 +102,7 @@ const VALID_URL_LAYERS = [
   "earthquakes",
   "news",
   "cctv",
+  "countries",
   "satellites",
   "maritime",
   "cables",
@@ -117,6 +124,7 @@ const PRESET_MAP = {
     "earthquakes",
     "news",
     "cctv",
+    "countries",
     "satellites",
     "maritime",
     "cables",
@@ -155,6 +163,7 @@ export default function App() {
     wildfires: false,
     news: false,
     cctv: false,
+    countries: false,
     maritime: false,
     cables: false,
     hubs: false,
@@ -172,6 +181,7 @@ export default function App() {
     wildfires: [],
     news: [],
     cctv: [],
+    countries: [],
     maritime: [],
     cables: [],
     hubs: [],
@@ -189,6 +199,8 @@ export default function App() {
   const [liveNewsLoading, setLiveNewsLoading] = useState(false);
   const [urlHydrated, setUrlHydrated] = useState(false);
   const [pointIntel, setPointIntel] = useState(null);
+  const [countryIntel, setCountryIntel] = useState(null);
+  const [countryIntelLoading, setCountryIntelLoading] = useState(false);
   const [ocrText, setOcrText] = useState([]);
   const [flyTarget, setFlyTarget] = useState(null);
   const [highlightCountry, setHighlightCountry] = useState(null);
@@ -456,6 +468,33 @@ export default function App() {
         .catch(() => {});
     },
     [predictions, pushLog, rulerMode]
+  );
+
+  const inspectCountry = useCallback(
+    async (codeOrName) => {
+      if (!codeOrName) return;
+      setCountryIntelLoading(true);
+      setActiveTab("locate");
+      setDrawerOpen(true);
+      try {
+        const info = await fetchCountryIntelLive(codeOrName, layerData);
+        if (info) {
+          setCountryIntel(info);
+          setFlyTarget({ lat: info.lat, lng: info.lon, altitude: 0.92, ts: Date.now() });
+          pushLog(`Country Intel: ${info.name} (${info.iso2})`);
+          fetchCountryBorder(info.name)
+            .then((feat) => {
+              if (feat) setHighlightCountry(feat);
+            })
+            .catch(() => {});
+        }
+      } catch {
+        pushLog(`Warning: could not load country '${codeOrName}'`);
+      } finally {
+        setCountryIntelLoading(false);
+      }
+    },
+    [layerData, pushLog]
   );
 
   const handleSearchSubmit = async (e) => {
@@ -860,8 +899,7 @@ export default function App() {
       : null;
 
   return (
-    <ClickSpark sparkColor="#38bdf8" sparkSize={8} sparkRadius={18} sparkCount={8}>
-      <div className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
+    <div className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
       <AnimatePresence>
         {showIntro && (
           <IntroSplash key="intro" onFinish={() => setShowIntro(false)} />
@@ -888,6 +926,8 @@ export default function App() {
         cables={activeLayers.cables ? layerData.cables : []}
         hubs={activeLayers.hubs ? layerData.hubs : []}
         capitals={activeLayers.capitals ? layerData.capitals : []}
+        countries={activeLayers.countries ? layerData.countries : []}
+        onSelectCountry={(iso2) => inspectCountry(iso2)}
         maritime={activeLayers.maritime ? layerData.maritime : []}
         cctv={activeLayers.cctv ? layerData.cctv : []}
         weatherGrid={activeLayers.weather_grid ? layerData.weather_grid : []}
@@ -904,51 +944,123 @@ export default function App() {
         }}
         rulerPoints={rulerPoints}
         highlightCountry={highlightCountry}
+        dockLeftOffset={drawerOpen ? 392 : 52}
+        dockRightOffset={showRightDeck ? 284 : 0}
       />
       </div>
 
-      {/* Distance Ruler Floating Result Pill */}
-      <AnimatePresence>
-        {(rulerMode || rulerPoints.length === 2) && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            className={`fixed left-1/2 z-[1000] flex -translate-x-1/2 items-center gap-2 rounded-lg border border-amber-500/40 bg-zinc-950/95 px-3 py-1.5 font-mono text-[11px] text-amber-200 shadow-xl ${
-              activeLayers.rainRadar && rainFrames.length > 0 ? "bottom-28" : "bottom-16"
-            }`}
-          >
-            <Ruler className="h-3.5 w-3.5 text-amber-400" />
-            {rulerPoints.length === 0 && "Click point A on the globe"}
-            {rulerPoints.length === 1 && "Now click point B to measure"}
-            {rulerPoints.length === 2 && (() => {
-              const km = haversineKm(
-                rulerPoints[0].lat,
-                rulerPoints[0].lon,
-                rulerPoints[1].lat,
-                rulerPoints[1].lon
-              );
-              return (
-                <>
-                  <strong>{km.toFixed(1)} km</strong>
-                  <span className="text-zinc-500">·</span>
-                  <span>{(km * 0.621371).toFixed(1)} mi</span>
-                </>
-              );
-            })()}
-            <button
-              type="button"
-              onClick={() => {
-                setRulerPoints([]);
-                setRulerMode(false);
-              }}
-              className="ml-1 rounded px-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+      {/* Centered bottom stack for Ruler, Rain Radar scrubber, and Wind Legend (stays inside open globe lane) */}
+      <div
+        style={{
+          left: drawerOpen ? 392 : 52,
+          right: showRightDeck ? 284 : 0,
+        }}
+        className="pointer-events-none fixed bottom-16 z-[1000] flex flex-col items-center gap-2 px-2 transition-[left,right] duration-300"
+      >
+        <AnimatePresence>
+          {(rulerMode || rulerPoints.length === 2) && (
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 12 }}
+              className="pointer-events-auto flex items-center gap-2 rounded-lg border border-amber-500/40 bg-zinc-950/95 px-3 py-1.5 font-mono text-[11px] text-amber-200 shadow-xl"
             >
-              ×
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+              <Ruler className="h-3.5 w-3.5 text-amber-400" />
+              {rulerPoints.length === 0 && "Click point A on the globe"}
+              {rulerPoints.length === 1 && "Now click point B to measure"}
+              {rulerPoints.length === 2 && (() => {
+                const km = haversineKm(
+                  rulerPoints[0].lat,
+                  rulerPoints[0].lon,
+                  rulerPoints[1].lat,
+                  rulerPoints[1].lon
+                );
+                return (
+                  <>
+                    <strong>{km.toFixed(1)} km</strong>
+                    <span className="text-zinc-500">·</span>
+                    <span>{(km * 0.621371).toFixed(1)} mi</span>
+                  </>
+                );
+              })()}
+              <button
+                type="button"
+                onClick={() => {
+                  setRulerPoints([]);
+                  setRulerMode(false);
+                }}
+                className="ml-1 rounded px-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                ×
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {activeLayers.weather_grid && (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/95 px-2.5 py-1 font-mono text-[10px] text-zinc-300 shadow-lg"
+            >
+              <span className="text-zinc-500">WIND</span>
+              <span className="flex items-center gap-1 whitespace-nowrap">
+                <span className="h-1.5 w-2.5 rounded-full bg-sky-400" />
+                &lt;15
+              </span>
+              <span className="flex items-center gap-1 whitespace-nowrap">
+                <span className="h-1.5 w-2.5 rounded-full bg-emerald-400" />
+                15–30
+              </span>
+              <span className="flex items-center gap-1 whitespace-nowrap">
+                <span className="h-1.5 w-2.5 rounded-full bg-amber-400" />
+                &gt;30 km/h
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {activeLayers.rainRadar && rainFrames.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 12 }}
+              className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2 rounded-xl border border-blue-500/35 bg-zinc-950/95 px-2.5 py-1.5 shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setRainPlaying((v) => !v)}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-700 bg-zinc-900 text-sky-300 transition hover:border-sky-500/60 hover:text-white"
+                title={rainPlaying ? "Pause radar loop" : "Play radar loop"}
+              >
+                {rainPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              </button>
+              <input
+                type="range"
+                min="0"
+                max={Math.max(0, rainFrames.length - 1)}
+                value={Math.min(rainIndex, Math.max(0, rainFrames.length - 1))}
+                onChange={(e) => {
+                  setRainPlaying(false);
+                  setRainIndex(Number(e.target.value));
+                }}
+                className="w-24 accent-blue-400 sm:w-32"
+              />
+              <span className="whitespace-nowrap font-mono text-[10px] text-zinc-200">
+                {activeRainFrame?.time
+                  ? new Date(activeRainFrame.time * 1000).toISOString().slice(11, 16) + " UTC"
+                  : "--:-- UTC"}
+              </span>
+              <span className="whitespace-nowrap rounded bg-blue-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-300">
+                RAIN
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
 
       {/* Global Search Modal (Ctrl+K) */}
       <AnimatePresence>
@@ -1029,73 +1141,6 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Rain Radar Timeline Scrubber (shown when Rain Radar layer is active) */}
-      <AnimatePresence>
-        {activeLayers.rainRadar && rainFrames.length > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            className="fixed bottom-16 left-1/2 z-[1000] flex -translate-x-1/2 items-center gap-2.5 rounded-xl border border-blue-500/35 bg-zinc-950/92 px-3 py-2 shadow-2xl"
-          >
-            <button
-              type="button"
-              onClick={() => setRainPlaying((v) => !v)}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-sky-300 transition hover:border-sky-500/60 hover:text-white"
-              title={rainPlaying ? "Pause radar loop" : "Play radar loop"}
-            >
-              {rainPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            </button>
-            <input
-              type="range"
-              min="0"
-              max={Math.max(0, rainFrames.length - 1)}
-              value={Math.min(rainIndex, Math.max(0, rainFrames.length - 1))}
-              onChange={(e) => {
-                setRainPlaying(false);
-                setRainIndex(Number(e.target.value));
-              }}
-              className="w-36 accent-blue-400"
-            />
-            <span className="font-mono text-[10px] text-zinc-200 whitespace-nowrap">
-              {activeRainFrame?.time
-                ? new Date(activeRainFrame.time * 1000).toISOString().slice(11, 16) + " UTC"
-                : "--:-- UTC"}
-            </span>
-            <span className="rounded bg-blue-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-300">
-              RAIN RADAR
-            </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Wind Speed Legend (shown when Wind Vectors layer is active) */}
-      <AnimatePresence>
-        {activeLayers.weather_grid && (
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            style={{ left: drawerOpen ? 408 : 68 }}
-            className="pointer-events-none fixed bottom-12 z-[1000] hidden items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg md:flex"
-          >
-            <span className="text-zinc-500">WIND</span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-3 rounded-full bg-sky-400" />
-              &lt;15
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-3 rounded-full bg-emerald-400" />
-              15–30
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-3 rounded-full bg-amber-400" />
-              &gt;30 km/h
-            </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* CCTV Preview Modal */}
       <AnimatePresence>
         {selectedCctv && (
@@ -1111,7 +1156,7 @@ export default function App() {
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 8 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm overflow-hidden rounded-2xl border border-emerald-500/35 bg-zinc-950/96 p-4 shadow-2xl"
+              className="w-full max-w-sm overflow-hidden rounded-2xl border border-emerald-500/35 bg-zinc-950/95 p-4 shadow-2xl"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1266,26 +1311,6 @@ export default function App() {
             transition={{ type: "spring", stiffness: 320, damping: 32 }}
             className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col overflow-hidden border-r border-zinc-800 bg-zinc-950/95"
           >
-            {/* Subtle React Bits Particles backdrop inside drawer (constellation + live drift) */}
-            <div className="pointer-events-none absolute inset-0 z-0 opacity-55">
-              <Particles
-                particleColors={["#ffffff", "#38bdf8", "#10b981"]}
-                particleCount={95}
-                particleSpread={10}
-                speed={0.14}
-                particleBaseSize={85}
-                glow={0.55}
-                twinkle={0.45}
-                connections
-                connectionDistance={90}
-                drift="up"
-                driftSpeed={0.35}
-                moveParticlesOnHover
-                hoverEffect="parallax"
-                pixelRatio={1}
-              />
-            </div>
-
             {/* Drawer Header */}
             <div className="relative z-10 flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
               <div className="flex items-center gap-2">
@@ -1430,29 +1455,27 @@ export default function App() {
                       />
                     </div>
 
-                    {/* Primary CTA wrapped in React Bits StarBorder */}
-                    <StarBorder color="#38bdf8" speed="4.5s">
-                      <motion.button
-                        whileHover={{ scale: 1.01 }}
-                        whileTap={{ scale: 0.98 }}
-                        type="button"
-                        onClick={handlePredict}
-                        disabled={loading}
-                        className="flex w-full items-center justify-center gap-2 rounded-[7px] bg-zinc-950 py-2.5 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-900 disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {loading ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                            <ShinyText text="Analyzing image..." speed={2.2} />
-                          </>
-                        ) : (
-                          <>
-                            <Crosshair className="h-3.5 w-3.5 text-sky-400" />
-                            <ShinyText text="Locate Photo" speed={3.8} />
-                          </>
-                        )}
-                      </motion.button>
-                    </StarBorder>
+                    {/* Primary Locate CTA (static border, no moving light sweep) */}
+                    <motion.button
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={handlePredict}
+                      disabled={loading}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-sky-500/45 bg-zinc-900 py-2.5 text-xs font-semibold text-zinc-100 transition hover:border-sky-400 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {loading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                          <span>Analyzing image...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Crosshair className="h-3.5 w-3.5 text-sky-400" />
+                          <span>Locate Photo</span>
+                        </>
+                      )}
+                    </motion.button>
 
                     {/* KPI strip with SpotlightCard & CountUp */}
                     <div className="grid grid-cols-3 gap-2">
@@ -1812,7 +1835,202 @@ export default function App() {
                               {shareCopied ? "Copied!" : "Share Pin"}
                             </button>
                           </div>
+                          {pointIntel.capital?.country && (
+                            <button
+                              type="button"
+                              onClick={() => inspectCountry(pointIntel.capital.country)}
+                              className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded border border-violet-500/40 bg-violet-500/10 py-1.5 text-[10px] font-medium text-violet-200 transition hover:bg-violet-500/20"
+                            >
+                              <Globe className="h-3 w-3" />
+                              Inspect {pointIntel.capital.country} Intel
+                            </button>
+                          )}
                         </div>
+                      </motion.div>
+                    )}
+
+                    {/* All-Countries Intel Card (World Bank indicators + cross-filtered live activity) */}
+                    {(countryIntelLoading || countryIntel) && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-xl border border-violet-500/35 bg-zinc-900/70 p-3"
+                      >
+                        {countryIntelLoading && !countryIntel ? (
+                          <div className="flex items-center justify-center gap-2 py-4 text-xs text-zinc-400">
+                            <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+                            Loading country profile &amp; World Bank stats...
+                          </div>
+                        ) : countryIntel && (
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {countryIntel.flag_url ? (
+                                  <img
+                                    src={countryIntel.flag_url}
+                                    alt={countryIntel.name}
+                                    className="h-6 w-9 shrink-0 rounded border border-zinc-700 object-cover"
+                                  />
+                                ) : (
+                                  <span className="text-xl">{countryIntel.flag_emoji}</span>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="truncate text-sm font-semibold text-zinc-100">
+                                    {countryIntel.name}
+                                  </div>
+                                  <div className="truncate font-mono text-[10px] text-zinc-400">
+                                    {countryIntel.subregion || countryIntel.region} · {countryIntel.iso2}/{countryIntel.iso3}
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setCountryIntel(null)}
+                                className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+                              <div className="rounded bg-zinc-950/75 px-2 py-1">
+                                <span className="text-zinc-500">CAP </span>
+                                <span className="text-zinc-200">{countryIntel.capital || "—"}</span>
+                              </div>
+                              <div className="rounded bg-zinc-950/75 px-2 py-1">
+                                <span className="text-zinc-500">POP </span>
+                                <span className="text-zinc-200">{formatCompact(countryIntel.population)}</span>
+                              </div>
+                              <div className="rounded bg-zinc-950/75 px-2 py-1">
+                                <span className="text-zinc-500">GDP </span>
+                                <span className="text-emerald-300">
+                                  {countryIntel.indicators?.gdp_usd
+                                    ? `$${formatCompact(countryIntel.indicators.gdp_usd)}`
+                                    : "—"}
+                                </span>
+                              </div>
+                              <div className="rounded bg-zinc-950/75 px-2 py-1">
+                                <span className="text-zinc-500">NET </span>
+                                <span className="text-sky-300">
+                                  {countryIntel.indicators?.internet_pct != null
+                                    ? `${countryIntel.indicators.internet_pct}%`
+                                    : "—"}
+                                </span>
+                              </div>
+                              <div className="rounded bg-zinc-950/75 px-2 py-1">
+                                <span className="text-zinc-500">AREA </span>
+                                <span className="text-zinc-200">
+                                  {countryIntel.area_km2
+                                    ? `${Math.round(countryIntel.area_km2).toLocaleString()} km²`
+                                    : "—"}
+                                </span>
+                              </div>
+                              <div className="rounded bg-zinc-950/75 px-2 py-1">
+                                <span className="text-zinc-500">DENS </span>
+                                <span className="text-zinc-200">
+                                  {countryIntel.indicators?.pop_density != null
+                                    ? `${countryIntel.indicators.pop_density}/km²`
+                                    : "—"}
+                                </span>
+                              </div>
+                            </div>
+
+                            {countryIntel.currencies?.length > 0 && (
+                              <div className="truncate font-mono text-[10px] text-zinc-400">
+                                <span className="text-zinc-500">CUR </span>
+                                {countryIntel.currencies.slice(0, 2).join(", ")}
+                              </div>
+                            )}
+                            {countryIntel.languages?.length > 0 && (
+                              <div className="truncate font-mono text-[10px] text-zinc-400">
+                                <span className="text-zinc-500">LANG </span>
+                                {countryIntel.languages.slice(0, 4).join(", ")}
+                              </div>
+                            )}
+
+                            {countryIntel.weather && (
+                              <div className="grid grid-cols-3 gap-1 font-mono text-[10px]">
+                                <div className="rounded bg-zinc-950/75 px-1.5 py-1 text-center">
+                                  <span className="text-zinc-500">TEMP </span>
+                                  {countryIntel.weather.temp_c}°C
+                                </div>
+                                <div className="rounded bg-zinc-950/75 px-1.5 py-1 text-center">
+                                  <span className="text-zinc-500">WIND </span>
+                                  {countryIntel.weather.wind_kmh}
+                                </div>
+                                <div className="rounded bg-zinc-950/75 px-1.5 py-1 text-center">
+                                  <span className="text-zinc-500">RAIN </span>
+                                  {countryIntel.weather.precip_mm}mm
+                                </div>
+                              </div>
+                            )}
+
+                            {countryIntel.activity && (
+                              <div className="space-y-1.5 border-t border-zinc-800/80 pt-2">
+                                <div className="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+                                  Nearby Live Activity
+                                </div>
+                                <div className="grid grid-cols-4 gap-1 text-center font-mono text-[10px]">
+                                  <div className="rounded bg-zinc-950/75 py-1 text-amber-300">
+                                    {countryIntel.activity.earthquakes_count ?? 0}
+                                    <div className="text-[8px] text-zinc-500">QUAKES</div>
+                                  </div>
+                                  <div className="rounded bg-zinc-950/75 py-1 text-red-400">
+                                    {countryIntel.activity.wildfires_count ?? 0}
+                                    <div className="text-[8px] text-zinc-500">EVENTS</div>
+                                  </div>
+                                  <div className="rounded bg-zinc-950/75 py-1 text-sky-300">
+                                    {countryIntel.activity.flights_count ?? 0}
+                                    <div className="text-[8px] text-zinc-500">FLIGHTS</div>
+                                  </div>
+                                  <div className="rounded bg-zinc-950/75 py-1 text-purple-300">
+                                    {countryIntel.activity.news_count ?? 0}
+                                    <div className="text-[8px] text-zinc-500">NEWS</div>
+                                  </div>
+                                </div>
+                                {countryIntel.activity.news?.length > 0 && (
+                                  <div className="space-y-1 pt-0.5">
+                                    {countryIntel.activity.news.slice(0, 2).map((n, i) => (
+                                      <button
+                                        key={i}
+                                        type="button"
+                                        onClick={() => {
+                                          if (n.lat != null && n.lon != null) {
+                                            setFlyTarget({
+                                              lat: n.lat,
+                                              lng: n.lon,
+                                              altitude: 0.5,
+                                              ts: Date.now(),
+                                            });
+                                          }
+                                        }}
+                                        className="block w-full truncate rounded border border-zinc-800/80 bg-zinc-950/60 px-2 py-1 text-left text-[10px] text-zinc-300 transition hover:border-purple-500/40 hover:text-white"
+                                        title={n.title}
+                                      >
+                                        {n.title}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                                {countryIntel.activity.cctv?.[0] && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedCctv(countryIntel.activity.cctv[0])}
+                                    className="flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 py-1 text-[10px] text-emerald-300 transition hover:bg-emerald-500/20"
+                                  >
+                                    <Video className="h-3 w-3" />
+                                    Cam: {countryIntel.activity.cctv[0].name}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="font-mono text-[9px] text-zinc-500">
+                              Source: {countryIntel.source}
+                              {countryIntel.indicators?.gdp_year ? ` · GDP ${countryIntel.indicators.gdp_year}` : ""}
+                            </div>
+                          </div>
+                        )}
                       </motion.div>
                     )}
 
@@ -2326,14 +2544,8 @@ export default function App() {
         className="pointer-events-none fixed top-3 right-3 z-[1000] flex items-center gap-2"
       >
         <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs shadow-lg">
-          <motion.span
-            animate={{ opacity: [1, 0.35, 1] }}
-            transition={{ duration: 2, repeat: Infinity }}
-            className="h-1.5 w-1.5 rounded-full bg-emerald-400"
-          />
-          <span className="font-semibold text-zinc-100">
-            <ShinyText text="GeoDetector" speed={3.6} />
-          </span>
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span className="font-semibold text-zinc-100">GeoDetector</span>
           {device && (
             <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 ring-1 ring-zinc-800">
               {gpuName ? `${device} · ${gpuName}` : device}
@@ -2401,21 +2613,20 @@ export default function App() {
             )}
           </motion.button>
 
-          <div className="pointer-events-auto rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-[11px] text-zinc-400 shadow-lg">
+          <div className="pointer-events-auto shrink-0 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950/95 px-2.5 py-1.5 font-mono text-[11px] text-zinc-400 shadow-lg">
             {clock}
           </div>
         </div>
       </motion.div>
 
-      {/* Subtle bottom-left interaction hint */}
+      {/* Subtle bottom-left interaction hint (only on wide screens so it never crowds the zoom dock) */}
       <motion.div
         animate={{ left: drawerOpen ? 408 : 68 }}
         transition={{ type: "spring", stiffness: 320, damping: 32 }}
-        className="pointer-events-none fixed bottom-4 z-[1000] hidden rounded-md border border-zinc-800 bg-zinc-950/85 px-2.5 py-1 font-mono text-[10px] text-zinc-500 md:block"
+        className="pointer-events-none fixed bottom-4 z-[1000] hidden whitespace-nowrap rounded-md border border-zinc-800 bg-zinc-950/90 px-2.5 py-1 font-mono text-[10px] text-zinc-500 2xl:block"
       >
         Click globe to drop actual pin · Ctrl+V to paste image
       </motion.div>
     </div>
-    </ClickSpark>
   );
 }
