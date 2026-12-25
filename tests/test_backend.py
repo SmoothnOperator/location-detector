@@ -248,5 +248,162 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
 
 
+class TestPhase1FusionAndStreaming(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_vlm_fusion_schema_and_graceful_fallback(self):
+        import asyncio
+        import vlm_utils
+
+        # Parse valid strict JSON wrapped in markdown fences
+        raw = """```json
+        {
+          "selected_rank": 2,
+          "refined_lat": 19.076,
+          "refined_lon": 72.8777,
+          "confidence_tier": "High",
+          "evidence_clues": ["BEST bus livery", "Devanagari signage", "Coastal humidity haze"],
+          "ocr_match_summary": "Sign reading 'MUMBAI' confirmed rank #2 candidate."
+        }
+        ```"""
+        parsed = vlm_utils.parse_fusion_json(raw, num_candidates=5)
+        self.assertEqual(parsed.selected_rank, 2)
+        self.assertAlmostEqual(parsed.refined_lat, 19.076, places=3)
+        self.assertEqual(len(parsed.evidence_clues), 3)
+
+        # Graceful fallback when VLM_API_KEY is unset
+        prev = os.environ.pop("VLM_API_KEY", None)
+        try:
+            res = asyncio.run(
+                vlm_utils.fuse_evidence(
+                    Path("nonexistent.jpg"),
+                    [{"rank": 1, "lat": 28.61, "lon": 77.21, "probability": 0.9}],
+                    [],
+                )
+            )
+            self.assertIsNone(res)
+        finally:
+            if prev is not None:
+                os.environ["VLM_API_KEY"] = prev
+
+    def test_sqlite_reasoning_json_roundtrip(self):
+        from contextlib import closing
+
+        bd.init_db()
+        reasoning = {
+            "selected_rank": 1,
+            "refined_lat": 28.61,
+            "refined_lon": 77.21,
+            "confidence_tier": "High",
+            "evidence_clues": ["Red sandstone facade"],
+            "ocr_match_summary": "Matched sign.",
+        }
+        sid = bd.record_scan(
+            source_name="reasoning_test.jpg",
+            region="world",
+            device="cpu",
+            place_name="New Delhi",
+            predictions=[{"rank": 1, "lat": 28.61, "lon": 77.21, "probability": 0.85}],
+            error_km=1.2,
+            accuracy_tier="City",
+            exif_info={"resolution": "64x64"},
+            reasoning=reasoning,
+        )
+        try:
+            scans = bd.list_scans(limit=10)
+            match = next(s for s in scans if s["id"] == sid)
+            self.assertEqual(match["reasoning"]["confidence_tier"], "High")
+            self.assertEqual(match["reasoning"]["evidence_clues"], ["Red sandstone facade"])
+        finally:
+            with bd._DB_LOCK:
+                with closing(bd._connect()) as conn, conn:
+                    conn.execute("DELETE FROM scans WHERE id = ?", (sid,))
+
+    def test_predict_stream_sse_framing(self):
+        import io
+        from unittest.mock import patch
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), color=(120, 180, 220)).save(buf, format="JPEG")
+        img_bytes = buf.getvalue()
+
+        class FakePredictor:
+            device = "cpu"
+
+            def predict(self, _path, top_k=5):
+                return [(28.6139, 77.2090, 0.88), (19.0760, 72.8777, 0.12)][:top_k]
+
+        with patch.object(server, "get_predictor", return_value=FakePredictor()), \
+             patch.object(server, "_reverse_geocode", return_value="New Delhi, India"), \
+             patch.object(server, "get_nearby_landmarks", return_value=[{"name": "India Gate", "kind": "monument", "lat": 28.61, "lon": 77.23}]), \
+             patch.object(server, "extract_ocr_clues_with_conf", return_value=[{"text": "DELHI", "confidence": 0.91}]), \
+             patch.object(server, "fuse_evidence", return_value={"selected_rank": 1, "refined_lat": 28.6139, "refined_lon": 77.209, "confidence_tier": "High", "evidence_clues": ["OCR DEL"], "ocr_match_summary": "Matched Delhi"}):
+            res = self.client.post(
+                "/api/predict/stream",
+                files={"file": ("test.jpg", img_bytes, "image/jpeg")},
+                data={"region": "world", "top_k": "2"},
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("text/event-stream", res.headers.get("content-type", ""))
+        body = res.text
+        self.assertIn("event: stage", body)
+        self.assertIn('"step": "geoclip"', body)
+        self.assertIn("event: result", body)
+        self.assertIn("New Delhi, India", body)
+        # Clean up persisted scan row
+        import json
+        from contextlib import closing
+        result_line = body.split("event: result\ndata: ")[1].split("\n\n")[0]
+        sid = json.loads(result_line).get("scan_id")
+        if sid:
+            with bd._DB_LOCK:
+                with closing(bd._connect()) as conn, conn:
+                    conn.execute("DELETE FROM scans WHERE id = ?", (sid,))
+
+    def test_verify_imagery_esri_and_mapillary_bbox(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status = MagicMock()
+        fake_resp.json.return_value = {
+            "data": [
+                {
+                    "id": "12345",
+                    "thumb_1024_url": "https://scontent.example.com/12345.jpg",
+                    "captured_at": 1700000000000,
+                    "compass_angle": 182.5,
+                    "geometry": {"coordinates": [77.209, 28.614]},
+                }
+            ]
+        }
+        fake_client = AsyncMock()
+        fake_client.__aenter__.return_value = fake_client
+        fake_client.__aexit__.return_value = None
+        fake_client.get.return_value = fake_resp
+
+        prev_tok = os.environ.get("MAPILLARY_TOKEN")
+        os.environ["MAPILLARY_TOKEN"] = "test-token"
+        try:
+            with patch.object(server.httpx, "AsyncClient", return_value=fake_client):
+                res = self.client.get("/api/verify-imagery?lat=28.6139&lon=77.2090&radius_m=250")
+        finally:
+            if prev_tok is None:
+                os.environ.pop("MAPILLARY_TOKEN", None)
+            else:
+                os.environ["MAPILLARY_TOKEN"] = prev_tok
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["esri_tile"]["z"], 17)
+        self.assertIn("/tile/17/", body["esri_tile"]["url"])
+        self.assertTrue(body["mapillary_configured"])
+        self.assertEqual(len(body["mapillary_images"]), 1)
+        self.assertEqual(body["mapillary_images"][0]["id"], "12345")
+        _, call_kwargs = fake_client.get.call_args
+        self.assertIn("bbox", call_kwargs["params"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

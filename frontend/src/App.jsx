@@ -138,6 +138,36 @@ const PRESET_MAP = {
   clear: [],
 };
 
+function latLonToTile(lat, lon, zoom = 17) {
+  const latClamped = Math.max(-85.05112878, Math.min(85.05112878, Number(lat)));
+  const lonClamped = Math.max(-180, Math.min(180, Number(lon)));
+  const n = 1 << zoom;
+  const x = Math.max(0, Math.min(n - 1, Math.floor(((lonClamped + 180) / 360) * n)));
+  const latRad = (latClamped * Math.PI) / 180;
+  const y = Math.max(
+    0,
+    Math.min(
+      n - 1,
+      Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n)
+    )
+  );
+  return {
+    z: zoom,
+    x,
+    y,
+    url: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${y}/${x}`,
+  };
+}
+
+const PIPELINE_STEPS = [
+  { id: "exif", label: "EXIF" },
+  { id: "geoclip", label: "GeoCLIP" },
+  { id: "ocr", label: "OCR" },
+  { id: "geocode", label: "Geocode" },
+  { id: "landmarks", label: "Landmarks" },
+  { id: "vlm", label: "VLM" },
+];
+
 const springSnappy = { type: "spring", stiffness: 360, damping: 30 };
 
 export default function App() {
@@ -202,6 +232,13 @@ export default function App() {
   const [countryIntel, setCountryIntel] = useState(null);
   const [countryIntelLoading, setCountryIntelLoading] = useState(false);
   const [ocrText, setOcrText] = useState([]);
+  const [reasoning, setReasoning] = useState(null);
+  const [streamStages, setStreamStages] = useState([]);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyData, setVerifyData] = useState(null);
+  const [verifyMode, setVerifyMode] = useState("satellite");
+  const [verifyIdx, setVerifyIdx] = useState(0);
   const [flyTarget, setFlyTarget] = useState(null);
   const [highlightCountry, setHighlightCountry] = useState(null);
 
@@ -589,46 +626,40 @@ export default function App() {
     }
   };
 
-  const handlePredict = async () => {
-    if (!file && !imageUrl.trim()) {
-      setErrorMsg("Upload a photo, paste with Ctrl+V, or enter an image URL.");
-      return;
-    }
-
-    setLoading(true);
-    setErrorMsg("");
-    setSelectedRank(null);
-    pushLog(`Scanning image (Top-${topK}, world)...`);
-
-    const formData = new FormData();
-    if (file) {
-      formData.append("file", file);
-    } else {
-      formData.append("image_url", imageUrl.trim());
-    }
-    formData.append("region", region);
-    formData.append("top_k", String(topK));
-    if (actual) {
-      formData.append("true_lat", String(actual.lat));
-      formData.append("true_lon", String(actual.lon));
-    }
-
+  const openVisualVerify = useCallback(async (lat, lon) => {
+    setVerifyOpen(true);
+    setVerifyLoading(true);
+    setVerifyIdx(0);
+    const fallbackTile = latLonToTile(lat, lon, 17);
+    setVerifyData({
+      lat,
+      lon,
+      esri_tile: fallbackTile,
+      mapillary_configured: false,
+      mapillary_images: [],
+    });
+    setVerifyMode("satellite");
     try {
       const base = getApiBase();
-      const res = await fetch(`${base}/api/predict`, {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) {
-        if (res.status === 404 || res.status === 405) {
-          throw new Error(
-            "Photo AI requires the Python backend (run `python server.py` locally or deploy Dockerfile on Render). All globe layers & weather work 24/7!"
-          );
+      const res = await fetch(
+        `${base}/api/verify-imagery?lat=${Number(lat).toFixed(6)}&lon=${Number(lon).toFixed(6)}`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setVerifyData(data);
+        if (data.mapillary_images && data.mapillary_images.length > 0) {
+          setVerifyMode("mapillary");
         }
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `Server error (${res.status})`);
       }
-      const data = await res.json();
+    } catch {
+      // Keep client-computed Esri zoom-17 satellite tile crop
+    } finally {
+      setVerifyLoading(false);
+    }
+  }, []);
+
+  const applyPredictionPayload = useCallback(
+    (data) => {
       const preds = data.predictions || [];
       setPredictions(preds);
       setPlaceName(data.place_name || "");
@@ -636,6 +667,7 @@ export default function App() {
       setExifInfo(data.exif_info || null);
       setExifGps(data.exif_gps || null);
       setOcrText(data.ocr_text || []);
+      setReasoning(data.reasoning || null);
       if (data.device) setDevice(data.device.toUpperCase());
       if (data.actual) setActual(data.actual);
       setErrorKm(typeof data.error_km === "number" ? data.error_km : null);
@@ -654,12 +686,115 @@ export default function App() {
             `${top.lat.toFixed(3)}, ${top.lon.toFixed(3)}`,
           predictions: preds,
           errorKm: typeof data.error_km === "number" ? data.error_km : null,
+          reasoning: data.reasoning || null,
           ts: new Date().toLocaleTimeString(),
         };
-        const nextHistory = [entry, ...history].slice(0, 12);
-        setHistory(nextHistory);
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(nextHistory));
+        setHistory((prev) => {
+          const nextHistory = [entry, ...prev].slice(0, 12);
+          localStorage.setItem(HISTORY_KEY, JSON.stringify(nextHistory));
+          return nextHistory;
+        });
       }
+    },
+    [pushLog]
+  );
+
+  const handlePredict = async () => {
+    if (!file && !imageUrl.trim()) {
+      setErrorMsg("Upload a photo, paste with Ctrl+V, or enter an image URL.");
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg("");
+    setSelectedRank(null);
+    setReasoning(null);
+    setStreamStages([]);
+    pushLog(`Scanning image (Top-${topK}, world)...`);
+
+    const formData = new FormData();
+    if (file) {
+      formData.append("file", file);
+    } else {
+      formData.append("image_url", imageUrl.trim());
+    }
+    formData.append("region", region);
+    formData.append("top_k", String(topK));
+    if (actual) {
+      formData.append("true_lat", String(actual.lat));
+      formData.append("true_lon", String(actual.lon));
+    }
+
+    try {
+      const base = getApiBase();
+      const streamRes = await fetch(`${base}/api/predict/stream`, {
+        method: "POST",
+        body: formData,
+      });
+
+      const contentType = streamRes.headers.get("content-type") || "";
+      if (streamRes.ok && contentType.includes("text/event-stream") && streamRes.body) {
+        const reader = streamRes.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        let finalPayload = null;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const chunks = buffer.split("\n\n");
+          buffer = chunks.pop() || "";
+          for (const chunk of chunks) {
+            let evName = "message";
+            const dataLines = [];
+            for (const line of chunk.split("\n")) {
+              if (line.startsWith("event:")) {
+                evName = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+            if (!dataLines.length) continue;
+            const parsed = JSON.parse(dataLines.join("\n"));
+            if (evName === "stage") {
+              setStreamStages((prev) => [
+                ...prev.filter((s) => s.step !== parsed.step),
+                parsed,
+              ]);
+            } else if (evName === "result") {
+              finalPayload = parsed;
+            } else if (evName === "error") {
+              throw new Error(parsed.detail || "Prediction stream failed");
+            }
+          }
+        }
+        if (!finalPayload) {
+          throw new Error("Stream ended before returning prediction results.");
+        }
+        applyPredictionPayload(finalPayload);
+        return;
+      }
+
+      // Fallback to classic POST /api/predict if SSE endpoint is unavailable
+      if (streamRes.status !== 404 && streamRes.status !== 405 && !streamRes.ok) {
+        const err = await streamRes.json().catch(() => ({}));
+        throw new Error(err.detail || `Server error (${streamRes.status})`);
+      }
+
+      const res = await fetch(`${base}/api/predict`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 405) {
+          throw new Error(
+            "Photo AI requires the Python backend (run `python server.py` locally or deploy Dockerfile on Render). All globe layers & weather work 24/7!"
+          );
+        }
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Server error (${res.status})`);
+      }
+      const data = await res.json();
+      applyPredictionPayload(data);
     } catch (err) {
       setErrorMsg(err.message || "Backend connection failed.");
       pushLog(`Error: ${err.message || "request failed"}`);
@@ -1141,6 +1276,149 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* In-App Visual Verification Split-View Modal */}
+      <AnimatePresence>
+        {verifyOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setVerifyOpen(false)}
+            className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/70 px-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl overflow-hidden rounded-2xl border border-sky-500/35 bg-zinc-950/95 p-4 shadow-2xl"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-zinc-100">
+                    Visual Verification Split-View
+                  </div>
+                  <div className="font-mono text-[10px] text-zinc-400">
+                    {verifyData
+                      ? `${Number(verifyData.lat).toFixed(5)}, ${Number(verifyData.lon).toFixed(5)} · Esri Z${verifyData.esri_tile?.z ?? 17}`
+                      : "Loading reference imagery..."}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setVerifyMode("satellite")}
+                      className={`rounded-md px-2 py-1 font-medium transition ${
+                        verifyMode === "satellite"
+                          ? "bg-sky-500/20 text-sky-200"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Esri Satellite (Z17)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVerifyMode("mapillary")}
+                      disabled={!verifyData?.mapillary_images?.length}
+                      className={`rounded-md px-2 py-1 font-medium transition disabled:opacity-40 ${
+                        verifyMode === "mapillary"
+                          ? "bg-emerald-500/20 text-emerald-200"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Mapillary ({verifyData?.mapillary_images?.length || 0})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setVerifyOpen(false)}
+                    className="rounded p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
+                  <div className="border-b border-zinc-800 px-3 py-1.5 font-mono text-[10px] text-zinc-400">
+                    Uploaded Photo
+                  </div>
+                  <div className="flex h-72 items-center justify-center bg-zinc-950">
+                    {previewUrl ? (
+                      <img
+                        src={previewUrl}
+                        alt="Uploaded target"
+                        className="h-full w-full object-contain"
+                      />
+                    ) : (
+                      <span className="text-xs text-zinc-500">No photo loaded</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60">
+                  <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-1.5 font-mono text-[10px] text-zinc-400">
+                    <span>
+                      {verifyMode === "mapillary" ? "Mapillary Street-Level" : "Esri World Imagery (Z17)"}
+                    </span>
+                    {verifyMode === "mapillary" && verifyData?.mapillary_images?.[verifyIdx]?.compass_angle != null && (
+                      <span className="text-emerald-300">
+                        HDG {Math.round(verifyData.mapillary_images[verifyIdx].compass_angle)}°
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex h-72 items-center justify-center bg-zinc-950">
+                    {verifyLoading && !verifyData?.esri_tile?.url ? (
+                      <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+                    ) : verifyMode === "mapillary" && verifyData?.mapillary_images?.[verifyIdx] ? (
+                      <img
+                        src={verifyData.mapillary_images[verifyIdx].thumb_1024_url}
+                        alt="Mapillary street view"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : verifyData?.esri_tile?.url ? (
+                      <img
+                        src={verifyData.esri_tile.url}
+                        alt="Esri World Imagery satellite crop"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-xs text-zinc-500">No imagery available</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {verifyMode === "mapillary" && (verifyData?.mapillary_images?.length || 0) > 1 && (
+                <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-1">
+                  {verifyData.mapillary_images.map((im, idx) => (
+                    <button
+                      key={im.id}
+                      type="button"
+                      onClick={() => setVerifyIdx(idx)}
+                      className={`h-12 w-16 shrink-0 overflow-hidden rounded-md border transition ${
+                        idx === verifyIdx
+                          ? "border-emerald-400 ring-1 ring-emerald-400/50"
+                          : "border-zinc-800 opacity-70 hover:opacity-100"
+                      }`}
+                    >
+                      <img src={im.thumb_1024_url} alt="" className="h-full w-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!verifyData?.mapillary_configured && (
+                <div className="mt-2 font-mono text-[10px] text-zinc-500">
+                  Tip: Set <code className="text-zinc-300">MAPILLARY_TOKEN</code> on the backend for street-level photos within 250 m.
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* CCTV Preview Modal */}
       <AnimatePresence>
         {selectedCctv && (
@@ -1388,6 +1666,9 @@ export default function App() {
                               setExifGps(null);
                               setActual(null);
                               setErrorKm(null);
+                              setOcrText([]);
+                              setReasoning(null);
+                              setStreamStages([]);
                             }}
                             className="absolute right-2 top-2 rounded-md border border-zinc-700 bg-zinc-950/90 p-1 text-zinc-300 transition hover:border-rose-500/70 hover:text-rose-400"
                             title="Remove image"
@@ -1476,6 +1757,40 @@ export default function App() {
                         </>
                       )}
                     </motion.button>
+
+                    {/* Live SSE Pipeline Telemetry Ticker */}
+                    {(loading || streamStages.length > 0) && (
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2">
+                        <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+                          <span>Pipeline Telemetry</span>
+                          <span>{loading ? "Streaming..." : "Complete"}</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {PIPELINE_STEPS.map((step) => {
+                            const hit = streamStages.find((s) => s.step === step.id);
+                            const done = hit?.status === "done";
+                            const skipped = hit?.status === "skipped";
+                            return (
+                              <div
+                                key={step.id}
+                                className={`flex items-center justify-between rounded border px-1.5 py-1 font-mono text-[9px] ${
+                                  done
+                                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                                    : skipped
+                                    ? "border-zinc-800 bg-zinc-950/60 text-zinc-500"
+                                    : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
+                                }`}
+                              >
+                                <span className="truncate">{step.label}</span>
+                                <span className="ml-1 shrink-0 text-[8px] opacity-80">
+                                  {done ? `${Math.round(hit.ms || 0)}ms` : skipped ? "skip" : loading ? "…" : "—"}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* KPI strip with SpotlightCard & CountUp */}
                     <div className="grid grid-cols-3 gap-2">
@@ -1586,6 +1901,18 @@ export default function App() {
                             Predictions
                           </span>
                           <div className="flex items-center gap-1">
+                            {predictions[0] && (
+                              <motion.button
+                                whileTap={{ scale: 0.92 }}
+                                type="button"
+                                onClick={() => openVisualVerify(predictions[0].lat, predictions[0].lon)}
+                                className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/20"
+                                title="Side-by-side comparison with Mapillary / Esri Satellite"
+                              >
+                                <Camera className="h-2.5 w-2.5" />
+                                Verify Match
+                              </motion.button>
+                            )}
                             <motion.button
                               whileTap={{ scale: 0.92 }}
                               type="button"
@@ -1713,6 +2040,48 @@ export default function App() {
                           })}
                         </div>
                       </div>
+                    )}
+
+                    {/* AI Evidence Breakdown (GeoCLIP + OCR -> VLM Fusion) */}
+                    {reasoning && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3"
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                            <ScanText className="h-3.5 w-3.5" />
+                            AI Evidence Breakdown
+                          </span>
+                          <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[9px] text-sky-200">
+                            {reasoning.confidence_tier || "Medium"} · #{reasoning.selected_rank}
+                          </span>
+                        </div>
+                        {reasoning.ocr_match_summary && (
+                          <p className="mb-2 text-[11px] leading-relaxed text-zinc-300">
+                            {reasoning.ocr_match_summary}
+                          </p>
+                        )}
+                        {Array.isArray(reasoning.evidence_clues) && reasoning.evidence_clues.length > 0 && (
+                          <ul className="space-y-1">
+                            {reasoning.evidence_clues.map((clue, idx) => (
+                              <li
+                                key={idx}
+                                className="flex items-start gap-1.5 text-[11px] text-zinc-200"
+                              >
+                                <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                                <span>{clue}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {reasoning.provider && (
+                          <div className="mt-2 font-mono text-[9px] text-zinc-500">
+                            Fused via {reasoning.provider} · {reasoning.model}
+                          </div>
+                        )}
+                      </motion.div>
                     )}
 
                     {/* Nearby Landmarks */}
@@ -2421,6 +2790,7 @@ export default function App() {
                               setPredictions(item.predictions);
                               setPlaceName(item.label);
                               setErrorKm(item.errorKm ?? null);
+                              setReasoning(item.reasoning || null);
                               setActiveTab("locate");
                             }}
                             className="flex w-full items-center justify-between rounded-lg border border-zinc-800/90 bg-zinc-900/50 px-3 py-2 text-left transition-colors hover:border-zinc-700 hover:bg-zinc-900"

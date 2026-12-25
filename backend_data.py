@@ -67,10 +67,18 @@ def init_db() -> None:
                     error_km REAL,
                     accuracy_tier TEXT,
                     predictions_json TEXT NOT NULL,
-                    exif_json TEXT
+                    exif_json TEXT,
+                    reasoning_json TEXT
                 )
                 """
             )
+            # Safe schema migration for pre-v2.1 databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(scans)").fetchall()
+            }
+            if "reasoning_json" not in cols:
+                conn.execute("ALTER TABLE scans ADD COLUMN reasoning_json TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS layer_snapshots (
@@ -135,6 +143,7 @@ def record_scan(
     error_km: Optional[float],
     accuracy_tier: Optional[str],
     exif_info: Optional[Dict[str, Any]],
+    reasoning: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """Persist a completed geolocation scan into SQLite and return its row id."""
     if not predictions:
@@ -148,8 +157,8 @@ def record_scan(
                 INSERT INTO scans (
                     created_at, source_name, region, device, place_name,
                     top_lat, top_lon, top_prob, error_km, accuracy_tier,
-                    predictions_json, exif_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    predictions_json, exif_json, reasoning_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -164,6 +173,7 @@ def record_scan(
                     accuracy_tier,
                     json.dumps(predictions),
                     json.dumps(exif_info) if exif_info else None,
+                    json.dumps(reasoning) if reasoning else None,
                 ),
             )
             return int(cur.lastrowid)
@@ -194,6 +204,7 @@ def list_scans(limit: int = 50) -> List[Dict[str, Any]]:
                 "accuracy_tier": row["accuracy_tier"],
                 "predictions": json.loads(row["predictions_json"]),
                 "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
+                "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
             }
         )
     return results
