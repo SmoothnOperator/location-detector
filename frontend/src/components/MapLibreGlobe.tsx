@@ -410,8 +410,9 @@ export default function MapLibreGlobe({
             type: "line",
             source: "country-borders-src",
             maxzoom: 5.5,
+            layout: { visibility: "none" },
             paint: {
-              "line-color": "rgba(161, 161, 170, 0.36)",
+              "line-color": "rgba(255, 255, 255, 0.42)",
               "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.65, 4.5, 1.0, 5.4, 1.0],
               "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.9, 4.95, 0.8, 5.4, 0],
             },
@@ -642,6 +643,7 @@ export default function MapLibreGlobe({
             source: "country-names-src",
             maxzoom: 5.0,
             layout: {
+              visibility: "none",
               "text-field": ["get", "name"],
               "text-font": ["Noto Sans Bold"],
               "text-size": ["interpolate", ["linear"], ["zoom"], 1, 9, 2.5, 11, 4.5, 13.5, 5.0, 14.5],
@@ -651,8 +653,8 @@ export default function MapLibreGlobe({
               "symbol-sort-key": ["coalesce", ["get", "rank"], 6],
             },
             paint: {
-              "text-color": "#d4d4d8",
-              "text-halo-color": "rgba(5, 5, 7, 0.88)",
+              "text-color": "#f8fafc",
+              "text-halo-color": "rgba(2, 6, 23, 0.82)",
               "text-halo-width": 1.3,
               "text-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.88, 4.4, 0.95, 4.95, 0],
             },
@@ -841,20 +843,13 @@ export default function MapLibreGlobe({
     map.setLayoutProperty("base-esri-labels", "visibility", isNight ? "none" : "visible");
     map.setLayoutProperty("base-esri-dark", "visibility", isNight ? "visible" : "none");
     map.setLayoutProperty("base-esri-dark-labels", "visibility", isNight ? "visible" : "none");
+    // World_Dark_Gray_Base already bakes country names + borders into its raster tiles.
+    // Only show Natural Earth country borders/names in Satellite mode (pure imagery).
     if (map.getLayer("country-borders-layer")) {
-      map.setPaintProperty(
-        "country-borders-layer",
-        "line-color",
-        isNight ? "rgba(161, 161, 170, 0.36)" : "rgba(255, 255, 255, 0.42)"
-      );
+      map.setLayoutProperty("country-borders-layer", "visibility", isNight ? "none" : "visible");
     }
     if (map.getLayer("country-names-layer")) {
-      map.setPaintProperty("country-names-layer", "text-color", isNight ? "#d4d4d8" : "#f8fafc");
-      map.setPaintProperty(
-        "country-names-layer",
-        "text-halo-color",
-        isNight ? "rgba(5, 5, 7, 0.88)" : "rgba(2, 6, 23, 0.82)"
-      );
+      map.setLayoutProperty("country-names-layer", "visibility", isNight ? "none" : "visible");
     }
   }, [globeSkin, styleTick]);
 
