@@ -223,7 +223,7 @@ export interface OsirisWorkspaceProps {
 export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspaceProps = {}) {
   const [showIntro, setShowIntro] = useState(!skipIntro);
   const [activeTab, setActiveTab] = useState<TabId>("locate");
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [showRightDeck, setShowRightDeck] = useState(true);
   const [globeSkin, setGlobeSkin] = useState<"day" | "night">("night");
   const [mapMode, setMapMode] = useState<"3d" | "2d">("3d");
