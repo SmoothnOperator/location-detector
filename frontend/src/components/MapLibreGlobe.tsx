@@ -10,6 +10,7 @@ import {
   type RadarShaderState,
   type RadarTarget,
 } from "@/lib/globeShaders";
+import { createThreeCloudLayer, type ThreeCloudState } from "@/lib/threeCloudLayer";
 import type {
   ActualPoint,
   CableItem,
@@ -149,6 +150,7 @@ interface MapLibreGlobeProps {
   rainFrame?: RainFrame | null;
   onSelectCctv?: (cam: CctvFeed) => void;
   heatmapPoints?: { lat: number; lon: number }[];
+  showClouds?: boolean;
   showSolarTerminator?: boolean;
   showConfidenceArcs?: boolean;
   flyTarget?: FlyTarget | null;
@@ -188,6 +190,7 @@ export default function MapLibreGlobe({
   rainFrame = null,
   onSelectCctv,
   heatmapPoints = [],
+  showClouds = true,
   showSolarTerminator = false,
   showConfidenceArcs = false,
   flyTarget = null,
@@ -214,6 +217,11 @@ export default function MapLibreGlobe({
     globeSkin,
     showSolarTerminator,
   });
+  const cloudStateRef = useRef<ThreeCloudState>({
+    enabled: showClouds,
+    globeSkin,
+    reducedMotion: false,
+  });
   const radarStateRef = useRef<RadarShaderState>({
     targets: [],
     reducedMotion: false,
@@ -225,12 +233,15 @@ export default function MapLibreGlobe({
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     radarStateRef.current.reducedMotion = Boolean(reducedMotion);
+    cloudStateRef.current.reducedMotion = Boolean(reducedMotion);
   }, []);
 
   useEffect(() => {
     atmoStateRef.current = { globeSkin, showSolarTerminator };
+    cloudStateRef.current.enabled = showClouds;
+    cloudStateRef.current.globeSkin = globeSkin;
     mapRef.current?.triggerRepaint();
-  }, [globeSkin, showSolarTerminator]);
+  }, [globeSkin, showSolarTerminator, showClouds]);
 
   useEffect(() => {
     const targets: RadarTarget[] = [];
@@ -635,6 +646,9 @@ export default function MapLibreGlobe({
       try {
         if (!map.getLayer("glsl-atmosphere-solar")) {
           map.addLayer(createAtmosphereSolarLayer(() => atmoStateRef.current), "cables-layer");
+        }
+        if (!map.getLayer("three-clouds-3d")) {
+          map.addLayer(createThreeCloudLayer(() => cloudStateRef.current), "cables-layer");
         }
         if (!map.getLayer("glsl-geodesic-radar")) {
           map.addLayer(createGeodesicRadarLayer(() => radarStateRef.current), "arcs-layer");

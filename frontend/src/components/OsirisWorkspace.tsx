@@ -128,12 +128,14 @@ const VALID_URL_LAYERS: LayerKey[] = [
   "capitals",
   "weather_grid",
   "rainRadar",
+  "clouds",
   "solarTerminator",
   "heatmap",
   "confidenceArcs",
 ];
 
 const LOCAL_ONLY_LAYERS = new Set<LayerKey>([
+  "clouds",
   "solarTerminator",
   "heatmap",
   "confidenceArcs",
@@ -156,6 +158,7 @@ const PRESET_MAP: Record<string, LayerKey[]> = {
     "capitals",
     "weather_grid",
     "rainRadar",
+    "clouds",
     "solarTerminator",
     "confidenceArcs",
   ],
@@ -251,6 +254,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     capitals: false,
     weather_grid: false,
     rainRadar: false,
+    clouds: true,
     solarTerminator: false,
     heatmap: false,
     confidenceArcs: true,
@@ -1277,6 +1281,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             rainFrame={activeRainFrame}
             onSelectCctv={(cam) => setSelectedCctv(cam)}
             heatmapPoints={activeLayers.heatmap ? heatmapPoints : []}
+            showClouds={activeLayers.clouds}
             showSolarTerminator={activeLayers.solarTerminator}
             showConfidenceArcs={activeLayers.confidenceArcs}
             flyTarget={flyTarget}

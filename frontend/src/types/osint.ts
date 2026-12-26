@@ -365,6 +365,7 @@ export type LayerKey =
   | "capitals"
   | "weather_grid"
   | "rainRadar"
+  | "clouds"
   | "solarTerminator"
   | "heatmap"
   | "confidenceArcs";
