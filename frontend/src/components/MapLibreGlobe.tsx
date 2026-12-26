@@ -294,6 +294,7 @@ export default function MapLibreGlobe({
       minZoom: 0.9,
       maxZoom: 18,
       pitch: 0,
+      renderWorldCopies: false,
       canvasContextAttributes: { antialias: true, alpha: true },
       attributionControl: { compact: true },
       style: {
