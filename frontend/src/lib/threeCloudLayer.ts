@@ -504,15 +504,15 @@ export function createThreeCloudLayer(
       map.on("zoomend", onInteractEnd);
       map.on("rotateend", onInteractEnd);
 
-      // Gentle ~16 FPS idle drift ticker (NEVER starves the GPU during drag/rotate!)
+      // Gentle ~10 FPS idle drift ticker (NEVER starves the GPU during drag/rotate!)
       driftTimer = setInterval(() => {
         const s = getState();
         if (!s.enabled || s.reducedMotion || interacting || document.hidden) return;
         const z = map.getZoom();
-        if (z <= 10.8 || zoomVel > 0.02) {
+        if (z <= 10.2 || zoomVel > 0.02) {
           map.triggerRepaint();
         }
-      }, 62);
+      }, 100);
     },
     render(gl, options: CustomRenderMethodInput) {
       const state = getState();

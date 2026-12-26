@@ -370,15 +370,7 @@ export default function MapLibreGlobe({
           "openfreemap-src": {
             type: "vector",
             url: "https://tiles.openfreemap.org/planet",
-          },
-          "terrain-dem": {
-            type: "raster-dem",
-            tiles: [
-              "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
-            ],
-            tileSize: 256,
-            maxzoom: 15,
-            encoding: "terrarium",
+            maxzoom: 14,
           },
           "solar-src": { type: "geojson", data: emptyFC() },
           "country-borders-src": { type: "geojson", data: emptyFC() },
@@ -442,23 +434,11 @@ export default function MapLibreGlobe({
             },
           },
           {
-            id: "terrain-hillshade",
-            type: "hillshade",
-            source: "terrain-dem",
-            minzoom: 3.5,
-            layout: { visibility: "visible" },
-            paint: {
-              "hillshade-exaggeration": 0.36,
-              "hillshade-shadow-color": "rgba(0, 0, 0, 0.55)",
-              "hillshade-highlight-color": "rgba(255, 255, 255, 0.25)",
-            },
-          },
-          {
             id: "3d-buildings-layer",
             type: "fill-extrusion",
             source: "openfreemap-src",
             "source-layer": "building",
-            minzoom: 12.8,
+            minzoom: 13.8,
             filter: ["!=", ["get", "hide_3d"], true],
             layout: { visibility: "visible" },
             paint: {
@@ -477,18 +457,18 @@ export default function MapLibreGlobe({
                 "interpolate",
                 ["linear"],
                 ["zoom"],
-                12.8,
+                13.8,
                 0,
-                14.0,
+                14.6,
                 ["coalesce", ["get", "render_height"], 10],
               ],
               "fill-extrusion-base": [
                 "interpolate",
                 ["linear"],
                 ["zoom"],
-                12.8,
+                13.8,
                 0,
-                14.0,
+                14.6,
                 ["coalesce", ["get", "render_min_height"], 0],
               ],
               "fill-extrusion-opacity": 0.88,
@@ -944,25 +924,13 @@ export default function MapLibreGlobe({
     try {
       map.setProjection({ type: mapMode === "3d" ? "globe" : "mercator" });
       if (mapMode === "2d") {
-        map.setTerrain(null);
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
         }
-        if (map.getLayer("terrain-hillshade")) {
-          map.setLayoutProperty("terrain-hillshade", "visibility", "none");
-        }
         map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.2, Math.min(map.getZoom(), 3.2)), duration: 450 });
       } else {
-        try {
-          map.setTerrain({ source: "terrain-dem", exaggeration: 1.4 });
-        } catch {
-          // Safe guard if DEM not ready yet
-        }
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
-        }
-        if (map.getLayer("terrain-hillshade")) {
-          map.setLayoutProperty("terrain-hillshade", "visibility", "visible");
         }
         map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 450 });
       }
