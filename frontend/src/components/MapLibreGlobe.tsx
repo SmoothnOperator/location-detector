@@ -299,6 +299,7 @@ export default function MapLibreGlobe({
       style: {
         version: 8,
         projection: { type: "globe" },
+        glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
         sky: {
           "sky-color": "transparent",
           "sky-horizon-blend": 0.45,
@@ -344,6 +345,8 @@ export default function MapLibreGlobe({
             maxzoom: 16,
           },
           "solar-src": { type: "geojson", data: emptyFC() },
+          "country-borders-src": { type: "geojson", data: emptyFC() },
+          "country-names-src": { type: "geojson", data: emptyFC() },
           "highlight-src": { type: "geojson", data: emptyFC() },
           "sweep-src": { type: "geojson", data: emptyFC() },
           "recon-src": { type: "geojson", data: emptyFC() },
@@ -384,10 +387,11 @@ export default function MapLibreGlobe({
             id: "base-esri-dark-labels",
             type: "raster",
             source: "esri-dark-labels",
+            minzoom: 4.5,
             layout: { visibility: "visible" },
             paint: {
               "raster-saturation": -1,
-              "raster-opacity": 0.9,
+              "raster-opacity": ["interpolate", ["linear"], ["zoom"], 4.8, 0, 5.8, 0.9],
               "raster-brightness-max": 0.92,
             },
           },
@@ -395,8 +399,21 @@ export default function MapLibreGlobe({
             id: "base-esri-labels",
             type: "raster",
             source: "esri-labels",
+            minzoom: 4.5,
             layout: { visibility: "none" },
-            paint: { "raster-opacity": 0.9 },
+            paint: {
+              "raster-opacity": ["interpolate", ["linear"], ["zoom"], 4.8, 0, 5.8, 0.9],
+            },
+          },
+          {
+            id: "country-borders-layer",
+            type: "line",
+            source: "country-borders-src",
+            paint: {
+              "line-color": "rgba(161, 161, 170, 0.36)",
+              "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.65, 4.5, 1.0, 6.5, 1.2],
+              "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.9, 5.0, 0.8, 6.5, 0.25],
+            },
           },
           {
             id: "solar-fill",
@@ -618,6 +635,27 @@ export default function MapLibreGlobe({
               "circle-stroke-color": "#09090b",
             },
           },
+          {
+            id: "country-names-layer",
+            type: "symbol",
+            source: "country-names-src",
+            maxzoom: 8.5,
+            layout: {
+              "text-field": ["get", "name"],
+              "text-font": ["Noto Sans Bold"],
+              "text-size": ["interpolate", ["linear"], ["zoom"], 1, 9, 2.5, 11, 4.5, 13.5, 6.5, 16],
+              "text-letter-spacing": 0.14,
+              "text-max-width": 8,
+              "text-padding": 4,
+              "symbol-sort-key": ["coalesce", ["get", "rank"], 6],
+            },
+            paint: {
+              "text-color": "#d4d4d8",
+              "text-halo-color": "rgba(5, 5, 7, 0.88)",
+              "text-halo-width": 1.3,
+              "text-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.88, 4.4, 0.96, 5.8, 0.42, 7.6, 0],
+            },
+          },
         ],
       },
     });
@@ -641,6 +679,8 @@ export default function MapLibreGlobe({
       "cables-layer",
     ];
 
+    let aborted = false;
+
     map.on("load", () => {
       readyRef.current = true;
       try {
@@ -656,6 +696,47 @@ export default function MapLibreGlobe({
       } catch (err) {
         console.warn("[GeoDetector GLSL] Failed to register custom shader layers:", err);
       }
+
+      // Load clean country polygons + label centroids so zoomed-out view shows
+      // ONLY country names first, then state/city labels fade in while zooming.
+      fetch(
+        "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((geo) => {
+          if (aborted || !geo || !Array.isArray(geo.features)) return;
+          const borderSrc = map.getSource("country-borders-src") as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          if (borderSrc) borderSrc.setData(geo);
+
+          const labelFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+          for (const f of geo.features) {
+            const p = f?.properties;
+            const rawName = p?.NAME || p?.ADMIN;
+            const lx = Number(p?.LABEL_X);
+            const ly = Number(p?.LABEL_Y);
+            if (!rawName || !Number.isFinite(lx) || !Number.isFinite(ly)) continue;
+            labelFeatures.push({
+              type: "Feature",
+              properties: {
+                name: String(rawName).toUpperCase(),
+                rank: Number.isFinite(Number(p?.LABELRANK)) ? Number(p.LABELRANK) : 6,
+              },
+              geometry: { type: "Point", coordinates: [lx, ly] },
+            });
+          }
+          const nameSrc = map.getSource("country-names-src") as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          if (nameSrc) {
+            nameSrc.setData({ type: "FeatureCollection", features: labelFeatures });
+          }
+        })
+        .catch(() => {
+          // Graceful fallback: Esri labels still appear when zoomed in
+        });
+
       setStyleTick((v) => v + 1);
 
       for (const layerId of hoverLayers) {
@@ -721,6 +802,7 @@ export default function MapLibreGlobe({
     mapRef.current = map;
 
     return () => {
+      aborted = true;
       if (vpTimer) clearTimeout(vpTimer);
       map.off("moveend", emitViewport);
       window.removeEventListener("resize", onResize);
@@ -758,6 +840,21 @@ export default function MapLibreGlobe({
     map.setLayoutProperty("base-esri-labels", "visibility", isNight ? "none" : "visible");
     map.setLayoutProperty("base-esri-dark", "visibility", isNight ? "visible" : "none");
     map.setLayoutProperty("base-esri-dark-labels", "visibility", isNight ? "visible" : "none");
+    if (map.getLayer("country-borders-layer")) {
+      map.setPaintProperty(
+        "country-borders-layer",
+        "line-color",
+        isNight ? "rgba(161, 161, 170, 0.36)" : "rgba(255, 255, 255, 0.42)"
+      );
+    }
+    if (map.getLayer("country-names-layer")) {
+      map.setPaintProperty("country-names-layer", "text-color", isNight ? "#d4d4d8" : "#f8fafc");
+      map.setPaintProperty(
+        "country-names-layer",
+        "text-halo-color",
+        isNight ? "rgba(5, 5, 7, 0.88)" : "rgba(2, 6, 23, 0.82)"
+      );
+    }
   }, [globeSkin, styleTick]);
 
   // Native GPU RainViewer radar raster layer (low maxzoom to avoid HTTP 429 rate-limits)
