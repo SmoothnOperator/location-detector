@@ -23,6 +23,16 @@ const warpFlashEl = document.getElementById("warp-flash");
 const dashboardFrame = document.getElementById("dashboard-frame");
 const audioToggleBtn = document.getElementById("audio-toggle");
 const audioLabelEl = document.getElementById("audio-label");
+const isEmbedded =
+  new URLSearchParams(window.location.search).get("embedded") === "1" &&
+  window.parent &&
+  window.parent !== window;
+
+if (isEmbedded) {
+  document.body.classList.add("embedded");
+  // Avoid spawning a duplicate inner dashboard iframe when embedded in LandingGate
+  if (dashboardFrame) dashboardFrame.remove();
+}
 
 // ---------------------------------------------------------------------------
 // 0. Interstellar-Inspired Ambient Space Music Engine (Pure Web Audio API)
@@ -556,6 +566,7 @@ let dashboardReady = false;
 let splashDismissed = false;
 
 function tryDismissDashboardSplash() {
+  if (isEmbedded || !dashboardFrame) return true;
   try {
     const doc = dashboardFrame.contentDocument || dashboardFrame.contentWindow?.document;
     if (!doc) return false;
@@ -579,7 +590,7 @@ function tryDismissDashboardSplash() {
       splashDismissed = true;
       return true;
     }
-    if (doc.querySelector("#root")?.children.length > 0) {
+    if (doc.querySelector("#root")?.children.length > 0 || doc.querySelector("#__next")?.children.length > 0) {
       return true;
     }
   } catch {
@@ -588,16 +599,18 @@ function tryDismissDashboardSplash() {
   return false;
 }
 
-dashboardFrame.addEventListener("load", () => {
-  dashboardReady = true;
-  // Suppress & dismiss dashboard's built-in splash immediately in background
-  let attempts = 0;
-  const timer = setInterval(() => {
-    tryDismissDashboardSplash();
-    attempts++;
-    if (splashDismissed || attempts > 30) clearInterval(timer);
-  }, 120);
-});
+if (!isEmbedded && dashboardFrame) {
+  dashboardFrame.addEventListener("load", () => {
+    dashboardReady = true;
+    // Suppress & dismiss dashboard's built-in splash immediately in background
+    let attempts = 0;
+    const timer = setInterval(() => {
+      tryDismissDashboardSplash();
+      attempts++;
+      if (splashDismissed || attempts > 30) clearInterval(timer);
+    }, 120);
+  });
+}
 
 function captureRadialBlastVectors() {
   // Snapshot straight from each dot's EXACT last-rendered live screen position
@@ -666,26 +679,39 @@ function startExplorationTransition() {
   // 2) Reveal center dashboard Earth smoothly at peak of ~1s warp zoom-in
   setTimeout(() => {
     warpFlashEl.classList.add("active");
-    tryDismissDashboardSplash();
     document.body.classList.add("reveal-center");
+    if (isEmbedded) {
+      window.parent.postMessage({ type: "gd:reveal-center" }, window.location.origin);
+    } else {
+      tryDismissDashboardSplash();
+    }
   }, 980);
 
   // 3) Dissolve warp glow & float side panels smoothly in from left & right
   setTimeout(() => {
     warpFlashEl.classList.remove("active");
-    tryDismissDashboardSplash();
     document.body.classList.add("reveal-wings");
+    if (isEmbedded) {
+      window.parent.postMessage({ type: "gd:reveal-wings" }, window.location.origin);
+    } else {
+      tryDismissDashboardSplash();
+    }
   }, 1340);
 
-  // 4) Hand full pointer control to the live dashboard iframe (no splash replay!)
+  // 4) Hand full pointer control to the live dashboard (zero nested iframe when embedded!)
   const finalize = (tries = 0) => {
+    if (isEmbedded) {
+      transitionState = "done";
+      window.parent.postMessage({ type: "gd:done" }, window.location.origin);
+      return;
+    }
     tryDismissDashboardSplash();
     if (dashboardReady || tries >= 25) {
       if (dashboardReady) {
         document.body.classList.add("dashboard-live");
         transitionState = "done";
       } else {
-        window.location.href = "/";
+        window.location.href = "../?dashboard=1";
       }
       return;
     }

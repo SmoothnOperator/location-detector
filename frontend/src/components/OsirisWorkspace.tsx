@@ -216,8 +216,12 @@ function latLonToTile(lat: number, lon: number, zoom = 17) {
 
 type TabId = "locate" | "news" | "recon" | "history" | "log" | "settings";
 
-export default function OsirisWorkspace() {
-  const [showIntro, setShowIntro] = useState(true);
+export interface OsirisWorkspaceProps {
+  skipIntro?: boolean;
+}
+
+export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspaceProps = {}) {
+  const [showIntro, setShowIntro] = useState(!skipIntro);
   const [activeTab, setActiveTab] = useState<TabId>("locate");
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [showRightDeck, setShowRightDeck] = useState(true);

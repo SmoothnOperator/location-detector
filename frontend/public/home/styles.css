@@ -145,6 +145,19 @@ body.reveal-wings .portal-wing-right {
   transition: opacity 0.55s ease;
 }
 
+body.embedded,
+body.embedded.reveal-center,
+body.embedded.reveal-center .hero-stage,
+body.embedded.reveal-wings,
+body.embedded.reveal-wings .hero-stage {
+  background: transparent;
+}
+
+body.embedded .dashboard-frame,
+body.embedded .portal-veil {
+  display: none;
+}
+
 body.reveal-center .hero-stage {
   background: transparent;
 }
