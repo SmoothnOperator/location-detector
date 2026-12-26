@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { Plus, Minus, RotateCcw, Ruler } from "lucide-react";
+import { Plus, Minus, RotateCcw, Ruler, Box } from "lucide-react";
 import {
   createAtmosphereSolarLayer,
   createGeodesicRadarLayer,
@@ -235,6 +235,7 @@ export default function MapLibreGlobe({
     reducedMotion: false,
   });
   const [styleTick, setStyleTick] = useState(0);
+  const [isTilted, setIsTilted] = useState(false);
 
   useEffect(() => {
     const reducedMotion =
@@ -307,6 +308,7 @@ export default function MapLibreGlobe({
       zoom: WORLD_ZOOM,
       minZoom: 0.9,
       maxZoom: 18,
+      maxPitch: 75,
       pitch: 0,
       renderWorldCopies: false,
       canvasContextAttributes: { antialias: true, alpha: true },
@@ -315,6 +317,12 @@ export default function MapLibreGlobe({
         version: 8,
         projection: { type: "globe" },
         glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+        light: {
+          anchor: "viewport",
+          color: "#f8fafc",
+          intensity: 0.58,
+          position: [1.5, 90, 62],
+        },
         sky: {
           "sky-color": "transparent",
           "sky-horizon-blend": 0.45,
@@ -358,6 +366,19 @@ export default function MapLibreGlobe({
             ],
             tileSize: 256,
             maxzoom: 16,
+          },
+          "openfreemap-src": {
+            type: "vector",
+            url: "https://tiles.openfreemap.org/planet",
+          },
+          "terrain-dem": {
+            type: "raster-dem",
+            tiles: [
+              "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
+            ],
+            tileSize: 256,
+            maxzoom: 15,
+            encoding: "terrarium",
           },
           "solar-src": { type: "geojson", data: emptyFC() },
           "country-borders-src": { type: "geojson", data: emptyFC() },
@@ -418,6 +439,60 @@ export default function MapLibreGlobe({
             layout: { visibility: "none" },
             paint: {
               "raster-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0, 5.45, 0.9],
+            },
+          },
+          {
+            id: "terrain-hillshade",
+            type: "hillshade",
+            source: "terrain-dem",
+            minzoom: 3.5,
+            layout: { visibility: "visible" },
+            paint: {
+              "hillshade-exaggeration": 0.36,
+              "hillshade-shadow-color": "rgba(0, 0, 0, 0.55)",
+              "hillshade-highlight-color": "rgba(255, 255, 255, 0.25)",
+            },
+          },
+          {
+            id: "3d-buildings-layer",
+            type: "fill-extrusion",
+            source: "openfreemap-src",
+            "source-layer": "building",
+            minzoom: 12.8,
+            filter: ["!=", ["get", "hide_3d"], true],
+            layout: { visibility: "visible" },
+            paint: {
+              "fill-extrusion-color": [
+                "interpolate",
+                ["linear"],
+                ["coalesce", ["get", "render_height"], 10],
+                0,
+                "#3f3f46",
+                30,
+                "#52525b",
+                120,
+                "#a1a1aa",
+              ],
+              "fill-extrusion-height": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                12.8,
+                0,
+                14.0,
+                ["coalesce", ["get", "render_height"], 10],
+              ],
+              "fill-extrusion-base": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                12.8,
+                0,
+                14.0,
+                ["coalesce", ["get", "render_min_height"], 0],
+              ],
+              "fill-extrusion-opacity": 0.88,
+              "fill-extrusion-vertical-gradient": true,
             },
           },
           {
@@ -832,8 +907,12 @@ export default function MapLibreGlobe({
       hudLon = e.lngLat.lng;
       writeHud();
     };
+    const onPitch = () => {
+      setIsTilted(map.getPitch() > 15);
+    };
     map.on("mousemove", onHudMove);
     map.on("zoom", writeHud);
+    map.on("pitch", onPitch);
     map.on("load", writeHud);
 
     const onResize = () => map.resize();
@@ -847,6 +926,7 @@ export default function MapLibreGlobe({
       map.off("moveend", emitViewport);
       map.off("mousemove", onHudMove);
       map.off("zoom", writeHud);
+      map.off("pitch", onPitch);
       window.removeEventListener("resize", onResize);
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -864,8 +944,26 @@ export default function MapLibreGlobe({
     try {
       map.setProjection({ type: mapMode === "3d" ? "globe" : "mercator" });
       if (mapMode === "2d") {
+        map.setTerrain(null);
+        if (map.getLayer("3d-buildings-layer")) {
+          map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
+        }
+        if (map.getLayer("terrain-hillshade")) {
+          map.setLayoutProperty("terrain-hillshade", "visibility", "none");
+        }
         map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.2, Math.min(map.getZoom(), 3.2)), duration: 450 });
       } else {
+        try {
+          map.setTerrain({ source: "terrain-dem", exaggeration: 1.4 });
+        } catch {
+          // Safe guard if DEM not ready yet
+        }
+        if (map.getLayer("3d-buildings-layer")) {
+          map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
+        }
+        if (map.getLayer("terrain-hillshade")) {
+          map.setLayoutProperty("terrain-hillshade", "visibility", "visible");
+        }
         map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 450 });
       }
     } catch {
@@ -894,6 +992,58 @@ export default function MapLibreGlobe({
     }
     if (map.getLayer("country-names-layer")) {
       map.setLayoutProperty("country-names-layer", "visibility", isEarth ? "visible" : "none");
+    }
+
+    // Theme-tuned 3D buildings palette + opacity
+    if (map.getLayer("3d-buildings-layer")) {
+      if (isEarth) {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "case",
+          ["has", "colour"],
+          ["to-color", ["get", "colour"], "#cbd5e1"],
+          ["interpolate", ["linear"], ["coalesce", ["get", "render_height"], 10], 0, "#cbd5e1", 40, "#e2e8f0", 120, "#f8fafc"],
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.86);
+      } else if (isTactical) {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["get", "render_height"], 10],
+          0,
+          "#064e3b",
+          35,
+          "#10b981",
+          120,
+          "#6ee7b7",
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.88);
+      } else if (isThermal) {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["get", "render_height"], 10],
+          0,
+          "#451a03",
+          35,
+          "#d97706",
+          120,
+          "#fde68a",
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.88);
+      } else {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["get", "render_height"], 10],
+          0,
+          "#3f3f46",
+          35,
+          "#52525b",
+          120,
+          "#a1a1aa",
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.88);
+      }
     }
 
     // Theme-tuned Dark Gray Canvas paint grading (zero extra tile downloads!)
@@ -1387,6 +1537,28 @@ export default function MapLibreGlobe({
           >
             <Minus className="h-4 w-4" />
           </button>
+          {mapMode === "3d" && (
+            <button
+              type="button"
+              onClick={() => {
+                const map = mapRef.current;
+                if (!map) return;
+                map.easeTo({
+                  pitch: map.getPitch() > 15 ? 0 : 58,
+                  bearing: map.getPitch() > 15 ? 0 : map.getBearing() || -18,
+                  duration: 650,
+                });
+              }}
+              className={`flex h-9 w-9 items-center justify-center border-r border-zinc-800 transition ${
+                isTilted
+                  ? "bg-sky-500/20 text-sky-300"
+                  : "text-zinc-300 hover:bg-zinc-800 hover:text-white"
+              }`}
+              title={isTilted ? "Top-down view (0°)" : "3D tilted view (58° · or right-click drag)"}
+            >
+              <Box className="h-3.5 w-3.5" />
+            </button>
+          )}
           {onToggleRuler && (
             <button
               type="button"
