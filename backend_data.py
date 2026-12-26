@@ -12,6 +12,7 @@ Provides:
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import os
@@ -562,14 +563,14 @@ PUBLIC_CCTV_FEEDS: List[Dict[str, Any]] = [
 ]
 
 
-def _fetch_tfl_jamcams(limit: int = 80) -> List[Dict[str, Any]]:
-    """Fetch public Transport for London JamCam feed entries."""
+def _fetch_tfl_jamcams(limit: int = 1000) -> List[Dict[str, Any]]:
+    """Fetch public Transport for London JamCam feed entries (all ~889 MP4 + JPG)."""
     try:
         req = urllib.request.Request(
             "https://api.tfl.gov.uk/Place/Type/JamCam",
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=12) as resp:
             rows = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for item in (rows or [])[:limit]:
@@ -590,7 +591,7 @@ def _fetch_tfl_jamcams(limit: int = 80) -> List[Dict[str, Any]]:
                     "lon": float(lon),
                     "stream_url": props.get("videoUrl") or props.get("imageUrl"),
                     "preview_url": props.get("imageUrl"),
-                    "source": "tfl-jamcam",
+                    "source": "TfL JamCam",
                 }
             )
         return out
@@ -598,34 +599,222 @@ def _fetch_tfl_jamcams(limit: int = 80) -> List[Dict[str, Any]]:
         return []
 
 
-def _fetch_caltrans_cameras(limit: int = 60) -> List[Dict[str, Any]]:
-    """Fetch public Caltrans District 4 (Bay Area) CCTV camera list."""
+def _fetch_caltrans_cameras(
+    district: str = "d4",
+    filename: str = "cctvStatusD04.json",
+    label: str = "Caltrans D4",
+    limit: int = 900,
+) -> List[Dict[str, Any]]:
+    """Fetch public Caltrans district CCTV camera list."""
     try:
         req = urllib.request.Request(
-            "https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json",
+            f"https://cwwp2.dot.ca.gov/data/{district}/cctv/{filename}",
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=12) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for entry in (payload.get("data") or [])[:limit]:
             cctv = entry.get("cctv") or {}
+            if str(cctv.get("inService", "true")).lower() == "false":
+                continue
             loc = cctv.get("location") or {}
             img_data = (cctv.get("imageData") or {}).get("static") or {}
             lat = loc.get("latitude")
             lon = loc.get("longitude")
             if not lat or not lon:
                 continue
+            flat, flon = float(lat), float(lon)
+            if flat == 0.0 and flon == 0.0:
+                continue
             out.append(
                 {
-                    "id": f"caltrans-{loc.get('district', 'd4')}-{cctv.get('index', len(out))}",
-                    "name": loc.get("locationName") or "Caltrans Traffic Cam",
-                    "lat": float(lat),
-                    "lon": float(lon),
+                    "id": f"ct-{district}-{cctv.get('index', len(out))}",
+                    "name": loc.get("locationName") or label,
+                    "lat": flat,
+                    "lon": flon,
                     "stream_url": (cctv.get("imageData") or {}).get("streamingVideoURL")
                     or img_data.get("currentImageURL"),
                     "preview_url": img_data.get("currentImageURL"),
-                    "source": "caltrans-dot",
+                    "source": label,
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_austin_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
+    """Fetch Austin, TX DOT traffic camera snapshots (~1,000 cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://data.austintexas.gov/resource/b4k4-adkb.json",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for r in (rows or [])[:limit]:
+            coords = (r.get("location") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            img = r.get("screenshot_address")
+            out.append(
+                {
+                    "id": f"austin-{r.get('camera_id') or r.get('id') or len(out)}",
+                    "name": str(r.get("location_name") or "Austin DOT Cam").strip(),
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "stream_url": img or "https://cctv.austinmobility.io/",
+                    "preview_url": img,
+                    "source": "Austin DOT",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_calgary_cameras(limit: int = 400) -> List[Dict[str, Any]]:
+    """Fetch Calgary, Canada live traffic cameras (~216 cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://data.calgary.ca/resource/k7p9-kppz.json",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for idx, r in enumerate((rows or [])[:limit]):
+            coords = (r.get("point") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            img = (r.get("camera_url") or {}).get("url")
+            out.append(
+                {
+                    "id": f"calgary-{idx}",
+                    "name": str(r.get("camera_location") or "Calgary Traffic Cam"),
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "stream_url": img or "https://trafficcam.calgary.ca/",
+                    "preview_url": img,
+                    "source": "Calgary Traffic",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_finland_cameras(limit: int = 1000) -> List[Dict[str, Any]]:
+    """Fetch Finland Digitraffic WeatherCam stations (~811 stations)."""
+    try:
+        req = urllib.request.Request(
+            "https://tie.digitraffic.fi/api/weathercam/v1/stations",
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Digitraffic-User": "LocationDetector/2.0",
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read()
+            if resp.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            fc = json.loads(raw.decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for f in (fc.get("features") or [])[:limit]:
+            coords = (f.get("geometry") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            props = f.get("properties") or {}
+            preset = next(
+                (p for p in (props.get("presets") or []) if p.get("id") and p.get("inCollection") is not False),
+                None,
+            )
+            img = f"https://weathercam.digitraffic.fi/{preset['id']}.jpg" if preset else None
+            out.append(
+                {
+                    "id": f"fi-{f.get('id') or props.get('id')}",
+                    "name": str(props.get("name") or "Finland WeatherCam").replace("_", " "),
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "stream_url": img or "https://liikennetilanne.fintraffic.fi/",
+                    "preview_url": img,
+                    "source": "Digitraffic FI",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_singapore_cameras(limit: int = 200) -> List[Dict[str, Any]]:
+    """Fetch Singapore data.gov.sg live 1080p traffic snapshots."""
+    try:
+        req = urllib.request.Request(
+            "https://api.data.gov.sg/v1/transport/traffic-images",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = payload.get("items") or []
+        cams = (items[0].get("cameras") if items else None) or []
+        out: List[Dict[str, Any]] = []
+        for c in cams[:limit]:
+            loc = c.get("location") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if lat is None or lon is None:
+                continue
+            img = c.get("image")
+            cid = c.get("camera_id")
+            out.append(
+                {
+                    "id": f"sg-{cid}",
+                    "name": f"Singapore Cam {cid}",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": img or "https://data.gov.sg/",
+                    "preview_url": img,
+                    "source": "Singapore LTA",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_hongkong_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
+    """Fetch Hong Kong Transport Dept traffic snapshot XML (~1,000 live cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw_xml = resp.read()
+        root = ET.fromstring(raw_xml)
+        out: List[Dict[str, Any]] = []
+        for node in root.findall(".//image")[:limit]:
+            key = (node.findtext("key") or "").strip()
+            lat_txt = (node.findtext("latitude") or "").strip()
+            lon_txt = (node.findtext("longitude") or "").strip()
+            img = (node.findtext("url") or "").strip() or None
+            if not key or not lat_txt or not lon_txt:
+                continue
+            if img and not (img.startswith("https://") or img.startswith("http://")):
+                img = None
+            out.append(
+                {
+                    "id": f"hk-{key}",
+                    "name": (node.findtext("description") or f"HK Cam {key}").strip(),
+                    "lat": float(lat_txt),
+                    "lon": float(lon_txt),
+                    "stream_url": img or "https://data.gov.hk/",
+                    "preview_url": img,
+                    "source": "HK Transport Dept",
                 }
             )
         return out
@@ -672,11 +861,18 @@ def _fetch_windy_webcams(limit: int = 40) -> List[Dict[str, Any]]:
 
 
 def sync_cctv_cameras() -> int:
-    """Ingest public TfL, Caltrans DOT, and Windy v3 cameras into `cctv_cameras` SQLite table."""
+    """Ingest global public CCTV networks (UK, US, CA, FI, SG, HK, Windy v3) into `cctv_cameras`."""
     init_db()
     collected: List[Dict[str, Any]] = []
     collected.extend(_fetch_tfl_jamcams())
-    collected.extend(_fetch_caltrans_cameras())
+    collected.extend(_fetch_caltrans_cameras("d4", "cctvStatusD04.json", "Caltrans D4"))
+    collected.extend(_fetch_caltrans_cameras("d11", "cctvStatusD11.json", "Caltrans D11"))
+    collected.extend(_fetch_caltrans_cameras("d3", "cctvStatusD03.json", "Caltrans D3"))
+    collected.extend(_fetch_austin_cameras())
+    collected.extend(_fetch_calgary_cameras())
+    collected.extend(_fetch_finland_cameras())
+    collected.extend(_fetch_singapore_cameras())
+    collected.extend(_fetch_hongkong_cameras())
     collected.extend(_fetch_windy_webcams())
     if not collected:
         return 0
@@ -781,31 +977,37 @@ def get_nearest_cctv_camera(
     return best
 
 
-def get_cctv_feeds(limit: int = 200) -> List[Dict[str, Any]]:
+def get_cctv_feeds(limit: int = 6000) -> List[Dict[str, Any]]:
     """Return cached public live webcam records from `cctv_cameras` SQLite table."""
     init_db()
     with _DB_LOCK:
         with closing(_connect()) as conn:
             rows = conn.execute(
                 "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
-                (max(1, min(500, int(limit))),),
+                (max(1, min(6000, int(limit))),),
             ).fetchall()
     if not rows:
         return PUBLIC_CCTV_FEEDS
-    return [
-        {
-            "id": r["id"],
-            "name": r["name"],
-            "lat": r["lat"],
-            "lon": r["lon"],
-            "stream_url": r["stream_url"],
-            "url": r["stream_url"],
-            "preview_url": r["preview_url"],
-            "source": r["source"],
-            "updated_at": r["updated_at"],
-        }
-        for r in rows
-    ]
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        s_url = r["stream_url"] or ""
+        p_url = r["preview_url"]
+        media_type = "mp4" if ".mp4" in s_url.lower() else ("jpg" if p_url else "link")
+        out.append(
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "lat": r["lat"],
+                "lon": r["lon"],
+                "stream_url": r["stream_url"],
+                "url": r["stream_url"],
+                "preview_url": p_url,
+                "media_type": media_type,
+                "source": r["source"],
+                "updated_at": r["updated_at"],
+            }
+        )
+    return out
 
 
 _WEATHER_STATIONS = [

@@ -39,6 +39,7 @@ import {
   Shield,
 } from "lucide-react";
 import MapLibreGlobe from "@/components/MapLibreGlobe";
+import CctvWallModal from "@/components/CctvWallModal";
 import IntroSplash from "@/components/IntroSplash";
 import RightLayersDeck from "@/components/RightLayersDeck";
 import SpaceBackdrop from "@/components/SpaceBackdrop";
@@ -121,6 +122,7 @@ const VALID_URL_LAYERS: LayerKey[] = [
   "earthquakes",
   "news",
   "cctv",
+  "cctv_previews",
   "countries",
   "satellites",
   "maritime",
@@ -135,6 +137,7 @@ const VALID_URL_LAYERS: LayerKey[] = [
 ];
 
 const LOCAL_ONLY_LAYERS = new Set<LayerKey>([
+  "cctv_previews",
   "solarTerminator",
   "heatmap",
   "confidenceArcs",
@@ -149,6 +152,7 @@ const PRESET_MAP: Record<string, LayerKey[]> = {
     "earthquakes",
     "news",
     "cctv",
+    "cctv_previews",
     "countries",
     "satellites",
     "maritime",
@@ -251,6 +255,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     wildfires: false,
     news: false,
     cctv: false,
+    cctv_previews: false,
     countries: false,
     maritime: false,
     cables: false,
@@ -283,7 +288,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [rainFrames, setRainFrames] = useState<RainFrame[]>([]);
   const [rainIndex, setRainIndex] = useState(0);
   const [rainPlaying, setRainPlaying] = useState(false);
-  const [selectedCctv, setSelectedCctv] = useState<CctvFeed | null>(null);
+  const [cameraWall, setCameraWall] = useState<CctvFeed[]>([]);
   const [liveNewsSource, setLiveNewsSource] = useState("");
   const [liveNewsLoading, setLiveNewsLoading] = useState(false);
   const [urlHydrated, setUrlHydrated] = useState(false);
@@ -421,6 +426,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         .split(",")
         .map((s) => s.trim())
         .filter((s): s is LayerKey => VALID_URL_LAYERS.includes(s as LayerKey));
+      if (requested.includes("cctv_previews") && !requested.includes("cctv")) {
+        requested.push("cctv");
+      }
       if (requested.length > 0) {
         setShowIntro(false);
         setActiveLayers((prev) => {
@@ -1105,11 +1113,48 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     }
   }, [pushLog]);
 
+  const openCameraInWall = useCallback(
+    (cam: CctvFeed) => {
+      const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+      const normalized: CctvFeed = { ...cam, id: cid };
+      setCameraWall((prev) => {
+        if (prev.some((c) => (c.id || `${c.lat.toFixed(4)}-${c.lon.toFixed(4)}`) === cid)) {
+          return prev;
+        }
+        return prev.length >= 8 ? [...prev.slice(1), normalized] : [...prev, normalized];
+      });
+      pushLog(`Camera Wall: ${cam.name} (${cam.source || "public"})`);
+    },
+    [pushLog]
+  );
+
   const handleToggleLayer = async (layerId: LayerKey) => {
     const nextState = !activeLayers[layerId];
-    setActiveLayers((prev) => ({ ...prev, [layerId]: nextState }));
+    setActiveLayers((prev) => {
+      const next = { ...prev, [layerId]: nextState };
+      if (layerId === "cctv_previews" && nextState) {
+        next.cctv = true;
+      } else if (layerId === "cctv" && !nextState) {
+        next.cctv_previews = false;
+      }
+      return next;
+    });
     if (!nextState) {
       pushLog(`Layer disabled: ${layerId}`);
+      return;
+    }
+    if (layerId === "cctv_previews") {
+      if (layerData.cctv.length === 0) {
+        setLayerLoading((prev) => ({ ...prev, cctv: true }));
+        fetchLayerLive("cctv")
+          .then(({ items, source }) => {
+            setLayerData((prev) => ({ ...prev, cctv: items }));
+            pushLog(`Layer loaded: cctv (${items.length} · ${source})`);
+          })
+          .catch(() => {})
+          .finally(() => setLayerLoading((prev) => ({ ...prev, cctv: false })));
+      }
+      pushLog("Live CCTV preview bubbles enabled (visible at city zoom Z11.2+)");
       return;
     }
     if (layerId === "rainRadar") {
@@ -1306,9 +1351,13 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             onSelectCountry={(iso2) => inspectCountry(iso2)}
             maritime={activeLayers.maritime ? layerData.maritime : []}
             cctv={activeLayers.cctv ? layerData.cctv : []}
+            showCctvPreviews={activeLayers.cctv_previews}
+            selectedCctvIds={cameraWall.map(
+              (c) => c.id || `${c.lat.toFixed(4)}-${c.lon.toFixed(4)}`
+            )}
             weatherGrid={activeLayers.weather_grid ? layerData.weather_grid : []}
             rainFrame={activeRainFrame}
-            onSelectCctv={(cam) => setSelectedCctv(cam)}
+            onSelectCctv={openCameraInWall}
             heatmapPoints={activeLayers.heatmap ? heatmapPoints : []}
             showSolarTerminator={activeLayers.solarTerminator}
             showConfidenceArcs={activeLayers.confidenceArcs}
@@ -1739,87 +1788,19 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           )}
         </AnimatePresence>
 
-        {/* CCTV Preview Modal */}
-        <AnimatePresence>
-          {selectedCctv && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setSelectedCctv(null)}
-              className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/55 px-4"
-            >
-              <motion.div
-                initial={{ opacity: 0, scale: 0.94, y: 12 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 8 }}
-                onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm overflow-hidden rounded-2xl border border-emerald-500/35 bg-zinc-950/95 p-4 shadow-2xl"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-                      <Video className="h-4 w-4" />
-                    </span>
-                    <div>
-                      <div className="text-sm font-semibold text-zinc-100">
-                        {selectedCctv.name}
-                      </div>
-                      <div className="font-mono text-[10px] text-zinc-400">
-                        {selectedCctv.city || "Public Webcam"} ·{" "}
-                        {Number(selectedCctv.lat).toFixed(4)},{" "}
-                        {Number(selectedCctv.lon).toFixed(4)}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCctv(null)}
-                    className="rounded p-1 text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-[11px] leading-relaxed text-zinc-400">
-                  Public webcam directory entry (
-                  <code className="text-zinc-300">
-                    {selectedCctv.source || "public-directory"}
-                  </code>
-                  ). Live stream opens externally on the provider&apos;s site.
-                </div>
-
-                <div className="mt-3 grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFlyTarget({
-                        lat: selectedCctv.lat,
-                        lng: selectedCctv.lon,
-                        zoom: 12,
-                        ts: Date.now(),
-                      });
-                      setSelectedCctv(null);
-                    }}
-                    className="flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 py-2 text-xs font-medium text-zinc-100 transition hover:border-sky-500/50 hover:text-sky-300"
-                  >
-                    <Crosshair className="h-3.5 w-3.5" />
-                    Fly to Cam
-                  </button>
-                  <a
-                    href={selectedCctv.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Live Stream
-                  </a>
-                </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Docked OSIRIS-style Global CCTV Camera Wall (up to 8 live feeds) */}
+        <CctvWallModal
+          cameras={cameraWall}
+          onRemove={(camId) =>
+            setCameraWall((prev) =>
+              prev.filter((c) => (c.id || `${c.lat.toFixed(4)}-${c.lon.toFixed(4)}`) !== camId)
+            )
+          }
+          onClear={() => setCameraWall([])}
+          onFlyTo={(cam) =>
+            setFlyTarget({ lat: cam.lat, lng: cam.lon, zoom: 14, ts: Date.now() })
+          }
+        />
 
         {/* Right OSINT Layers Deck */}
         <AnimatePresence>
@@ -2467,8 +2448,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setSelectedCctv(
-                                    pointIntel.nearest_cctv || getNearestCctv(pointIntel.lat, pointIntel.lon)
+                                  openCameraInWall(
+                                    pointIntel.nearest_cctv ||
+                                      getNearestCctv(pointIntel.lat, pointIntel.lon, layerData.cctv)
                                   )
                                 }
                                 className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-emerald-500/50 hover:text-emerald-300"
@@ -2656,7 +2638,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                                     {countryIntel.activity.cctv?.[0] && (
                                       <button
                                         type="button"
-                                        onClick={() => setSelectedCctv(countryIntel.activity!.cctv[0])}
+                                        onClick={() => openCameraInWall(countryIntel.activity!.cctv[0])}
                                         className="flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 py-1 text-[10px] text-emerald-300 transition hover:bg-emerald-500/20"
                                       >
                                         <Video className="h-3 w-3" />

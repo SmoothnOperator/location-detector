@@ -143,9 +143,14 @@ export interface CctvFeed {
   id?: string;
   name: string;
   city?: string;
+  country?: string;
+  region?: string;
   lat: number;
   lon: number;
   url: string;
+  stream_url?: string | null;
+  preview_url?: string | null;
+  media_type?: "mp4" | "jpg" | "link";
   source?: string;
   distance_km?: number;
 }
@@ -360,6 +365,7 @@ export type LayerKey =
   | "wildfires"
   | "news"
   | "cctv"
+  | "cctv_previews"
   | "countries"
   | "maritime"
   | "cables"

@@ -140,6 +140,8 @@ interface MapLibreGlobeProps {
   onSelectCountry?: (iso2: string) => void;
   maritime?: MaritimeItem[];
   cctv?: CctvFeed[];
+  showCctvPreviews?: boolean;
+  selectedCctvIds?: string[];
   weatherGrid?: WeatherGridItem[];
   rainFrame?: RainFrame | null;
   onSelectCctv?: (cam: CctvFeed) => void;
@@ -180,6 +182,8 @@ export default function MapLibreGlobe({
   onSelectCountry,
   maritime = [],
   cctv = [],
+  showCctvPreviews = false,
+  selectedCctvIds = [],
   weatherGrid = [],
   rainFrame = null,
   onSelectCctv,
@@ -209,8 +213,26 @@ export default function MapLibreGlobe({
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
   const onViewportChangeRef = useRef(onViewportChange);
+  const cctvRef = useRef<CctvFeed[]>(cctv);
+  const cctvByIdRef = useRef<Map<string, CctvFeed>>(new Map());
+  const showCctvPreviewsRef = useRef(showCctvPreviews);
   const [styleTick, setStyleTick] = useState(0);
   const [isTilted, setIsTilted] = useState(false);
+  const [previewCards, setPreviewCards] = useState<{ cam: CctvFeed; x: number; y: number }[]>([]);
+  const [previewNonce, setPreviewNonce] = useState(() => Math.floor(Date.now() / 15000));
+
+  useEffect(() => {
+    cctvRef.current = cctv;
+    const mapById = new Map<string, CctvFeed>();
+    for (const cam of cctv) {
+      const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+      mapById.set(cid, cam);
+    }
+    cctvByIdRef.current = mapById;
+  }, [cctv]);
+  useEffect(() => {
+    showCctvPreviewsRef.current = showCctvPreviews;
+  }, [showCctvPreviews]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -317,6 +339,8 @@ export default function MapLibreGlobe({
           "earthquakes-src": { type: "geojson", data: emptyFC() },
           "wildfires-src": { type: "geojson", data: emptyFC() },
           "news-src": { type: "geojson", data: emptyFC() },
+          "cctv-src": { type: "geojson", data: emptyFC() },
+          "cctv-selected-src": { type: "geojson", data: emptyFC() },
           "ruler-src": { type: "geojson", data: emptyFC() },
         },
         layers: [
@@ -624,6 +648,57 @@ export default function MapLibreGlobe({
             },
           },
           {
+            id: "cctv-layer",
+            type: "circle",
+            source: "cctv-src",
+            paint: {
+              "circle-radius": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                1.5,
+                2.5,
+                6,
+                3.4,
+                10,
+                4.6,
+                14,
+                6.2,
+              ],
+              "circle-color": "#10b981",
+              "circle-opacity": 0.9,
+              "circle-stroke-width": 1,
+              "circle-stroke-color": "#052e16",
+            },
+          },
+          {
+            id: "cctv-selected-layer",
+            type: "circle",
+            source: "cctv-selected-src",
+            paint: {
+              "circle-radius": 10,
+              "circle-color": "rgba(245, 158, 11, 0.2)",
+              "circle-stroke-width": 2.2,
+              "circle-stroke-color": "#f59e0b",
+            },
+          },
+          {
+            id: "cctv-selected-label",
+            type: "symbol",
+            source: "cctv-selected-src",
+            layout: {
+              "text-field": ["get", "slot"],
+              "text-font": ["Noto Sans Bold"],
+              "text-size": 10,
+              "text-allow-overlap": true,
+            },
+            paint: {
+              "text-color": "#fef3c7",
+              "text-halo-color": "#09090b",
+              "text-halo-width": 1.2,
+            },
+          },
+          {
             id: "ruler-layer",
             type: "circle",
             source: "ruler-src",
@@ -677,6 +752,7 @@ export default function MapLibreGlobe({
       "wildfires-layer",
       "news-layer",
       "cables-layer",
+      "cctv-layer",
     ];
 
     let aborted = false;
@@ -756,8 +832,19 @@ export default function MapLibreGlobe({
         }
       });
 
+      map.on("click", "cctv-layer", (e) => {
+        const cid = e.features?.[0]?.properties?.id;
+        if (cid) {
+          e.preventDefault();
+          const cam = cctvByIdRef.current.get(String(cid));
+          if (cam) onSelectCctvRef.current?.(cam);
+        }
+      });
+
       map.on("click", (e) => {
-        const hits = map.queryRenderedFeatures(e.point, { layers: ["countries-layer"] });
+        const hits = map.queryRenderedFeatures(e.point, {
+          layers: ["countries-layer", "cctv-layer"],
+        });
         if (hits.length > 0) return;
         onMapClickRef.current?.(e.lngLat.lat, e.lngLat.lng);
       });
@@ -1266,6 +1353,35 @@ export default function MapLibreGlobe({
     );
 
     setData(
+      "cctv-src",
+      cctv.map((cam) => {
+        const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+        const place = [cam.city, cam.country].filter(Boolean).join(", ");
+        const badge = cam.media_type === "mp4" ? "MP4" : cam.preview_url ? "LIVE" : "LINK";
+        return {
+          type: "Feature",
+          properties: {
+            id: cid,
+            label: `${cam.name}${place ? ` · ${place}` : ""} [${badge} · ${cam.source || "public"}]`,
+          },
+          geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
+        };
+      })
+    );
+
+    const selectedFeatures: GeoJSON.Feature[] = [];
+    selectedCctvIds.forEach((cid, idx) => {
+      const cam = cctvByIdRef.current.get(cid);
+      if (!cam) return;
+      selectedFeatures.push({
+        type: "Feature",
+        properties: { id: cid, slot: String(idx + 1) },
+        geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
+      });
+    });
+    setData("cctv-selected-src", selectedFeatures);
+
+    setData(
       "ruler-src",
       rulerPoints.map((pt, idx) => ({
         type: "Feature",
@@ -1285,6 +1401,8 @@ export default function MapLibreGlobe({
     capitals,
     countries,
     maritime,
+    cctv,
+    selectedCctvIds,
     weatherGrid,
     heatmapPoints,
     showConfidenceArcs,
@@ -1293,7 +1411,7 @@ export default function MapLibreGlobe({
     styleTick,
   ]);
 
-  // Interactive HTML Markers (Predictions, Actual Pin, Satellites, CCTV)
+  // Interactive HTML Markers (Predictions, Actual Pin, Satellites — 5k+ CCTV uses GPU GeoJSON)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
@@ -1331,23 +1449,67 @@ export default function MapLibreGlobe({
         new maplibregl.Marker({ element: el }).setLngLat([sat.lon, sat.lat]).addTo(map)
       );
     });
+  }, [predictions, actual, satellites, styleTick]);
 
-    cctv.forEach((cam) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = "CAM";
-      btn.title = `Live Cam: ${cam.name} (${cam.city || "Public"})`;
-      btn.style.cssText =
-        "padding:1px 5px;border-radius:4px;background:#052e16;border:1px solid #10b981;color:#6ee7b7;font-family:ui-monospace,monospace;font-size:8px;font-weight:700;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.6);";
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        onSelectCctvRef.current?.(cam);
-      });
-      markersRef.current.push(
-        new maplibregl.Marker({ element: btn }).setLngLat([cam.lon, cam.lat]).addTo(map)
-      );
-    });
-  }, [predictions, actual, satellites, cctv, styleTick]);
+  // OSIRIS-style floating live snapshot bubbles anchored to up to 6 visible cams at city zoom
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current || !showCctvPreviews || cctv.length === 0) {
+      setPreviewCards([]);
+      return;
+    }
+
+    let rafId = 0;
+    const recompute = () => {
+      rafId = 0;
+      if (!showCctvPreviewsRef.current || map.getZoom() < 11.2) {
+        setPreviewCards([]);
+        return;
+      }
+      const bounds = map.getBounds();
+      const canvas = map.getCanvas();
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      const placed: { cam: CctvFeed; x: number; y: number }[] = [];
+      for (const cam of cctvRef.current) {
+        const preview = cam.preview_url;
+        if (!preview || !(preview.startsWith("https://") || preview.startsWith("http://"))) {
+          continue;
+        }
+        if (!bounds.contains([cam.lon, cam.lat])) continue;
+        const pt = map.project([cam.lon, cam.lat]);
+        if (pt.x < 70 || pt.x > w - 70 || pt.y < 120 || pt.y > h - 80) continue;
+        const tooClose = placed.some(
+          (p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 145
+        );
+        if (tooClose) continue;
+        placed.push({ cam, x: Math.round(pt.x), y: Math.round(pt.y) });
+        if (placed.length >= 6) break;
+      }
+      setPreviewCards(placed);
+    };
+
+    const schedule = () => {
+      if (!rafId) rafId = requestAnimationFrame(recompute);
+    };
+
+    recompute();
+    map.on("move", schedule);
+    map.on("zoom", schedule);
+    map.on("moveend", schedule);
+
+    const refreshTimer = setInterval(() => {
+      if (!document.hidden) setPreviewNonce(Math.floor(Date.now() / 15000));
+    }, 15000);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      clearInterval(refreshTimer);
+      map.off("move", schedule);
+      map.off("zoom", schedule);
+      map.off("moveend", schedule);
+    };
+  }, [showCctvPreviews, cctv, styleTick]);
 
   // Smooth flyTo on Search, URL params, News clicks, or Country selection
   useEffect(() => {
@@ -1388,6 +1550,56 @@ export default function MapLibreGlobe({
       style={{ ["--map-ctrl-right" as string]: `${dockRightOffset + 8}px` }}
     >
       <div ref={containerRef} className="h-full w-full" />
+
+      {/* OSIRIS-style city-zoom floating CCTV live preview bubbles (max 6 visible) */}
+      {showCctvPreviews && previewCards.length > 0 && (
+        <div className="pointer-events-none fixed inset-0 z-[950] overflow-hidden">
+          {previewCards.map(({ cam, x, y }) => {
+            const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+            const sep = cam.preview_url!.includes("?") ? "&" : "?";
+            const imgSrc = `${cam.preview_url}${sep}_t=${previewNonce}`;
+            const isMp4 = cam.media_type === "mp4" || Boolean(cam.stream_url?.toLowerCase().includes(".mp4"));
+            return (
+              <button
+                key={cid}
+                type="button"
+                onClick={() => onSelectCctvRef.current?.(cam)}
+                style={{ left: x, top: y }}
+                title={`Open ${cam.name} in Camera Wall`}
+                className="pointer-events-auto group absolute w-[132px] -translate-x-1/2 -translate-y-[calc(100%+12px)] overflow-hidden rounded-lg border border-emerald-500/55 bg-zinc-950/95 text-left shadow-[0_8px_24px_rgba(0,0,0,0.75)] backdrop-blur-sm transition hover:z-20 hover:scale-105 hover:border-amber-400"
+              >
+                <div className="relative h-[74px] w-full overflow-hidden bg-black">
+                  <span className="pointer-events-none absolute left-1 top-1 z-10 h-2 w-2 border-l border-t border-emerald-400/80" />
+                  <span className="pointer-events-none absolute right-1 top-1 z-10 h-2 w-2 border-r border-t border-emerald-400/80" />
+                  <span className="pointer-events-none absolute bottom-1 left-1 z-10 h-2 w-2 border-b border-l border-emerald-400/80" />
+                  <span className="pointer-events-none absolute bottom-1 right-1 z-10 h-2 w-2 border-b border-r border-emerald-400/80" />
+                  <div
+                    className="pointer-events-none absolute inset-0 z-10 opacity-20"
+                    style={{
+                      backgroundImage:
+                        "repeating-linear-gradient(0deg, rgba(0,0,0,0.5) 0px, rgba(0,0,0,0.5) 1px, transparent 1px, transparent 3px)",
+                    }}
+                  />
+                  <span className="absolute left-1.5 top-1 z-20 flex items-center gap-1 rounded bg-black/75 px-1 py-[1px] font-mono text-[7px] font-bold uppercase tracking-wider text-zinc-100">
+                    <span className="h-1 w-1 animate-pulse rounded-full bg-red-500" />
+                    {isMp4 ? "MP4" : "LIVE"}
+                  </span>
+                  <img
+                    src={imgSrc}
+                    alt={cam.name}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="truncate border-t border-emerald-500/25 bg-zinc-950 px-1.5 py-0.5 font-mono text-[7.5px] uppercase tracking-wide text-emerald-200 group-hover:text-amber-200">
+                  {cam.name}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Live zero-lag orbital cursor telemetry HUD */}
       <div
