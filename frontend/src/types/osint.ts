@@ -351,6 +351,8 @@ export interface PlaceSearchResult {
   lon: number;
 }
 
+export type GlobeTheme = "obsidian" | "earth" | "tactical" | "thermal";
+
 export type LayerKey =
   | "earthquakes"
   | "satellites"

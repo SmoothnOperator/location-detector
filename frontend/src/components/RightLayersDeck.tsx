@@ -31,7 +31,14 @@ import {
   X,
 } from "lucide-react";
 import AnimatedList from "./reactbits/AnimatedList.jsx";
-import type { ActiveLayersMap, LayerDataMap, LayerKey } from "@/types/osint";
+import type { ActiveLayersMap, GlobeTheme, LayerDataMap, LayerKey } from "@/types/osint";
+
+const THEME_OPTIONS: { id: GlobeTheme; label: string; dot: string; activeRing: string }[] = [
+  { id: "obsidian", label: "Obsidian", dot: "bg-zinc-300", activeRing: "border-zinc-400 bg-zinc-800 text-zinc-50" },
+  { id: "earth", label: "Earth", dot: "bg-sky-400", activeRing: "border-sky-400/60 bg-sky-500/20 text-sky-100" },
+  { id: "tactical", label: "Tactical", dot: "bg-emerald-400", activeRing: "border-emerald-400/60 bg-emerald-500/20 text-emerald-100" },
+  { id: "thermal", label: "Thermal", dot: "bg-amber-400", activeRing: "border-amber-400/60 bg-amber-500/20 text-amber-100" },
+];
 
 const springSnappy = { type: "spring" as const, stiffness: 380, damping: 32 };
 
@@ -57,6 +64,8 @@ interface RightLayersDeckProps {
   confidenceArcCount: number;
   globeSkin: "day" | "night";
   onChangeGlobeSkin: (skin: "day" | "night") => void;
+  theme?: GlobeTheme;
+  onChangeTheme?: (theme: GlobeTheme) => void;
   mapMode: "3d" | "2d";
   onChangeMapMode: (mode: "3d" | "2d") => void;
   rainFrameCount?: number;
@@ -90,10 +99,25 @@ export default function RightLayersDeck({
   confidenceArcCount,
   globeSkin,
   onChangeGlobeSkin,
+  theme,
+  onChangeTheme,
   mapMode,
   onChangeMapMode,
   rainFrameCount = 0,
 }: RightLayersDeckProps) {
+  const resolvedTheme: GlobeTheme =
+    theme ?? (globeSkin === "day" ? "earth" : "obsidian");
+  const selectTheme = (next: GlobeTheme) => {
+    onChangeTheme?.(next);
+    onChangeGlobeSkin(next === "earth" ? "day" : "night");
+  };
+  const cycleTheme = () => {
+    const idx = THEME_OPTIONS.findIndex((t) => t.id === resolvedTheme);
+    selectTheme(THEME_OPTIONS[(idx + 1) % THEME_OPTIONS.length].id);
+  };
+  const activeThemeMeta =
+    THEME_OPTIONS.find((t) => t.id === resolvedTheme) ?? THEME_OPTIONS[0];
+
   const [openPanel, setOpenPanel] = useState<PanelKey | null>(null);
 
   useEffect(() => {
@@ -341,7 +365,7 @@ export default function RightLayersDeck({
         initial={{ opacity: 0, x: 14 }}
         animate={{ opacity: 1, x: 0 }}
         transition={springSnappy}
-        className="fixed right-2.5 top-[58px] z-[1005] flex flex-col items-center gap-1 overflow-visible rounded-full border border-white/10 bg-zinc-950/75 p-1 shadow-2xl backdrop-blur-md"
+        className="gd-glass-rail fixed right-2.5 top-[58px] z-[1005] flex flex-col items-center gap-1 overflow-visible rounded-full border border-white/10 bg-zinc-950/75 p-1 backdrop-blur-md"
       >
         {/* Group 1: Category drawers (Presets, Live Events, Space & Infra, Overlays & View) */}
         {(onApplyPreset || onCopyShareUrl) && (
@@ -504,18 +528,22 @@ export default function RightLayersDeck({
         <div className="group relative">
           <button
             type="button"
-            onClick={() => onChangeGlobeSkin(globeSkin === "night" ? "day" : "night")}
-            aria-label={`Switch to ${globeSkin === "night" ? "Satellite" : "Black & Grey"}`}
-            title={globeSkin === "night" ? "Black & Grey (click for Satellite)" : "Satellite (click for Black & Grey)"}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-zinc-400 transition hover:bg-white/10 hover:text-white"
+            onClick={cycleTheme}
+            aria-label={`Theme: ${activeThemeMeta.label} (click to cycle)`}
+            title={`Theme: ${activeThemeMeta.label} — click to cycle Obsidian / Earth / Tactical / Thermal`}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-zinc-300 transition hover:bg-white/10 hover:text-white"
           >
-            {globeSkin === "night" ? (
-              <Moon className="h-4 w-4" />
+            {resolvedTheme === "earth" ? (
+              <Sun className="h-4 w-4 text-sky-300" />
+            ) : resolvedTheme === "tactical" ? (
+              <Radar className="h-4 w-4 text-emerald-400" />
+            ) : resolvedTheme === "thermal" ? (
+              <Flame className="h-4 w-4 text-amber-400" />
             ) : (
-              <Sun className="h-4 w-4 text-amber-300" />
+              <Moon className="h-4 w-4 text-zinc-200" />
             )}
           </button>
-          <RailTooltip label={globeSkin === "night" ? "Black & Grey" : "Satellite"} />
+          <RailTooltip label={activeThemeMeta.label} meta="THEME" />
         </div>
       </motion.aside>
 
@@ -652,27 +680,21 @@ export default function RightLayersDeck({
             {activeGroup.key === "overlays" && (
               <div className="space-y-1.5 border-t border-zinc-800/70 px-2.5 pb-2.5 pt-2">
                 <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      { id: "night", label: "Black & Grey", icon: Moon },
-                      { id: "day", label: "Satellite", icon: Sun },
-                    ] as const
-                  ).map((s) => {
-                    const Icon = s.icon;
-                    const active = globeSkin === s.id;
+                  {THEME_OPTIONS.map((opt) => {
+                    const active = resolvedTheme === opt.id;
                     return (
                       <button
-                        key={s.id}
+                        key={opt.id}
                         type="button"
-                        onClick={() => onChangeGlobeSkin(s.id)}
-                        className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10px] font-medium transition ${
+                        onClick={() => selectTheme(opt.id)}
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[10px] font-medium transition ${
                           active
-                            ? "border-zinc-500 bg-zinc-800 text-zinc-50"
+                            ? opt.activeRing
                             : "border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
                         }`}
                       >
-                        <Icon className="h-3 w-3" />
-                        {s.label}
+                        <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
+                        {opt.label}
                       </button>
                     );
                   })}

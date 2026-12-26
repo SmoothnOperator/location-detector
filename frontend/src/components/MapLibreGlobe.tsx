@@ -20,6 +20,7 @@ import type {
   EarthquakeItem,
   FlightItem,
   FlyTarget,
+  GlobeTheme,
   HubItem,
   MaritimeItem,
   NewsIncidentItem,
@@ -132,6 +133,7 @@ interface MapLibreGlobeProps {
   onMapClick?: (lat: number, lon: number) => void;
   selectedRank: number | null;
   globeSkin?: "day" | "night";
+  theme?: GlobeTheme;
   mapMode?: "3d" | "2d";
   loading?: boolean;
   earthquakes?: EarthquakeItem[];
@@ -172,6 +174,7 @@ export default function MapLibreGlobe({
   onMapClick,
   selectedRank,
   globeSkin = "night",
+  theme,
   mapMode = "3d",
   loading = false,
   earthquakes = [],
@@ -204,7 +207,10 @@ export default function MapLibreGlobe({
   dockLeftOffset = 0,
   dockRightOffset = 0,
 }: MapLibreGlobeProps) {
+  const resolvedTheme: GlobeTheme =
+    theme ?? (globeSkin === "day" ? "earth" : "obsidian");
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const telemetryRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const readyRef = useRef(false);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -215,11 +221,13 @@ export default function MapLibreGlobe({
   const onViewportChangeRef = useRef(onViewportChange);
   const atmoStateRef = useRef<AtmosphereShaderState>({
     globeSkin,
+    theme: resolvedTheme,
     showSolarTerminator,
   });
   const cloudStateRef = useRef<ThreeCloudState>({
     enabled: showClouds,
     globeSkin,
+    theme: resolvedTheme,
     reducedMotion: false,
   });
   const radarStateRef = useRef<RadarShaderState>({
@@ -237,11 +245,17 @@ export default function MapLibreGlobe({
   }, []);
 
   useEffect(() => {
-    atmoStateRef.current = { globeSkin, showSolarTerminator };
+    const effectiveSkin = resolvedTheme === "earth" ? "day" : "night";
+    atmoStateRef.current = {
+      globeSkin: effectiveSkin,
+      theme: resolvedTheme,
+      showSolarTerminator,
+    };
     cloudStateRef.current.enabled = showClouds;
-    cloudStateRef.current.globeSkin = globeSkin;
+    cloudStateRef.current.globeSkin = effectiveSkin;
+    cloudStateRef.current.theme = resolvedTheme;
     mapRef.current?.triggerRepaint();
-  }, [globeSkin, showSolarTerminator, showClouds]);
+  }, [resolvedTheme, globeSkin, showSolarTerminator, showClouds]);
 
   useEffect(() => {
     const targets: RadarTarget[] = [];
@@ -800,6 +814,28 @@ export default function MapLibreGlobe({
     };
     map.on("moveend", emitViewport);
 
+    // Zero-lag live cursor telemetry HUD (direct DOM text write = 0 React re-renders)
+    let hudLat = WORLD_CENTER[1];
+    let hudLon = WORLD_CENTER[0];
+    const writeHud = () => {
+      if (!telemetryRef.current) return;
+      const z = map.getZoom();
+      const altKm = Math.round(16000 / Math.pow(2, z - 1));
+      const altStr = altKm >= 1000 ? `${(altKm / 1000).toFixed(1)}k km` : `${Math.max(1, altKm)} km`;
+      const latDir = hudLat >= 0 ? "N" : "S";
+      const lonDir = hudLon >= 0 ? "E" : "W";
+      telemetryRef.current.textContent =
+        `${Math.abs(hudLat).toFixed(2)}°${latDir} · ${Math.abs(hudLon).toFixed(2)}°${lonDir} · Z${z.toFixed(1)} · ${altStr}`;
+    };
+    const onHudMove = (e: maplibregl.MapMouseEvent) => {
+      hudLat = e.lngLat.lat;
+      hudLon = e.lngLat.lng;
+      writeHud();
+    };
+    map.on("mousemove", onHudMove);
+    map.on("zoom", writeHud);
+    map.on("load", writeHud);
+
     const onResize = () => map.resize();
     window.addEventListener("resize", onResize);
 
@@ -809,6 +845,8 @@ export default function MapLibreGlobe({
       aborted = true;
       if (vpTimer) clearTimeout(vpTimer);
       map.off("moveend", emitViewport);
+      map.off("mousemove", onHudMove);
+      map.off("zoom", writeHud);
       window.removeEventListener("resize", onResize);
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -835,24 +873,66 @@ export default function MapLibreGlobe({
     }
   }, [mapMode, styleTick]);
 
-  // Switch Black & Grey Dark Canvas (night) vs Satellite (day)
+  // Apply 4 cinematic themes (Obsidian / Earth / Tactical / Thermal)
+  // via zero-cost GPU raster paint grading + live MapLibre sky atmosphere.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-    const isNight = globeSkin === "night";
-    map.setLayoutProperty("base-esri-sat", "visibility", isNight ? "none" : "visible");
-    map.setLayoutProperty("base-esri-labels", "visibility", isNight ? "none" : "visible");
-    map.setLayoutProperty("base-esri-dark", "visibility", isNight ? "visible" : "none");
-    map.setLayoutProperty("base-esri-dark-labels", "visibility", isNight ? "visible" : "none");
+    const isEarth = resolvedTheme === "earth";
+    const isTactical = resolvedTheme === "tactical";
+    const isThermal = resolvedTheme === "thermal";
+
+    map.setLayoutProperty("base-esri-sat", "visibility", isEarth ? "visible" : "none");
+    map.setLayoutProperty("base-esri-labels", "visibility", isEarth ? "visible" : "none");
+    map.setLayoutProperty("base-esri-dark", "visibility", isEarth ? "none" : "visible");
+    map.setLayoutProperty("base-esri-dark-labels", "visibility", isEarth ? "none" : "visible");
+
     // World_Dark_Gray_Base already bakes country names + borders into its raster tiles.
-    // Only show Natural Earth country borders/names in Satellite mode (pure imagery).
+    // Only show Natural Earth country borders/names in Earth (Satellite) mode below zoom 5.0.
     if (map.getLayer("country-borders-layer")) {
-      map.setLayoutProperty("country-borders-layer", "visibility", isNight ? "none" : "visible");
+      map.setLayoutProperty("country-borders-layer", "visibility", isEarth ? "visible" : "none");
     }
     if (map.getLayer("country-names-layer")) {
-      map.setLayoutProperty("country-names-layer", "visibility", isNight ? "none" : "visible");
+      map.setLayoutProperty("country-names-layer", "visibility", isEarth ? "visible" : "none");
     }
-  }, [globeSkin, styleTick]);
+
+    // Theme-tuned Dark Gray Canvas paint grading (zero extra tile downloads!)
+    if (!isEarth) {
+      map.setPaintProperty("base-esri-dark", "raster-saturation", isTactical || isThermal ? -0.35 : -1);
+      map.setPaintProperty("base-esri-dark", "raster-hue-rotate", isTactical ? 135 : isThermal ? 28 : 0);
+      map.setPaintProperty("base-esri-dark", "raster-brightness-max", isTactical ? 0.56 : isThermal ? 0.62 : 0.58);
+      map.setPaintProperty("base-esri-dark", "raster-contrast", isTactical ? 0.42 : isThermal ? 0.38 : 0.32);
+    }
+
+    // Live 3D atmosphere horizon halo per theme
+    try {
+      const horizonColor = isEarth
+        ? "rgba(56, 189, 248, 0.52)"
+        : isTactical
+          ? "rgba(16, 185, 129, 0.42)"
+          : isThermal
+            ? "rgba(245, 158, 11, 0.42)"
+            : "rgba(148, 163, 184, 0.30)";
+      const fogColor = isEarth
+        ? "rgba(12, 34, 68, 0.32)"
+        : isTactical
+          ? "rgba(2, 24, 18, 0.32)"
+          : isThermal
+            ? "rgba(28, 16, 4, 0.32)"
+            : "rgba(9, 9, 11, 0.28)";
+      map.setSky({
+        "sky-color": "transparent",
+        "sky-horizon-blend": 0.48,
+        "horizon-color": horizonColor,
+        "horizon-fog-blend": 0.56,
+        "fog-color": fogColor,
+        "fog-ground-blend": 0.35,
+        "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.56, 5, 0.22, 8, 0],
+      });
+    } catch {
+      // Safe guard if sky API unavailable during transition
+    }
+  }, [resolvedTheme, styleTick]);
 
   // Native GPU RainViewer radar raster layer (low maxzoom to avoid HTTP 429 rate-limits)
   useEffect(() => {
@@ -1274,6 +1354,17 @@ export default function MapLibreGlobe({
       style={{ ["--map-ctrl-right" as string]: `${dockRightOffset + 8}px` }}
     >
       <div ref={containerRef} className="h-full w-full" />
+
+      {/* Live zero-lag orbital cursor telemetry HUD */}
+      <div
+        style={{ left: dockLeftOffset + 10 }}
+        className="gd-telemetry-pill pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left] duration-300 md:flex"
+      >
+        <span className="gd-accent-dot h-1.5 w-1.5 rounded-full" />
+        <span ref={telemetryRef} className="tabular-nums tracking-tight">
+          20.00°N · 20.00°E · Z1.8 · 9.2k km
+        </span>
+      </div>
 
       <div
         style={{ left: dockLeftOffset, right: dockRightOffset }}

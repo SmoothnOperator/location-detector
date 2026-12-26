@@ -66,6 +66,7 @@ import type {
   CountryIntel,
   ExifInfo,
   FlyTarget,
+  GlobeTheme,
   HistoryEntry,
   LandmarkItem,
   LayerDataMap,
@@ -229,7 +230,13 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showRightDeck, setShowRightDeck] = useState(true);
   const [globeSkin, setGlobeSkin] = useState<"day" | "night">("night");
+  const [theme, setTheme] = useState<GlobeTheme>("obsidian");
   const [mapMode, setMapMode] = useState<"3d" | "2d">("3d");
+
+  const handleSelectTheme = (next: GlobeTheme) => {
+    setTheme(next);
+    setGlobeSkin(next === "earth" ? "day" : "night");
+  };
   const [clock, setClock] = useState(() => formatUtc(new Date()));
 
   const [file, setFile] = useState<File | null>(null);
@@ -383,6 +390,15 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     if (modeParam === "2d" || modeParam === "3d") {
       setMapMode(modeParam);
     }
+    const themeParam = params.get("theme");
+    if (
+      themeParam === "obsidian" ||
+      themeParam === "earth" ||
+      themeParam === "tactical" ||
+      themeParam === "thermal"
+    ) {
+      handleSelectTheme(themeParam);
+    }
 
     if (
       params.has("lat") &&
@@ -461,8 +477,13 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     } else {
       url.searchParams.delete("mode");
     }
+    if (theme !== "obsidian") {
+      url.searchParams.set("theme", theme);
+    } else {
+      url.searchParams.delete("theme");
+    }
     window.history.replaceState({}, "", url.toString());
-  }, [activeLayers, mapMode, urlHydrated]);
+  }, [activeLayers, mapMode, theme, urlHydrated]);
 
   useEffect(() => {
     const country = pointIntel?.capital?.country;
@@ -1248,8 +1269,18 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   };
 
   return (
-    <ClickSpark sparkColor="#38bdf8" sparkSize={8} sparkRadius={18} sparkCount={8}>
-      <div className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
+    <ClickSpark
+      sparkColor={
+        theme === "tactical" ? "#10b981" : theme === "thermal" ? "#f59e0b" : "#38bdf8"
+      }
+      sparkSize={8}
+      sparkRadius={18}
+      sparkCount={8}
+    >
+      <div
+        data-theme={theme}
+        className="relative h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100"
+      >
         <AnimatePresence>
           {showIntro && <IntroSplash key="intro" onFinish={() => setShowIntro(false)} />}
         </AnimatePresence>
@@ -1263,6 +1294,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             onMapClick={handleMapClick}
             selectedRank={selectedRank}
             globeSkin={globeSkin}
+            theme={theme}
             mapMode={mapMode}
             loading={loading}
             earthquakes={activeLayers.earthquakes ? layerData.earthquakes : []}
@@ -1808,7 +1840,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               heatmapCount={heatmapPoints.length}
               confidenceArcCount={Math.max(0, predictions.length - 1)}
               globeSkin={globeSkin}
-              onChangeGlobeSkin={setGlobeSkin}
+              onChangeGlobeSkin={(skin) => handleSelectTheme(skin === "day" ? "earth" : "obsidian")}
+              theme={theme}
+              onChangeTheme={handleSelectTheme}
               mapMode={mapMode}
               onChangeMapMode={setMapMode}
               rainFrameCount={rainFrames.length}
@@ -1822,7 +1856,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           initial={{ opacity: 0, x: -14 }}
           animate={{ opacity: 1, x: 0 }}
           transition={springSnappy}
-          className="fixed left-2.5 top-[58px] z-[1020] flex flex-col items-center gap-1 overflow-visible rounded-full border border-white/10 bg-zinc-950/75 p-1 shadow-2xl backdrop-blur-md"
+          className="gd-glass-rail fixed left-2.5 top-[58px] z-[1020] flex flex-col items-center gap-1 overflow-visible rounded-full border border-white/10 bg-zinc-950/75 p-1 backdrop-blur-md"
         >
           <div className="group relative">
             <motion.div
@@ -3164,30 +3198,30 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               ))}
             </div>
 
-            <div className="pointer-events-auto hidden items-center rounded-lg border border-zinc-800 bg-zinc-950/95 p-0.5 shadow-lg sm:flex">
+            <div className="pointer-events-auto hidden items-center gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950/95 p-0.5 shadow-lg sm:flex">
               {(
                 [
-                  { id: "night", label: "Grey", icon: Moon },
-                  { id: "day", label: "Sat", icon: Sun },
+                  { id: "obsidian", label: "Obsidian", dot: "bg-zinc-300", active: "bg-zinc-800 text-zinc-100" },
+                  { id: "earth", label: "Earth", dot: "bg-sky-400", active: "bg-sky-500/20 text-sky-100 ring-1 ring-sky-400/40" },
+                  { id: "tactical", label: "Tac", dot: "bg-emerald-400", active: "bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400/40" },
+                  { id: "thermal", label: "Therm", dot: "bg-amber-400", active: "bg-amber-500/20 text-amber-100 ring-1 ring-amber-400/40" },
                 ] as const
-              ).map((s) => {
-                const Icon = s.icon;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setGlobeSkin(s.id)}
-                    className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                      globeSkin === s.id
-                        ? "bg-zinc-800 text-zinc-100"
-                        : "text-zinc-500 hover:text-zinc-200"
-                    }`}
-                  >
-                    <Icon className="h-3 w-3" />
-                    {s.label}
-                  </button>
-                );
-              })}
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleSelectTheme(t.id)}
+                  title={`${t.label} theme`}
+                  className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] font-medium transition ${
+                    theme === t.id ? t.active : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />
+                  <span className={theme === t.id ? "inline" : "hidden xl:inline"}>
+                    {t.label}
+                  </span>
+                </button>
+              ))}
             </div>
 
             <button

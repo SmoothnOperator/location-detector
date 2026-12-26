@@ -18,7 +18,16 @@ import { computeSubsolarDirection } from "./globeShaders";
 export interface ThreeCloudState {
   enabled: boolean;
   globeSkin: "day" | "night";
+  theme?: "obsidian" | "earth" | "tactical" | "thermal";
   reducedMotion: boolean;
+}
+
+function cloudThemeIndex(theme?: string, globeSkin?: string): number {
+  if (theme === "earth") return 1;
+  if (theme === "tactical") return 2;
+  if (theme === "thermal") return 3;
+  if (theme === "obsidian") return 0;
+  return globeSkin === "day" ? 1 : 0;
 }
 
 // Fast JS seamless spherical fBM baker (runs ONCE at startup, ~20–35ms)
@@ -139,6 +148,7 @@ uniform float uTime;
 uniform vec3 uSunDir;
 uniform vec4 uClipPlane;
 uniform float uIsNight;
+uniform float uTheme;
 uniform float uZoom;
 uniform float uGlobeMix;
 uniform float uZoomVel;
@@ -176,17 +186,29 @@ void main() {
   vec3 dayLit = vec3(0.97, 0.99, 1.0);
   vec3 dayShade = vec3(0.18, 0.25, 0.38);
   vec3 duskTint = mix(vec3(1.0, 0.54, 0.26), vec3(0.72, 0.80, 0.90), uIsNight);
+  vec3 rimTint = mix(vec3(0.68, 0.85, 1.0), vec3(0.85, 0.88, 0.94), uIsNight);
+
+  if (uTheme > 1.5 && uTheme < 2.5) {
+    nightLit = vec3(0.56, 0.96, 0.78);
+    nightShade = vec3(0.08, 0.26, 0.18);
+    duskTint = vec3(0.22, 0.98, 0.66);
+    rimTint = vec3(0.24, 0.94, 0.64);
+  } else if (uTheme >= 2.5) {
+    nightLit = vec3(1.0, 0.82, 0.50);
+    nightShade = vec3(0.32, 0.18, 0.08);
+    duskTint = vec3(1.0, 0.56, 0.18);
+    rimTint = vec3(1.0, 0.72, 0.26);
+  }
 
   vec3 col = mix(
     mix(dayShade, dayLit, dayLight),
     mix(nightShade, nightLit, 0.32 + 0.68 * dayLight),
     uIsNight
   );
-  col = mix(col, duskTint, duskRim * mix(0.55, 0.22, uIsNight));
+  col = mix(col, duskTint, duskRim * mix(0.55, 0.26, uIsNight));
 
   float limb = clamp(1.0 - max(clipVal, 0.0) * 1.65, 0.0, 1.0);
-  col += mix(vec3(0.68, 0.85, 1.0), vec3(0.85, 0.88, 0.94), uIsNight)
-       * pow(limb, 2.2) * 0.18 * (0.35 + 0.65 * dayLight);
+  col += rimTint * pow(limb, 2.2) * 0.20 * (0.35 + 0.65 * dayLight);
 
   float approachBoost = 1.0 + 0.22 * exp(-pow((uZoom - 5.6) / 1.8, 2.0));
   float baseOpacity = mix(0.72, 0.50, uIsNight) * approachBoost * (1.0 + uZoomVel * 0.16);
@@ -408,6 +430,7 @@ export function createThreeCloudLayer(
         uSunDir: { value: new THREE.Vector3(0, 0, 1) },
         uClipPlane: { value: new THREE.Vector4(0, 0, 1, 0) },
         uIsNight: { value: 1 },
+        uTheme: { value: 0 },
         uZoom: { value: 1.75 },
         uGlobeMix: { value: 1 },
         uZoomVel: { value: 0 },
@@ -534,6 +557,7 @@ export function createThreeCloudLayer(
         pd.clippingPlane[3]
       );
       const isNight = state.globeSkin === "night" ? 1.0 : 0.0;
+      const tIdx = cloudThemeIndex(state.theme, state.globeSkin);
       const globeMix = pd.projectionTransition;
 
       for (const mat of [shadowMat, cloudMat, dustMat, mistMat]) {
@@ -541,6 +565,7 @@ export function createThreeCloudLayer(
         (mat.uniforms.uSunDir.value as THREE.Vector3).copy(sunVec);
         (mat.uniforms.uClipPlane.value as THREE.Vector4).copy(clipVec);
         mat.uniforms.uIsNight.value = isNight;
+        mat.uniforms.uTheme.value = tIdx;
         mat.uniforms.uZoom.value = zoom;
         mat.uniforms.uGlobeMix.value = globeMix;
         mat.uniforms.uZoomVel.value = state.reducedMotion ? 0 : zoomVel;

@@ -20,7 +20,16 @@ const DEG = Math.PI / 180;
 
 export interface AtmosphereShaderState {
   globeSkin: "day" | "night";
+  theme?: "obsidian" | "earth" | "tactical" | "thermal";
   showSolarTerminator: boolean;
+}
+
+function themeIndex(theme?: string, globeSkin?: string): number {
+  if (theme === "earth") return 1;
+  if (theme === "tactical") return 2;
+  if (theme === "thermal") return 3;
+  if (theme === "obsidian") return 0;
+  return globeSkin === "day" ? 1 : 0;
 }
 
 export interface RadarTarget {
@@ -257,6 +266,7 @@ precision highp float;
 uniform vec3 u_sun_dir;
 uniform float u_terminator;
 uniform float u_is_night;
+uniform float u_theme;
 uniform float u_zoom;
 
 in vec2 v_merc;
@@ -271,6 +281,32 @@ void main() {
   // Discard back hemisphere cleanly in 3D globe mode
   if (v_globe_mix > 0.02 && v_limb < -0.004) {
     discard;
+  }
+
+  float isEarth = step(0.5, u_theme) * step(u_theme, 1.5);
+  float isTactical = step(1.5, u_theme) * step(u_theme, 2.5);
+  float isThermal = step(2.5, u_theme);
+
+  // Theme palettes for atmosphere, twilight, sheen, and graticule
+  vec3 rayleighCol = vec3(0.56, 0.72, 0.90);
+  vec3 mieCol = vec3(0.75, 0.82, 0.92);
+  vec3 gratCol = vec3(0.62, 0.68, 0.78);
+  vec3 duskBase = vec3(0.52, 0.66, 0.84);
+  if (isEarth > 0.5) {
+    rayleighCol = vec3(0.24, 0.62, 1.0);
+    mieCol = vec3(0.98, 0.56, 0.28);
+    gratCol = vec3(0.55, 0.82, 1.0);
+    duskBase = vec3(1.0, 0.46, 0.16);
+  } else if (isTactical > 0.5) {
+    rayleighCol = vec3(0.10, 0.88, 0.56);
+    mieCol = vec3(0.32, 0.98, 0.72);
+    gratCol = vec3(0.14, 0.86, 0.56);
+    duskBase = vec3(0.08, 0.78, 0.52);
+  } else if (isThermal > 0.5) {
+    rayleighCol = vec3(0.98, 0.66, 0.18);
+    mieCol = vec3(1.0, 0.42, 0.14);
+    gratCol = vec3(0.96, 0.68, 0.24);
+    duskBase = vec3(1.0, 0.48, 0.14);
   }
 
   // Exact Web Mercator -> Spherical normal in MapLibre's unit-sphere frame
@@ -290,12 +326,11 @@ void main() {
   if (ambientShading > 0.001) {
     float dayTerm = smoothstep(-0.25, 0.55, cosTheta);
     float spec = pow(max(cosTheta, 0.0), 10.0);
-    vec3 sheenColor = mix(vec3(0.75, 0.88, 1.0), vec3(0.68, 0.76, 0.86), u_is_night);
-    float sheenA = spec * mix(0.085, 0.055, u_is_night) * ambientShading;
-    accumColor = mix(accumColor, sheenColor, sheenA);
+    float sheenA = spec * mix(0.095, 0.065, u_is_night) * ambientShading;
+    accumColor = mix(accumColor, rayleighCol, sheenA);
     accumAlpha = max(accumAlpha, sheenA);
 
-    float softDarkA = (1.0 - dayTerm) * mix(0.16, 0.22, u_is_night) * ambientShading;
+    float softDarkA = (1.0 - dayTerm) * mix(0.18, 0.22, u_is_night) * ambientShading;
     vec3 softDarkCol = mix(vec3(0.01, 0.025, 0.06), vec3(0.0, 0.0, 0.015), u_is_night);
     accumColor = softDarkCol * softDarkA + accumColor * (1.0 - softDarkA);
     accumAlpha = softDarkA + accumAlpha * (1.0 - softDarkA);
@@ -309,18 +344,17 @@ void main() {
 
     // Physical twilight scattering band right along dusk / dawn curve
     float duskBand = exp(-pow((cosTheta + 0.025) / 0.09, 2.0)) * u_terminator;
-    vec3 duskCol = mix(vec3(1.0, 0.46, 0.16), vec3(0.52, 0.66, 0.84), u_is_night);
-    float duskA = duskBand * mix(0.28, 0.18, u_is_night);
+    float duskA = duskBand * mix(0.30, 0.22, u_is_night);
 
     // Premultiplied blend: shadow first, then twilight glow
     accumColor = shadowCol * shadowA + accumColor * (1.0 - shadowA);
     accumAlpha = shadowA + accumAlpha * (1.0 - shadowA);
-    accumColor = duskCol * duskA + accumColor * (1.0 - duskA);
+    accumColor = duskBase * duskA + accumColor * (1.0 - duskA);
     accumAlpha = duskA + accumAlpha * (1.0 - duskA);
   }
 
   // 3. Subtle orbital latitude / longitude graticule (15° grid, emphasized on equator)
-  float gratFade = zoomFadeOut * mix(0.32, 0.42, u_is_night);
+  float gratFade = zoomFadeOut * (isTactical > 0.5 || isThermal > 0.5 ? 0.56 : mix(0.32, 0.42, u_is_night));
   if (gratFade > 0.001) {
     float latDeg = lat * (180.0 / GD_PI);
     float lonDeg = (v_merc.x * 360.0) - 180.0;
@@ -332,8 +366,7 @@ void main() {
     float equator = (1.0 - smoothstep(0.0, lw * 1.4, abs(latDeg))) * 0.6;
     float grid = max(max(lineLat, lineLon) * 0.22, equator * 0.35);
     float gA = grid * gratFade;
-    vec3 gCol = mix(vec3(0.55, 0.80, 1.0), vec3(0.62, 0.68, 0.78), u_is_night);
-    accumColor = gCol * gA + accumColor * (1.0 - gA);
+    accumColor = gratCol * gA + accumColor * (1.0 - gA);
     accumAlpha = gA + accumAlpha * (1.0 - gA);
   }
 
@@ -341,13 +374,11 @@ void main() {
   float atmoFade = v_globe_mix * (1.0 - smoothstep(3.8, 6.2, u_zoom));
   if (atmoFade > 0.001) {
     float rimDist = clamp(1.0 - v_limb * 1.18, 0.0, 1.0);
-    float fresnel = pow(rimDist, 3.0) * (0.45 + 0.55 * pow(1.0 - v_view_dot, 1.8));
-    float sunRimBoost = 0.5 + 0.5 * smoothstep(-0.35, 0.55, cosTheta);
-    vec3 rayleighDay = mix(vec3(0.24, 0.58, 1.0), vec3(0.56, 0.72, 0.90), u_is_night);
-    vec3 mieTwilight = mix(vec3(0.95, 0.58, 0.32), vec3(0.75, 0.82, 0.92), u_is_night);
+    float fresnel = pow(rimDist, 2.8) * (0.48 + 0.52 * pow(1.0 - v_view_dot, 1.7));
+    float sunRimBoost = 0.55 + 0.45 * smoothstep(-0.35, 0.55, cosTheta);
     float twilightEdge = exp(-pow(cosTheta / 0.28, 2.0));
-    vec3 atmoCol = mix(rayleighDay, mieTwilight, twilightEdge * mix(0.45, 0.25, u_is_night));
-    float atmoA = clamp(fresnel * mix(0.62, 0.42, u_is_night) * sunRimBoost * atmoFade, 0.0, 0.72);
+    vec3 atmoCol = mix(rayleighCol, mieCol, twilightEdge * mix(0.45, 0.32, u_is_night));
+    float atmoA = clamp(fresnel * mix(0.68, 0.48, u_is_night) * sunRimBoost * atmoFade, 0.0, 0.78);
     // Additive-leaning premultiplied glow over surface edge
     accumColor += atmoCol * atmoA;
     accumAlpha = clamp(accumAlpha + atmoA * (1.0 - accumAlpha), 0.0, 1.0);
@@ -361,7 +392,7 @@ void main() {
       gl,
       vert,
       frag,
-      [...PROJECTION_UNIFORMS, "u_sun_dir", "u_terminator", "u_is_night", "u_zoom"],
+      [...PROJECTION_UNIFORMS, "u_sun_dir", "u_terminator", "u_is_night", "u_theme", "u_zoom"],
       "atmosphere-solar"
     );
     if (compiled) programCache.set(key, compiled);
@@ -401,6 +432,7 @@ void main() {
       gl2.uniform3f(compiled.uniforms.u_sun_dir, sunDir[0], sunDir[1], sunDir[2]);
       gl2.uniform1f(compiled.uniforms.u_terminator, state.showSolarTerminator ? 1.0 : 0.0);
       gl2.uniform1f(compiled.uniforms.u_is_night, state.globeSkin === "night" ? 1.0 : 0.0);
+      gl2.uniform1f(compiled.uniforms.u_theme, themeIndex(state.theme, state.globeSkin));
       gl2.uniform1f(compiled.uniforms.u_zoom, zoom);
 
       gl2.disable(gl2.DEPTH_TEST);
