@@ -273,13 +273,6 @@ export default function RightLayersDeck({
           count: rainFrameCount > 0 ? `${rainFrameCount}f` : "LIVE",
         },
         {
-          id: "clouds",
-          title: "3D Clouds",
-          description: "Three.js · Live drift",
-          icon: <Cloud className="h-3.5 w-3.5 text-zinc-200" />,
-          count: "3D",
-        },
-        {
           id: "solarTerminator",
           title: "Solar Shadow",
           description: "UTC terminator",
@@ -464,30 +457,6 @@ export default function RightLayersDeck({
         })}
 
         <div className="my-0.5 h-px w-4 bg-white/10" aria-hidden="true" />
-
-        <div className="group relative">
-          <button
-            type="button"
-            onClick={() => onToggleLayer("clouds")}
-            aria-pressed={Boolean(activeLayers.clouds)}
-            aria-label="3D Clouds (Three.js)"
-            title={`3D Clouds — Three.js (${activeLayers.clouds ? "ON" : "OFF"})`}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition ${
-              activeLayers.clouds
-                ? "border-zinc-300/60 bg-zinc-200/15 text-zinc-100"
-                : "border-transparent text-zinc-400 hover:bg-white/10 hover:text-white"
-            }`}
-          >
-            <Cloud className="h-4 w-4" />
-            {activeLayers.clouds && (
-              <span className="absolute -right-[5px] top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-zinc-200" />
-            )}
-          </button>
-          <RailTooltip
-            label="3D Clouds"
-            meta={activeLayers.clouds ? "ON" : "OFF"}
-          />
-        </div>
 
         {/* Group 3: Quick Share, 2D/3D Projection, and Theme */}
         {onCopyShareUrl && (

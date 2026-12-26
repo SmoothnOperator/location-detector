@@ -3,14 +3,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import { Plus, Minus, RotateCcw, Ruler, Box } from "lucide-react";
-import {
-  createAtmosphereSolarLayer,
-  createGeodesicRadarLayer,
-  type AtmosphereShaderState,
-  type RadarShaderState,
-  type RadarTarget,
-} from "@/lib/globeShaders";
-import { createThreeCloudLayer, type ThreeCloudState } from "@/lib/threeCloudLayer";
 import type {
   ActualPoint,
   CableItem,
@@ -152,7 +144,6 @@ interface MapLibreGlobeProps {
   rainFrame?: RainFrame | null;
   onSelectCctv?: (cam: CctvFeed) => void;
   heatmapPoints?: { lat: number; lon: number }[];
-  showClouds?: boolean;
   showSolarTerminator?: boolean;
   showConfidenceArcs?: boolean;
   flyTarget?: FlyTarget | null;
@@ -193,7 +184,6 @@ export default function MapLibreGlobe({
   rainFrame = null,
   onSelectCctv,
   heatmapPoints = [],
-  showClouds = true,
   showSolarTerminator = false,
   showConfidenceArcs = false,
   flyTarget = null,
@@ -219,71 +209,8 @@ export default function MapLibreGlobe({
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
   const onViewportChangeRef = useRef(onViewportChange);
-  const atmoStateRef = useRef<AtmosphereShaderState>({
-    globeSkin,
-    theme: resolvedTheme,
-    showSolarTerminator,
-  });
-  const cloudStateRef = useRef<ThreeCloudState>({
-    enabled: showClouds,
-    globeSkin,
-    theme: resolvedTheme,
-    reducedMotion: false,
-  });
-  const radarStateRef = useRef<RadarShaderState>({
-    targets: [],
-    reducedMotion: false,
-  });
   const [styleTick, setStyleTick] = useState(0);
   const [isTilted, setIsTilted] = useState(false);
-
-  useEffect(() => {
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    radarStateRef.current.reducedMotion = Boolean(reducedMotion);
-    cloudStateRef.current.reducedMotion = Boolean(reducedMotion);
-  }, []);
-
-  useEffect(() => {
-    const effectiveSkin = resolvedTheme === "earth" ? "day" : "night";
-    atmoStateRef.current = {
-      globeSkin: effectiveSkin,
-      theme: resolvedTheme,
-      showSolarTerminator,
-    };
-    cloudStateRef.current.enabled = showClouds;
-    cloudStateRef.current.globeSkin = effectiveSkin;
-    cloudStateRef.current.theme = resolvedTheme;
-    mapRef.current?.triggerRepaint();
-  }, [resolvedTheme, globeSkin, showSolarTerminator, showClouds]);
-
-  useEffect(() => {
-    const targets: RadarTarget[] = [];
-    if (predictions.length > 0) {
-      const activePred =
-        (selectedRank ? predictions.find((p) => p.rank === selectedRank) : null) ??
-        predictions[0];
-      targets.push({
-        lat: activePred.lat,
-        lon: activePred.lon,
-        radiusKm: 180,
-        color: [0.22, 0.74, 0.97],
-        sweep: false,
-      });
-    }
-    if (sweepCircle) {
-      targets.push({
-        lat: sweepCircle.lat,
-        lon: sweepCircle.lon,
-        radiusKm: sweepCircle.radiusKm || 50,
-        color: [0.06, 0.73, 0.51],
-        sweep: true,
-      });
-    }
-    radarStateRef.current.targets = targets;
-    mapRef.current?.triggerRepaint();
-  }, [predictions, selectedRank, sweepCircle]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -756,22 +683,9 @@ export default function MapLibreGlobe({
 
     map.on("load", () => {
       readyRef.current = true;
-      try {
-        if (!map.getLayer("glsl-atmosphere-solar")) {
-          map.addLayer(createAtmosphereSolarLayer(() => atmoStateRef.current), "cables-layer");
-        }
-        if (!map.getLayer("three-clouds-3d")) {
-          map.addLayer(createThreeCloudLayer(() => cloudStateRef.current), "cables-layer");
-        }
-        if (!map.getLayer("glsl-geodesic-radar")) {
-          map.addLayer(createGeodesicRadarLayer(() => radarStateRef.current), "arcs-layer");
-        }
-      } catch (err) {
-        console.warn("[GeoDetector GLSL] Failed to register custom shader layers:", err);
-      }
 
-      // Load clean country polygons + label centroids so zoomed-out view shows
-      // ONLY country names first, then state/city labels fade in while zooming.
+      // Load clean country polygons + label centroids so zoomed-out Earth (Satellite) mode
+      // shows ONLY country names first, then state/city labels fade in at zoom 5.0+.
       fetch(
         "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"
       )
@@ -1096,11 +1010,13 @@ export default function MapLibreGlobe({
     if (!map || !readyRef.current) return;
 
     const syncSolar = () => {
-      // Handled smoothly in real-time by the GLSL glsl-atmosphere-solar shader;
-      // keep solar-src empty to avoid double-darkening the night hemisphere.
       const src = map.getSource("solar-src") as maplibregl.GeoJSONSource | undefined;
-      if (src) src.setData(emptyFC());
-      map.triggerRepaint();
+      if (!src) return;
+      src.setData(
+        showSolarTerminator
+          ? { type: "FeatureCollection", features: [buildNightPolygon(new Date())] }
+          : emptyFC()
+      );
     };
     syncSolar();
 
