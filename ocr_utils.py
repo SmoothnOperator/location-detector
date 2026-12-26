@@ -37,40 +37,27 @@ def is_ocr_available() -> bool:
         return False
 
 
-def extract_ocr_clues_with_conf(
-    image_path: str | Path, max_items: int = 8, min_conf: float = 0.4
-) -> List[dict]:
-    """Extract high-confidence OCR snippets with confidence scores."""
+def extract_ocr_clues(image_path: str | Path, max_items: int = 8) -> List[str]:
+    """Extract high-confidence text snippets visible inside a photo."""
     reader = _get_reader()
     if reader is None:
         return []
 
     try:
         results = reader.readtext(str(image_path), detail=1)
-        clues: List[dict] = []
+        clues: List[str] = []
         seen = set()
         for _bbox, text, conf in sorted(results, key=lambda r: r[2], reverse=True):
             cleaned = str(text).strip()
-            score = float(conf)
-            if score < min_conf or len(cleaned) < 2:
+            if conf < 0.35 or len(cleaned) < 2:
                 continue
             key = cleaned.lower()
             if key in seen:
                 continue
             seen.add(key)
-            clues.append({"text": cleaned, "confidence": round(score, 3)})
+            clues.append(cleaned)
             if len(clues) >= max_items:
                 break
         return clues
     except Exception:
         return []
-
-
-def extract_ocr_clues(image_path: str | Path, max_items: int = 8, min_conf: float = 0.4) -> List[str]:
-    """Extract high-confidence text snippets visible inside a photo."""
-    return [
-        item["text"]
-        for item in extract_ocr_clues_with_conf(
-            image_path, max_items=max_items, min_conf=min_conf
-        )
-    ]
