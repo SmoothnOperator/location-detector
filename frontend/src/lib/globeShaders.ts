@@ -375,7 +375,7 @@ void main() {
     onAdd(map, gl) {
       mapInstance = map;
       const gl2 = gl as WebGL2RenderingContext;
-      const verts = buildGridMesh(96, 64, 0, 1, 0.003, 0.997);
+      const verts = buildGridMesh(56, 36, 0, 1, 0.003, 0.997);
       vertexCount = verts.length / 2;
       buffer = gl2.createBuffer();
       gl2.bindBuffer(gl2.ARRAY_BUFFER, buffer);
