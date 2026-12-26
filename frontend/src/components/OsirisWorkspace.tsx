@@ -1290,7 +1290,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             sweepCircle={sweepCircle}
             reconArc={reconArc}
             onViewportChange={handleViewportChange}
-            dockLeftOffset={drawerOpen ? 392 : 52}
+            dockLeftOffset={drawerOpen ? 410 : 60}
             dockRightOffset={showRightDeck ? 60 : 0}
           />
         </div>
@@ -1298,7 +1298,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         {/* Centered bottom stack for Ruler, Wind Legend, and Rain Radar scrubber */}
         <div
           style={{
-            left: drawerOpen ? 392 : 52,
+            left: drawerOpen ? 410 : 60,
             right: showRightDeck ? 60 : 0,
           }}
           className="pointer-events-none fixed bottom-16 z-[1000] flex flex-col items-center gap-2 px-2 transition-[left,right] duration-300"
@@ -1811,97 +1811,112 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           )}
         </AnimatePresence>
 
-        {/* Left Slim Icon Rail */}
-        <nav
+        {/* Left Floating OSIRIS-style Icon Pill Rail */}
+        <motion.nav
           aria-label="Workspace navigation"
-          className="fixed left-0 top-0 bottom-0 z-[1020] flex w-[52px] flex-col items-center justify-between border-r border-zinc-800 bg-zinc-950/95 py-3"
+          initial={{ opacity: 0, x: -14 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={springSnappy}
+          className="fixed left-2.5 top-[58px] z-[1020] flex flex-col items-center gap-1 overflow-visible rounded-full border border-white/10 bg-zinc-950/75 p-1 shadow-2xl backdrop-blur-md"
         >
-          <div className="flex flex-col items-center gap-2">
+          <div className="group relative">
             <motion.div
               whileHover={{ rotate: 90 }}
               transition={{ type: "spring", stiffness: 260, damping: 18 }}
-              className="mb-2 flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-sky-400"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-zinc-700/70 bg-zinc-900/70 text-sky-400"
               title="GeoDetector"
             >
               <Compass className="h-4 w-4" />
             </motion.div>
-
-            {railTabs.map((t) => {
-              const Icon = t.icon;
-              const isActive = drawerOpen && activeTab === t.id;
-              return (
-                <motion.button
-                  key={t.id}
-                  type="button"
-                  whileTap={{ scale: 0.92 }}
-                  onClick={() => selectTab(t.id)}
-                  title={t.label}
-                  className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
-                    isActive
-                      ? "text-zinc-50"
-                      : "text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
-                  }`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="rail-active-pill"
-                      transition={springSnappy}
-                      className="absolute inset-0 rounded-lg bg-zinc-800 ring-1 ring-zinc-700"
-                    />
-                  )}
-                  <Icon className="relative z-10 h-4 w-4" />
-                  {t.badge != null && (
-                    <motion.span
-                      initial={{ scale: 0 }}
-                      animate={{ scale: 1 }}
-                      transition={springSnappy}
-                      className="absolute -right-0.5 -top-0.5 z-20 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-semibold text-zinc-950"
-                    >
-                      {t.badge}
-                    </motion.span>
-                  )}
-                </motion.button>
-              );
-            })}
+            <span className="pointer-events-none absolute left-11 top-1/2 flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-zinc-950/90 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100">
+              GeoDetector
+            </span>
           </div>
 
-          <div className="flex flex-col items-center gap-2">
-            <motion.button
+          <div className="my-0.5 h-px w-4 bg-white/10" aria-hidden="true" />
+
+          {railTabs.map((t) => {
+            const Icon = t.icon;
+            const isActive = drawerOpen && activeTab === t.id;
+            return (
+              <div key={t.id} className="group relative">
+                <button
+                  type="button"
+                  onClick={() => selectTab(t.id)}
+                  aria-pressed={isActive}
+                  aria-label={t.label}
+                  title={t.label}
+                  className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                    isActive
+                      ? "border-sky-400/50 bg-sky-500/20 text-sky-300"
+                      : "border-transparent text-zinc-400 hover:bg-white/10 hover:text-white"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {t.badge != null && (
+                    <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-sky-400 px-0.5 font-mono text-[8px] font-bold leading-none text-zinc-950 shadow">
+                      {t.badge}
+                    </span>
+                  )}
+                  {isActive && (
+                    <span className="absolute -left-[5px] top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-sky-400" />
+                  )}
+                </button>
+                <span className="pointer-events-none absolute left-11 top-1/2 flex -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded border border-white/10 bg-zinc-950/90 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <span>{t.label}</span>
+                  {t.badge != null && <span className="text-sky-300">{t.badge}</span>}
+                </span>
+              </div>
+            );
+          })}
+
+          <div className="my-0.5 h-px w-4 bg-white/10" aria-hidden="true" />
+
+          <div className="group relative">
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.92 }}
               onClick={() => setShowIntro(true)}
+              aria-label="Replay intro"
               title="Replay intro"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-900 hover:text-emerald-400"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-zinc-400 transition hover:bg-white/10 hover:text-emerald-400"
             >
               <Play className="h-4 w-4" />
-            </motion.button>
-            <motion.button
+            </button>
+            <span className="pointer-events-none absolute left-11 top-1/2 flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-zinc-950/90 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+              Replay Intro
+            </span>
+          </div>
+
+          <div className="group relative">
+            <button
               type="button"
-              whileTap={{ scale: 0.92 }}
               onClick={() => setDrawerOpen((v) => !v)}
+              aria-label={drawerOpen ? "Collapse drawer" : "Expand drawer"}
               title={drawerOpen ? "Collapse drawer" : "Expand drawer"}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-900 hover:text-zinc-200"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-zinc-400 transition hover:bg-white/10 hover:text-white"
             >
               {drawerOpen ? (
                 <PanelLeftClose className="h-4 w-4" />
               ) : (
                 <PanelLeftOpen className="h-4 w-4" />
               )}
-            </motion.button>
+            </button>
+            <span className="pointer-events-none absolute left-11 top-1/2 flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-zinc-950/90 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+              {drawerOpen ? "Hide Panel" : "Show Panel"}
+            </span>
           </div>
-        </nav>
+        </motion.nav>
 
-        {/* Collapsible Side Drawer */}
+        {/* Floating Glassmorphic Side Drawer */}
         <AnimatePresence initial={false}>
           {drawerOpen && (
             <motion.aside
               key="side-drawer"
-              initial={{ x: -350, opacity: 0.6 }}
+              initial={{ x: -24, opacity: 0 }}
               animate={{ x: 0, opacity: 1 }}
-              exit={{ x: -350, opacity: 0 }}
-              transition={{ type: "spring", stiffness: 320, damping: 32 }}
-              className="fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[340px] max-w-[calc(100vw-52px)] flex-col overflow-hidden border-r border-zinc-800 bg-zinc-950/95"
+              exit={{ x: -24, opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="fixed left-[58px] top-[58px] bottom-4 z-[1010] flex w-[340px] max-w-[calc(100vw-72px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl backdrop-blur-md"
             >
               <div className="pointer-events-none absolute inset-0 z-0 opacity-40">
                 <Particles
@@ -3091,11 +3106,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         </AnimatePresence>
 
         {/* Top Floating Status Bar */}
-        <motion.div
-          animate={{ left: drawerOpen ? 404 : 64 }}
-          transition={{ type: "spring", stiffness: 320, damping: 32 }}
-          className="pointer-events-none fixed top-3 right-4 z-[1000] flex items-center gap-1.5 overflow-hidden"
-        >
+        <div className="pointer-events-none fixed left-2.5 right-2.5 top-3 z-[1000] flex items-center gap-1.5 overflow-hidden">
           <div className="pointer-events-auto flex shrink-0 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/95 px-2.5 py-1.5 text-xs shadow-lg">
             <motion.span
               animate={{ opacity: [1, 0.35, 1] }}
@@ -3196,10 +3207,10 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               {clock}
             </div>
           </div>
-        </motion.div>
+        </div>
 
         <motion.div
-          animate={{ left: drawerOpen ? 408 : 68 }}
+          animate={{ left: drawerOpen ? 410 : 60 }}
           transition={{ type: "spring", stiffness: 320, damping: 32 }}
           className="pointer-events-none fixed bottom-4 z-[1000] hidden whitespace-nowrap rounded-md border border-zinc-800 bg-zinc-950/90 px-2.5 py-1 font-mono text-[10px] text-zinc-500 2xl:block"
         >
