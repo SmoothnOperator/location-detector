@@ -15,8 +15,6 @@ Hugging Face Spaces gives you a **free CPU Basic container (2 vCPU, 16 GB RAM)**
    - `Dockerfile.hf` → **rename to `Dockerfile`** in the Space root
    - `requirements-server.txt`
    - `geo_utils.py`
-   - `datasets_store.py`
-   - `datasets_ml.py`
    - `predictor.py`
    - `layers.py`
    - `backend_data.py`
@@ -38,7 +36,7 @@ Hugging Face Spaces gives you a **free CPU Basic container (2 vCPU, 16 GB RAM)**
    https://<your-hf-username>-location-detector-api.hf.space
    ```
    Test it at: `/api/health`
-6. Open your hosted frontend URL (`https://<your-github-username>.github.io/<repo-name>/`) → click the **Settings (`⚙`)** icon on the left rail → paste your `.hf.space` URL → click **Save & Test Connection**.
+6. Open **https://smoothnoperator.github.io/location-detector/** → click the **Settings (`⚙`)** icon on the left rail → paste your `.hf.space` URL → click **Save & Test Connection**.
 
 Your **24/7 Photo AI (`GeoCLIP`) + Live OSINT Backend** is now connected to the live 3D globe!
 

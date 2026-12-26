@@ -1,90 +1,86 @@
+@import "maplibre-gl/dist/maplibre-gl.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --bg: #070b13;
-  --panel: rgba(11, 15, 23, 0.88);
-  --surface: rgba(17, 24, 39, 0.72);
-  --border: rgba(255, 255, 255, 0.09);
-  --border-subtle: rgba(255, 255, 255, 0.06);
+  --bg: #09090b;
+  --panel: rgba(12, 12, 15, 0.94);
+  --surface: rgba(24, 24, 27, 0.85);
+  --border: rgba(63, 63, 70, 0.7);
+  --border-subtle: rgba(39, 39, 42, 0.9);
   --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.16);
+  --accent-soft: rgba(56, 189, 248, 0.14);
   --emerald: #10b981;
   --emerald-soft: rgba(16, 185, 129, 0.14);
   --amber: #f59e0b;
-  --text: #f1f5f9;
-  --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text: #f4f4f5;
+  --text-muted: #a1a1aa;
+  --text-dim: #71717a;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
   html,
-  body,
-  #root {
-    height: 100dvh;
+  body {
+    height: 100%;
     width: 100%;
     margin: 0;
     padding: 0;
     background-color: var(--bg);
     color: var(--text);
-    font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-      Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
-    overscroll-behavior: none;
-    -webkit-tap-highlight-color: transparent;
+    overflow: hidden;
   }
 }
 
-.globe-touch-surface canvas {
-  touch-action: none;
-}
-
-/* Override Leaflet default container background & control look */
-.leaflet-container {
-  background: #070b13 !important;
-  font-family: Inter, system-ui, sans-serif !important;
-}
-
-.leaflet-tooltip {
-  background: rgba(11, 15, 23, 0.94) !important;
-  color: #f1f5f9 !important;
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
-  border-radius: 6px !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
-  font-family: var(--font-mono) !important;
+/* MapLibre OSIRIS dark popups */
+.maplibregl-popup-content {
+  background: rgba(9, 9, 11, 0.96) !important;
+  color: #f4f4f5 !important;
+  border: 1px solid rgba(63, 63, 70, 0.9) !important;
+  border-radius: 8px !important;
+  padding: 6px 10px !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
   font-size: 10px !important;
-  padding: 4px 8px !important;
+  line-height: 1.4 !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.7) !important;
 }
 
-.leaflet-tooltip-top::before {
-  border-top-color: rgba(11, 15, 23, 0.94) !important;
+.maplibregl-popup-tip {
+  border-top-color: rgba(9, 9, 11, 0.96) !important;
+  border-bottom-color: rgba(9, 9, 11, 0.96) !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .intro-ring-outer,
-  .intro-ring-inner,
-  .pulse-pin .ring,
-  .scan-laser-line {
-    animation: none !important;
-  }
+.maplibregl-ctrl-bottom-right {
+  right: var(--map-ctrl-right, 12px) !important;
+  bottom: 58px !important;
+  transition: right 0.3s ease;
 }
 
-.slate-glass-panel {
+.maplibregl-ctrl-attrib {
+  background: rgba(9, 9, 11, 0.65) !important;
+  color: #71717a !important;
+  font-size: 9px !important;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #a1a1aa !important;
+}
+
+.tactical-panel {
   background: var(--panel);
   border: 1px solid var(--border);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 
-.slate-glass-card {
+.tactical-card {
   background: var(--surface);
   border: 1px solid var(--border-subtle);
 }
 
-/* Custom hairline pulsing marker for #1 prediction */
+/* Hairline pulsing marker for #1 prediction */
 .pulse-pin {
   position: relative;
   width: 22px;
@@ -95,8 +91,8 @@
   position: absolute;
   inset: 4px;
   border-radius: 9999px;
-  background: #f8fafc;
-  border: 2px solid #0b0f17;
+  background: #f4f4f5;
+  border: 2px solid #09090b;
   box-shadow: 0 0 10px rgba(56, 189, 248, 0.85);
 }
 
@@ -114,7 +110,7 @@
     opacity: 0.9;
   }
   100% {
-    transform: scale(2.0);
+    transform: scale(2);
     opacity: 0;
   }
 }
@@ -123,16 +119,15 @@
   width: 22px;
   height: 22px;
   border-radius: 9999px;
-  background: #111827;
-  color: #f1f5f9;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: #18181b;
+  color: #e4e4e7;
+  border: 1px solid #52525b;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
 }
 
 .actual-pin {
@@ -140,11 +135,10 @@
   height: 18px;
   border-radius: 9999px;
   background: #10b981;
-  border: 2px solid #0b0f17;
+  border: 2px solid #09090b;
   box-shadow: 0 0 12px rgba(16, 185, 129, 0.85);
 }
 
-/* Slim dark scrollbar */
 .slim-scroll::-webkit-scrollbar {
   width: 5px;
 }
@@ -152,11 +146,11 @@
   background: transparent;
 }
 .slim-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.28);
+  background: rgba(82, 82, 91, 0.5);
   border-radius: 9999px;
 }
 .slim-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(113, 113, 122, 0.7);
 }
 
 @keyframes slow-spin {
@@ -172,7 +166,7 @@
 }
 
 /* ============================================================
-   Intro Splash
+   OSIRIS Tactical Intro Splash
    ============================================================ */
 .intro-splash {
   position: fixed;
@@ -181,10 +175,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #070b13;
+  background: #09090b;
   cursor: pointer;
-  opacity: 1;
-  transition: opacity 0.4s ease;
 }
 
 .intro-grid-bg {
@@ -225,8 +217,9 @@
   position: absolute;
   inset: 0;
   border-radius: 9999px;
-  border: 1px dashed rgba(148, 163, 184, 0.4);
+  border: 1px dashed rgba(161, 161, 170, 0.4);
   animation: slow-spin 22s linear infinite;
+  will-change: transform;
 }
 
 .intro-ring-inner {
@@ -237,6 +230,7 @@
   border-top-color: #38bdf8;
   border-bottom-color: #10b981;
   animation: slow-spin-rev 8s linear infinite;
+  will-change: transform;
 }
 
 .intro-core {
@@ -257,7 +251,7 @@
   font-size: 26px;
   font-weight: 700;
   letter-spacing: 0.22em;
-  color: #f1f5f9;
+  color: #f4f4f5;
   padding-left: 0.22em;
 }
 
@@ -266,7 +260,7 @@
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.18em;
-  color: #94a3b8;
+  color: #71717a;
 }
 
 .intro-progress-wrap {
@@ -279,13 +273,13 @@
   width: 100%;
   height: 2px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.1);
+  background: #27272a;
   overflow: hidden;
 }
 
 .intro-progress-fill {
   height: 100%;
-  background: #38bdf8;
+  background: #f4f4f5;
   transition: width 0.08s linear;
 }
 
@@ -295,14 +289,14 @@
   margin-top: 8px;
   font-size: 10px;
   letter-spacing: 0.08em;
-  color: #94a3b8;
+  color: #71717a;
 }
 
 .intro-skip-btn {
   margin-top: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid #27272a;
   background: transparent;
-  color: #94a3b8;
+  color: #71717a;
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.14em;
@@ -312,10 +306,11 @@
 }
 
 .intro-skip-btn:hover {
-  color: #f1f5f9;
-  border-color: rgba(255, 255, 255, 0.3);
+  color: #f4f4f5;
+  border-color: #52525b;
 }
 
+/* Laser scan sweep over target photo while analyzing */
 .scan-laser-line {
   position: absolute;
   left: 0;
@@ -324,6 +319,7 @@
   background: linear-gradient(90deg, transparent, #38bdf8, #10b981, transparent);
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.9);
   animation: scan-sweep 1.35s ease-in-out infinite;
+  will-change: transform;
 }
 
 @keyframes scan-sweep {
@@ -343,8 +339,9 @@
   }
 }
 
+/* React Bits animations */
 .rb-shiny-text {
-  color: rgba(241, 245, 249, 0.8);
+  color: rgba(244, 244, 245, 0.72);
   background: linear-gradient(
     120deg,
     rgba(255, 255, 255, 0) 38%,
@@ -370,11 +367,118 @@
   }
 }
 
+.rb-star-border {
+  position: relative;
+  border-radius: 0.55rem;
+  overflow: hidden;
+  padding: 1px;
+  background: rgba(39, 39, 42, 0.9);
+}
+
+.rb-star-glow-top,
+.rb-star-glow-bottom {
+  position: absolute;
+  width: 240%;
+  height: 160%;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.rb-star-glow-top {
+  top: -70%;
+  left: -140%;
+  animation: rb-star-move-top linear infinite alternate;
+}
+
+.rb-star-glow-bottom {
+  bottom: -70%;
+  right: -140%;
+  animation: rb-star-move-bottom linear infinite alternate;
+}
+
+@keyframes rb-star-move-top {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(65%);
+  }
+}
+
+@keyframes rb-star-move-bottom {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-65%);
+  }
+}
+
+/* Subtle OSIRIS deep-space backdrop behind the MapLibre globe */
 .space-dot-grid {
   position: absolute;
   inset: 0;
   background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(circle at center, transparent 28%, black 88%);
-  opacity: 0.35;
+  background-size: 28px 28px;
+  mask-image: radial-gradient(circle at center, transparent 22%, black 85%);
+  opacity: 0.4;
+}
+
+.space-nebula {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(110px);
+  opacity: 0.11;
+  will-change: transform;
+}
+
+.space-nebula-sky {
+  width: 48vw;
+  height: 48vw;
+  top: -14vw;
+  left: 20vw;
+  background: radial-gradient(circle, #52525b, transparent 70%);
+  animation: nebula-drift-a 32s ease-in-out infinite alternate;
+}
+
+.space-nebula-emerald {
+  width: 42vw;
+  height: 42vw;
+  bottom: -14vw;
+  right: 12vw;
+  background: radial-gradient(circle, #3f3f46, transparent 70%);
+  animation: nebula-drift-b 36s ease-in-out infinite alternate;
+}
+
+@keyframes nebula-drift-a {
+  0% {
+    transform: translate3d(-2%, -2%, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+  }
+}
+
+@keyframes nebula-drift-b {
+  0% {
+    transform: translate3d(3%, 2%, 0) scale(1.04);
+  }
+  100% {
+    transform: translate3d(-3%, -2%, 0) scale(0.96);
+  }
+}
+
+.space-reticle-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.space-reticle-svg {
+  width: min(84vmin, 760px);
+  height: min(84vmin, 760px);
+  animation: slow-spin 110s linear infinite;
+  will-change: transform;
 }

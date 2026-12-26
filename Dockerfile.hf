@@ -19,7 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements-server.txt .
 RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-server.txt
 
-COPY geo_utils.py datasets_store.py datasets_ml.py predictor.py layers.py backend_data.py ocr_utils.py server.py ./
+COPY geo_utils.py predictor.py layers.py backend_data.py ocr_utils.py vlm_utils.py assistant_utils.py recon_utils.py server.py ./
+RUN mkdir -p /app/models
 
 EXPOSE 7860
 

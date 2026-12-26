@@ -13,6 +13,7 @@ Provides:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -26,38 +27,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from datasets_store import (
-    get_geo_dataset_stats,
-    init_geo_tables,
-    lookup_city_by_text,
-)
-from geo_utils import get_ssl_context
+from geo_utils import haversine_km
 from layers import (
-    get_cable_landing_points,
     get_capitals,
-    get_cities,
     get_earthquakes,
     get_eonet_events,
     get_flights,
     get_gdelt_incidents,
     get_hubs,
-    get_ixps,
-    get_metar_reports,
-    get_mil_flights,
-    get_power_plants,
     get_satellites,
-    get_space_weather,
     get_submarine_cables,
-    record_layer_meta,
 )
 
 DB_PATH = Path(__file__).parent / "data" / "geodetector.db"
-_DB_LOCK = threading.RLock()
+_DB_LOCK = threading.Lock()
 
 
 def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -81,10 +69,18 @@ def init_db() -> None:
                     error_km REAL,
                     accuracy_tier TEXT,
                     predictions_json TEXT NOT NULL,
-                    exif_json TEXT
+                    exif_json TEXT,
+                    reasoning_json TEXT
                 )
                 """
             )
+            # Safe schema migration for pre-v2.1 databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(scans)").fetchall()
+            }
+            if "reasoning_json" not in cols:
+                conn.execute("ALTER TABLE scans ADD COLUMN reasoning_json TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS layer_snapshots (
@@ -137,7 +133,42 @@ def init_db() -> None:
                 )
                 """
             )
-            init_geo_tables(conn)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cctv_cameras (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    stream_url TEXT,
+                    preview_url TEXT,
+                    source TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            # Seed curated cameras so the table is never empty offline
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        cam["id"],
+                        cam["name"],
+                        float(cam["lat"]),
+                        float(cam["lon"]),
+                        cam.get("url"),
+                        cam.get("preview_url"),
+                        cam.get("source", "public-directory"),
+                        now_iso,
+                    )
+                    for cam in PUBLIC_CCTV_FEEDS
+                ],
+            )
 
 
 def record_scan(
@@ -150,6 +181,7 @@ def record_scan(
     error_km: Optional[float],
     accuracy_tier: Optional[str],
     exif_info: Optional[Dict[str, Any]],
+    reasoning: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """Persist a completed geolocation scan into SQLite and return its row id."""
     if not predictions:
@@ -163,8 +195,8 @@ def record_scan(
                 INSERT INTO scans (
                     created_at, source_name, region, device, place_name,
                     top_lat, top_lon, top_prob, error_km, accuracy_tier,
-                    predictions_json, exif_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    predictions_json, exif_json, reasoning_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -179,6 +211,7 @@ def record_scan(
                     accuracy_tier,
                     json.dumps(predictions),
                     json.dumps(exif_info) if exif_info else None,
+                    json.dumps(reasoning) if reasoning else None,
                 ),
             )
             return int(cur.lastrowid)
@@ -209,6 +242,7 @@ def list_scans(limit: int = 50) -> List[Dict[str, Any]]:
                 "accuracy_tier": row["accuracy_tier"],
                 "predictions": json.loads(row["predictions_json"]),
                 "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
+                "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
             }
         )
     return results
@@ -220,6 +254,206 @@ def clear_scans() -> int:
         with closing(_connect()) as conn, conn:
             cur = conn.execute("DELETE FROM scans")
             return cur.rowcount
+
+
+def query_scans(
+    country: Optional[str] = None,
+    max_error_km: Optional[float] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Filter persistent SQLite scans by place/country substring and optional max_error_km."""
+    safe_limit = max(1, min(200, int(limit)))
+    clauses: List[str] = []
+    params: List[Any] = []
+    if country and country.strip():
+        clauses.append("LOWER(COALESCE(place_name, '')) LIKE LOWER(?)")
+        params.append(f"%{country.strip()}%")
+    if max_error_km is not None:
+        clauses.append("error_km IS NOT NULL AND error_km <= ?")
+        params.append(float(max_error_km))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(safe_limit)
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM scans {where_sql} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "source_name": row["source_name"],
+            "region": row["region"],
+            "device": row["device"],
+            "place_name": row["place_name"],
+            "top_lat": row["top_lat"],
+            "top_lon": row["top_lon"],
+            "top_prob": row["top_prob"],
+            "error_km": row["error_km"],
+            "accuracy_tier": row["accuracy_tier"],
+            "predictions": json.loads(row["predictions_json"]),
+            "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
+            "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
+        }
+        for row in rows
+    ]
+
+
+def get_latest_snapshot(layer_name: str) -> List[Dict[str, Any]]:
+    """Return the most recently persisted snapshot items for a given layer."""
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM layer_snapshots WHERE layer_name = ? ORDER BY id DESC LIMIT 1",
+                (layer_name,),
+            ).fetchone()
+    if row is None:
+        return []
+    try:
+        data = json.loads(row["payload_json"])
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def filter_items_by_bbox(
+    items: List[Dict[str, Any]],
+    bbox: Tuple[float, float, float, float],
+    cap: int = 250,
+) -> List[Dict[str, Any]]:
+    """Filter point records to (min_lat, min_lon, max_lat, max_lon) bounding box."""
+    min_lat, min_lon, max_lat, max_lon = bbox
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        try:
+            lat = float(it["lat"])
+            lon = float(it["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+            out.append(it)
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _item_title(layer_name: str, item: Dict[str, Any]) -> str:
+    return str(
+        item.get("title")
+        or item.get("name")
+        or item.get("place")
+        or item.get("callsign")
+        or item.get("city")
+        or layer_name
+    )
+
+
+def sweep_layer_snapshots(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    layers: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Sweep the latest `layer_snapshots` in SQLite within `radius_km` of `(lat, lon)`.
+
+    Uses a bounding-box pre-filter followed by exact Haversine distance filtering.
+    """
+    safe_radius = max(1.0, min(2500.0, float(radius_km)))
+    dlat = safe_radius / 111.0
+    cos_lat = max(0.15, math.cos(math.radians(lat)))
+    dlon = safe_radius / (111.0 * cos_lat)
+    min_lat, max_lat = lat - dlat, lat + dlat
+    min_lon, max_lon = lon - dlon, lon + dlon
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT s.layer_name, s.payload_json
+                FROM layer_snapshots s
+                INNER JOIN (
+                    SELECT layer_name, MAX(id) AS max_id
+                    FROM layer_snapshots
+                    GROUP BY layer_name
+                ) latest ON s.id = latest.max_id
+                """
+            ).fetchall()
+
+    allowed = set(layers) if layers else None
+    hits: List[Dict[str, Any]] = []
+    for row in rows:
+        lname = row["layer_name"]
+        if lname in ("cables", "countries"):
+            continue
+        if allowed is not None and lname not in allowed:
+            continue
+        try:
+            items = json.loads(row["payload_json"])
+        except Exception:
+            continue
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            try:
+                ilat = float(it["lat"])
+                ilon = float(it["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            # Fast bounding-box pre-filter
+            if not (min_lat <= ilat <= max_lat and min_lon <= ilon <= max_lon):
+                continue
+            dist = haversine_km(lat, lon, ilat, ilon)
+            if dist <= safe_radius:
+                hits.append(
+                    {
+                        "layer": lname,
+                        "title": _item_title(lname, it),
+                        "lat": round(ilat, 6),
+                        "lon": round(ilon, 6),
+                        "distance_km": round(dist, 2),
+                        "source": it.get("source") or lname,
+                        "url": it.get("url") or it.get("link") or it.get("stream_url"),
+                    }
+                )
+    hits.sort(key=lambda h: h["distance_km"])
+    return hits
+
+
+def build_geojson_feature_collection(
+    items: List[Dict[str, Any]],
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+) -> Dict[str, Any]:
+    """Serialize sweep matches into an RFC 7946 GeoJSON FeatureCollection."""
+    features = [
+        {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [float(it["lon"]), float(it["lat"])],
+            },
+            "properties": {
+                "layer": it["layer"],
+                "title": it["title"],
+                "distance_km": float(it["distance_km"]),
+                "source": it.get("source"),
+            },
+        }
+        for it in items
+    ]
+    return {
+        "type": "FeatureCollection",
+        "properties": {
+            "center": [round(float(center_lon), 6), round(float(center_lat), 6)],
+            "radius_km": round(float(radius_km), 2),
+            "count": len(features),
+        },
+        "features": features,
+    }
 
 
 def save_layer_snapshot(layer_name: str, items: List[Dict[str, Any]]) -> None:
@@ -273,7 +507,6 @@ def get_data_summary() -> Dict[str, Any]:
         "total_scans": int(scan_count or 0),
         "countries_count": int(countries_count or 0),
         "avg_error_km": round(float(avg_err), 2) if avg_err is not None else None,
-        "geo_datasets": get_geo_dataset_stats(),
         "snapshots": [
             {
                 "layer": r["layer_name"],
@@ -308,49 +541,13 @@ def ais_configured() -> bool:
     return bool(os.getenv("AISSTREAM_API_KEY", "").strip())
 
 
-def cloudflare_radar_configured() -> bool:
-    """Return True when CLOUDFLARE_RADAR_TOKEN is configured for Cloudflare Radar outages."""
-    return bool(os.getenv("CLOUDFLARE_RADAR_TOKEN", "").strip())
-
-
-def reliefweb_configured() -> bool:
-    """Return True when RELIEFWEB_APPNAME is configured for ReliefWeb API v2."""
-    return bool(os.getenv("RELIEFWEB_APPNAME", "").strip())
-
-
 def get_maritime() -> List[Dict[str, Any]]:
-    """Return major global maritime chokepoints & synced UN/LOCODE ports."""
-    items = list(MARITIME_CHOKEPOINTS)
-    try:
-        with _DB_LOCK:
-            with closing(_connect()) as conn:
-                rows = conn.execute(
-                    "SELECT locode, country_code, name, lat, lon FROM ports LIMIT 120"
-                ).fetchall()
-        for r in rows:
-            items.append(
-                {
-                    "id": r["locode"],
-                    "name": f"{r['name']} ({r['country_code']})",
-                    "lat": float(r["lat"]),
-                    "lon": float(r["lon"]),
-                    "kind": "port",
-                    "source": "un-locode",
-                }
-            )
-    except Exception:
-        pass
-    record_layer_meta(
-        "maritime",
-        source="un-locode+chokepoints",
-        status="live",
-        attribution="UN/LOCODE Ports & Maritime Chokepoints",
-        cached=False,
-        notice="AIS live vessel stream unconfigured (set AISSTREAM_API_KEY); showing maritime corridors & ports"
-        if not ais_configured()
-        else None,
-    )
-    return items
+    """Return major global maritime chokepoints & shipping corridors.
+
+    When `AISSTREAM_API_KEY` is configured, `/api/health` and `/api/layers/maritime`
+    advertise `ais_configured: true`; curated chokepoints remain as graceful 24/7 fallback.
+    """
+    return MARITIME_CHOKEPOINTS
 
 
 PUBLIC_CCTV_FEEDS: List[Dict[str, Any]] = [
@@ -365,16 +562,250 @@ PUBLIC_CCTV_FEEDS: List[Dict[str, Any]] = [
 ]
 
 
-def get_cctv_feeds() -> List[Dict[str, Any]]:
-    """Return curated public live webcam directory links with GPS coordinates."""
-    record_layer_meta(
-        "cctv",
-        source="public-directory",
-        status="live",
-        attribution="Public Webcam Directory",
-        cached=True,
-    )
-    return PUBLIC_CCTV_FEEDS
+def _fetch_tfl_jamcams(limit: int = 80) -> List[Dict[str, Any]]:
+    """Fetch public Transport for London JamCam feed entries."""
+    try:
+        req = urllib.request.Request(
+            "https://api.tfl.gov.uk/Place/Type/JamCam",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for item in (rows or [])[:limit]:
+            lat = item.get("lat")
+            lon = item.get("lon")
+            if lat is None or lon is None:
+                continue
+            props = {
+                p.get("key"): p.get("value")
+                for p in (item.get("additionalProperties") or [])
+                if isinstance(p, dict)
+            }
+            out.append(
+                {
+                    "id": f"tfl-{item.get('id')}",
+                    "name": item.get("commonName") or "TfL JamCam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": props.get("videoUrl") or props.get("imageUrl"),
+                    "preview_url": props.get("imageUrl"),
+                    "source": "tfl-jamcam",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_caltrans_cameras(limit: int = 60) -> List[Dict[str, Any]]:
+    """Fetch public Caltrans District 4 (Bay Area) CCTV camera list."""
+    try:
+        req = urllib.request.Request(
+            "https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for entry in (payload.get("data") or [])[:limit]:
+            cctv = entry.get("cctv") or {}
+            loc = cctv.get("location") or {}
+            img_data = (cctv.get("imageData") or {}).get("static") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if not lat or not lon:
+                continue
+            out.append(
+                {
+                    "id": f"caltrans-{loc.get('district', 'd4')}-{cctv.get('index', len(out))}",
+                    "name": loc.get("locationName") or "Caltrans Traffic Cam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": (cctv.get("imageData") or {}).get("streamingVideoURL")
+                    or img_data.get("currentImageURL"),
+                    "preview_url": img_data.get("currentImageURL"),
+                    "source": "caltrans-dot",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_windy_webcams(limit: int = 40) -> List[Dict[str, Any]]:
+    """Fetch global webcams from Windy Webcams API v3 when `WINDY_API_KEY` is configured."""
+    key = os.getenv("WINDY_API_KEY", "").strip()
+    if not key:
+        return []
+    try:
+        url = f"https://api.windy.com/webcams/api/v3/webcams?limit={limit}&include=location,images,urls"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "LocationDetectorHUD/2.0", "x-windy-api-key": key},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for wc in payload.get("webcams") or []:
+            loc = wc.get("location") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if lat is None or lon is None:
+                continue
+            urls = wc.get("urls") or {}
+            imgs = (wc.get("images") or {}).get("current") or {}
+            out.append(
+                {
+                    "id": f"windy-{wc.get('webcamId')}",
+                    "name": wc.get("title") or "Windy Webcam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": urls.get("detail") or urls.get("player"),
+                    "preview_url": imgs.get("preview") or imgs.get("thumbnail"),
+                    "source": "windy-v3",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def sync_cctv_cameras() -> int:
+    """Ingest public TfL, Caltrans DOT, and Windy v3 cameras into `cctv_cameras` SQLite table."""
+    init_db()
+    collected: List[Dict[str, Any]] = []
+    collected.extend(_fetch_tfl_jamcams())
+    collected.extend(_fetch_caltrans_cameras())
+    collected.extend(_fetch_windy_webcams())
+    if not collected:
+        return 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            c["id"],
+            c["name"],
+            float(c["lat"]),
+            float(c["lon"]),
+            c.get("stream_url"),
+            c.get("preview_url"),
+            c.get("source", "public-directory"),
+            now_iso,
+        )
+        for c in collected
+    ]
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    stream_url=excluded.stream_url,
+                    preview_url=excluded.preview_url,
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+    return len(rows)
+
+
+def upsert_cctv_camera(cam: Dict[str, Any]) -> None:
+    """Insert or update a single CCTV camera record in SQLite."""
+    init_db()
+    now_iso = cam.get("updated_at") or datetime.now(timezone.utc).isoformat()
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    stream_url=excluded.stream_url,
+                    preview_url=excluded.preview_url,
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    str(cam["id"]),
+                    str(cam["name"]),
+                    float(cam["lat"]),
+                    float(cam["lon"]),
+                    cam.get("stream_url") or cam.get("url"),
+                    cam.get("preview_url"),
+                    str(cam.get("source", "public-directory")),
+                    now_iso,
+                ),
+            )
+
+
+def get_nearest_cctv_camera(
+    lat: float,
+    lon: float,
+    max_km: float = 100.0,
+) -> Optional[Dict[str, Any]]:
+    """Query `cctv_cameras` ordered by Haversine distance; return closest within `max_km`."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras"
+            ).fetchall()
+    best: Optional[Dict[str, Any]] = None
+    best_dist = float("inf")
+    for r in rows:
+        d = haversine_km(lat, lon, float(r["lat"]), float(r["lon"]))
+        if d <= max_km and d < best_dist:
+            best_dist = d
+            best = {
+                "id": r["id"],
+                "name": r["name"],
+                "lat": r["lat"],
+                "lon": r["lon"],
+                "stream_url": r["stream_url"],
+                "url": r["stream_url"],
+                "preview_url": r["preview_url"],
+                "source": r["source"],
+                "updated_at": r["updated_at"],
+                "distance_km": round(d, 2),
+            }
+    return best
+
+
+def get_cctv_feeds(limit: int = 200) -> List[Dict[str, Any]]:
+    """Return cached public live webcam records from `cctv_cameras` SQLite table."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+    if not rows:
+        return PUBLIC_CCTV_FEEDS
+    return [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "lat": r["lat"],
+            "lon": r["lon"],
+            "stream_url": r["stream_url"],
+            "url": r["stream_url"],
+            "preview_url": r["preview_url"],
+            "source": r["source"],
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    ]
 
 
 _WEATHER_STATIONS = [
@@ -411,7 +842,7 @@ def get_weather_grid() -> List[Dict[str, Any]]:
     )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/1.0"})
-        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw if isinstance(raw, list) else [raw]
         items: List[Dict[str, Any]] = []
@@ -431,335 +862,9 @@ def get_weather_grid() -> List[Dict[str, Any]]:
             )
         _WEATHER_GRID_CACHE["items"] = items
         _WEATHER_GRID_CACHE["expires"] = time.time() + 300
-        record_layer_meta(
-            "weather_grid",
-            source="open-meteo",
-            status="live",
-            attribution="Open-Meteo Live Weather",
-            cached=False,
-        )
         return items
     except Exception:
-        record_layer_meta(
-            "weather_grid",
-            source="open-meteo",
-            status="degraded",
-            attribution="Open-Meteo Live Weather",
-            cached=bool(_WEATHER_GRID_CACHE["items"]),
-            notice="Open-Meteo wind grid temporarily unavailable",
-        )
         return _WEATHER_GRID_CACHE["items"]
-
-
-_AIR_QUALITY_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
-_OUTAGES_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
-_DISASTERS_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
-
-
-def get_air_quality_grid() -> List[Dict[str, Any]]:
-    """Fetch live PM2.5, PM10, and AQI across global weather stations via Open-Meteo (cached 600s)."""
-    if time.time() < _AIR_QUALITY_CACHE["expires"] and _AIR_QUALITY_CACHE["items"]:
-        record_layer_meta(
-            "air_quality",
-            source="open-meteo-aq",
-            status="cached",
-            attribution="Open-Meteo Air Quality",
-            cached=True,
-        )
-        return _AIR_QUALITY_CACHE["items"]
-
-    lats = ",".join(str(s["lat"]) for s in _WEATHER_STATIONS)
-    lons = ",".join(str(s["lon"]) for s in _WEATHER_STATIONS)
-    url = "https://air-quality-api.open-meteo.com/v1/air-quality?" + urllib.parse.urlencode(
-        {
-            "latitude": lats,
-            "longitude": lons,
-            "current": "pm2_5,pm10,european_aqi,us_aqi",
-        }
-    )
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        rows = raw if isinstance(raw, list) else [raw]
-        items: List[Dict[str, Any]] = []
-        for st, payload in zip(_WEATHER_STATIONS, rows):
-            cur = payload.get("current") or {}
-            items.append(
-                {
-                    "city": st["city"],
-                    "lat": st["lat"],
-                    "lon": st["lon"],
-                    "pm2_5": cur.get("pm2_5"),
-                    "pm10": cur.get("pm10"),
-                    "european_aqi": cur.get("european_aqi"),
-                    "us_aqi": cur.get("us_aqi"),
-                    "source": "open-meteo-aq",
-                }
-            )
-        _AIR_QUALITY_CACHE["items"] = items
-        _AIR_QUALITY_CACHE["expires"] = time.time() + 600
-        record_layer_meta(
-            "air_quality",
-            source="open-meteo-aq",
-            status="live",
-            attribution="Open-Meteo Air Quality",
-            cached=False,
-        )
-        return items
-    except Exception:
-        record_layer_meta(
-            "air_quality",
-            source="open-meteo-aq",
-            status="degraded",
-            attribution="Open-Meteo Air Quality",
-            cached=bool(_AIR_QUALITY_CACHE["items"]),
-            notice="Open-Meteo Air Quality feed temporarily unavailable",
-        )
-        return _AIR_QUALITY_CACHE["items"]
-
-
-def get_internet_outages(limit: int = 80) -> List[Dict[str, Any]]:
-    """Fetch country-level internet outages from Cloudflare Radar (optional token) + Georgia Tech IODA."""
-    cf_tok_set = cloudflare_radar_configured()
-    if time.time() < _OUTAGES_CACHE["expires"] and _OUTAGES_CACHE["items"]:
-        record_layer_meta(
-            "outages",
-            source="cloudflare+ioda" if cf_tok_set else "ioda-v2",
-            status="cached",
-            attribution="Georgia Tech IODA v2" + (" + Cloudflare Radar" if cf_tok_set else ""),
-            cached=True,
-            notice=None
-            if cf_tok_set
-            else "Cloudflare Radar token unconfigured (set CLOUDFLARE_RADAR_TOKEN env var); showing Georgia Tech IODA alerts",
-        )
-        return _OUTAGES_CACHE["items"][:limit]
-
-    items: List[Dict[str, Any]] = []
-    seen_keys = set()
-    countries_by_iso2: Dict[str, Dict[str, Any]] = {}
-    try:
-        countries_by_iso2 = {c["iso2"]: c for c in get_countries()}
-    except Exception:
-        pass
-
-    cf_token = os.getenv("CLOUDFLARE_RADAR_TOKEN", "").strip()
-    cf_used = False
-    cf_notice: Optional[str] = None
-    if cf_token:
-        try:
-            cf_url = "https://api.cloudflare.com/client/v4/radar/annotations/outages?dateRange=7d&limit=40"
-            cf_req = urllib.request.Request(
-                cf_url,
-                headers={
-                    "User-Agent": "LocationDetectorHUD/2.1",
-                    "Authorization": f"Bearer {cf_token}",
-                },
-            )
-            with urllib.request.urlopen(cf_req, timeout=8, context=get_ssl_context()) as resp:
-                cf_raw = json.loads(resp.read().decode("utf-8"))
-            annotations = (cf_raw.get("result") or {}).get("annotations") or []
-            for ann in annotations:
-                locs = ann.get("locations") or []
-                for iso2 in locs:
-                    code = str(iso2 or "").upper()
-                    c = countries_by_iso2.get(code)
-                    if not c or f"cf:{code}" in seen_keys:
-                        continue
-                    seen_keys.add(f"cf:{code}")
-                    cf_used = True
-                    items.append(
-                        {
-                            "id": f"cf-{ann.get('id', code)}",
-                            "country": c["name"],
-                            "iso2": code,
-                            "lat": float(c["lat"]),
-                            "lon": float(c["lon"]),
-                            "level": "critical",
-                            "datasource": (ann.get("outage") or {}).get("outageType") or "cloudflare-radar",
-                            "description": ann.get("description") or ann.get("eventType") or "Outage",
-                            "source": "cloudflare-radar",
-                        }
-                    )
-        except Exception:
-            cf_notice = "Cloudflare Radar token rejected or unreachable; showing IODA live outage alerts"
-    else:
-        cf_notice = "Cloudflare Radar token unconfigured (set CLOUDFLARE_RADAR_TOKEN env var); showing Georgia Tech IODA alerts"
-
-    now = int(time.time())
-    url = "https://api.ioda.inetintel.cc.gatech.edu/v2/outages/alerts?" + urllib.parse.urlencode(
-        {
-            "entityType": "country",
-            "from": str(now - 86400),
-            "until": str(now),
-            "limit": "120",
-        }
-    )
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-        with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        for alert in raw.get("data") or []:
-            entity = alert.get("entity") or {}
-            iso2 = str(entity.get("code") or "").upper()
-            level = str(alert.get("level") or "normal").lower()
-            if not iso2 or iso2 not in countries_by_iso2 or level == "normal":
-                continue
-            if f"ioda:{iso2}" in seen_keys or f"cf:{iso2}" in seen_keys:
-                continue
-            seen_keys.add(f"ioda:{iso2}")
-            c = countries_by_iso2[iso2]
-            items.append(
-                {
-                    "id": f"ioda-{iso2}-{alert.get('time', '')}",
-                    "country": c["name"],
-                    "iso2": iso2,
-                    "lat": float(c["lat"]),
-                    "lon": float(c["lon"]),
-                    "level": level,
-                    "datasource": alert.get("datasource") or "ioda",
-                    "value": alert.get("value"),
-                    "history_value": alert.get("historyValue"),
-                    "source": "ioda-v2",
-                }
-            )
-            if len(items) >= limit:
-                break
-        _OUTAGES_CACHE["items"] = items[:limit]
-        _OUTAGES_CACHE["expires"] = time.time() + 300
-        record_layer_meta(
-            "outages",
-            source="cloudflare+ioda" if cf_used else "ioda-v2",
-            status="live",
-            attribution="Georgia Tech IODA v2" + (" + Cloudflare Radar" if cf_used else ""),
-            cached=False,
-            notice=cf_notice,
-        )
-        return _OUTAGES_CACHE["items"]
-    except Exception:
-        record_layer_meta(
-            "outages",
-            source="cloudflare-radar" if cf_used else "ioda-v2",
-            status="degraded",
-            attribution="Georgia Tech IODA v2 + Cloudflare Radar",
-            cached=bool(_OUTAGES_CACHE["items"]),
-            notice=cf_notice or "Outage telemetry feed temporarily unreachable",
-        )
-        if items:
-            return items[:limit]
-        return _OUTAGES_CACHE["items"]
-
-
-def get_disasters(limit: int = 35) -> List[Dict[str, Any]]:
-    """Fetch active humanitarian & natural disasters from GDACS + ReliefWeb API v2 (appname env var)."""
-    rw_app = os.getenv("RELIEFWEB_APPNAME", "").strip()
-    if time.time() < _DISASTERS_CACHE["expires"] and _DISASTERS_CACHE["items"]:
-        record_layer_meta(
-            "disasters",
-            source="gdacs+reliefweb-v2" if rw_app else "gdacs",
-            status="cached",
-            attribution="UN GDACS" + (" & ReliefWeb API v2" if rw_app else ""),
-            cached=True,
-            notice=None
-            if rw_app
-            else "ReliefWeb API v2 unconfigured (set RELIEFWEB_APPNAME env var); showing UN GDACS alerts",
-        )
-        return _DISASTERS_CACHE["items"][:limit]
-
-    items: List[Dict[str, Any]] = []
-    try:
-        req = urllib.request.Request(
-            "https://www.gdacs.org/xml/rss.xml",
-            headers={"User-Agent": "LocationDetectorHUD/2.1"},
-        )
-        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
-            root = ET.fromstring(resp.read())
-        ns = {
-            "georss": "http://www.georss.org/georss",
-            "gdacs": "http://www.gdacs.org",
-        }
-        for node in root.findall(".//item")[:limit]:
-            pt = (node.findtext("georss:point", default="", namespaces=ns) or "").strip().split()
-            if len(pt) < 2:
-                continue
-            try:
-                lat, lon = float(pt[0]), float(pt[1])
-            except ValueError:
-                continue
-            items.append(
-                {
-                    "id": node.findtext("guid") or f"gdacs-{len(items)}",
-                    "title": (node.findtext("title") or "GDACS Alert").strip(),
-                    "event_type": (node.findtext("gdacs:eventtype", default="", namespaces=ns) or "").strip(),
-                    "alert_level": (node.findtext("gdacs:alertlevel", default="", namespaces=ns) or "").strip(),
-                    "country": (node.findtext("gdacs:country", default="", namespaces=ns) or "").strip(),
-                    "link": (node.findtext("link") or "").strip(),
-                    "lat": lat,
-                    "lon": lon,
-                    "source": "gdacs",
-                }
-            )
-    except Exception:
-        pass
-
-    rw_used = False
-    rw_notice: Optional[str] = None
-    if rw_app:
-        try:
-            rw_url = "https://api.reliefweb.int/v2/disasters?" + urllib.parse.urlencode(
-                {"appname": rw_app, "limit": "15", "preset": "latest"}
-            )
-            req = urllib.request.Request(rw_url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-            with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
-                rw_raw = json.loads(resp.read().decode("utf-8"))
-            countries_by_name = {c["name"].lower(): c for c in get_countries()}
-            for d in rw_raw.get("data") or []:
-                fields = d.get("fields") or {}
-                cname = ""
-                if isinstance(fields.get("country"), list) and fields["country"]:
-                    cname = str(fields["country"][0].get("name") or "")
-                cmeta = countries_by_name.get(cname.lower())
-                if cmeta:
-                    rw_used = True
-                    items.append(
-                        {
-                            "id": f"rw-{d.get('id')}",
-                            "title": fields.get("name") or "Disaster",
-                            "event_type": (fields.get("type") or [{}])[0].get("name", ""),
-                            "alert_level": fields.get("status") or "alert",
-                            "country": cmeta["name"],
-                            "link": fields.get("url") or "",
-                            "lat": float(cmeta["lat"]),
-                            "lon": float(cmeta["lon"]),
-                            "source": "reliefweb-v2",
-                        }
-                    )
-        except Exception:
-            rw_notice = "ReliefWeb API v2 unavailable/rejected appname; showing UN GDACS alerts"
-    else:
-        rw_notice = "ReliefWeb API v2 unconfigured (set RELIEFWEB_APPNAME env var); showing UN GDACS alerts"
-
-    if items:
-        _DISASTERS_CACHE["items"] = items[:limit]
-        _DISASTERS_CACHE["expires"] = time.time() + 300
-        record_layer_meta(
-            "disasters",
-            source="gdacs+reliefweb-v2" if rw_used else "gdacs",
-            status="live",
-            attribution="UN GDACS" + (" & ReliefWeb API v2" if rw_used else ""),
-            cached=False,
-            notice=rw_notice,
-        )
-    else:
-        record_layer_meta(
-            "disasters",
-            source="gdacs",
-            status="degraded",
-            attribution="UN GDACS & ReliefWeb API v2",
-            cached=bool(_DISASTERS_CACHE["items"]),
-            notice=rw_notice or "Disaster feeds temporarily unreachable.",
-        )
-    return _DISASTERS_CACHE["items"]
 
 
 def refresh_all_snapshots() -> Dict[str, int]:
@@ -769,25 +874,15 @@ def refresh_all_snapshots() -> Dict[str, int]:
         "earthquakes": get_earthquakes,
         "satellites": get_satellites,
         "flights": get_flights,
-        "mil_flights": get_mil_flights,
-        "metar": get_metar_reports,
         "wildfires": get_eonet_events,
-        "disasters": get_disasters,
         "news": get_gdelt_incidents,
         "live_news": get_live_news,
         "cables": get_submarine_cables,
-        "landing_points": get_cable_landing_points,
         "hubs": get_hubs,
         "capitals": get_capitals,
-        "cities": get_cities,
         "maritime": get_maritime,
         "cctv": get_cctv_feeds,
         "weather_grid": get_weather_grid,
-        "air_quality": get_air_quality_grid,
-        "space_weather": get_space_weather,
-        "ixps": get_ixps,
-        "outages": get_internet_outages,
-        "power_plants": get_power_plants,
         "countries": get_countries,
     }
     counts: Dict[str, int] = {}
@@ -920,9 +1015,6 @@ def _geocode_headline(text: str) -> Tuple[Optional[str], Optional[float], Option
     for pattern, label, lat, lon in _CASE_SENSITIVE_ACRONYMS:
         if pattern.search(text):
             return label, lat, lon
-    city = lookup_city_by_text(text)
-    if city is not None:
-        return f"{city['name']}, {city['country_code']}", float(city["lat"]), float(city["lon"])
     return None, None, None
 
 
@@ -973,7 +1065,7 @@ def get_live_news(limit: int = 24) -> List[Dict[str, Any]]:
     for source_label, feed_url in _NEWS_RSS_FEEDS:
         try:
             req = urllib.request.Request(feed_url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-            with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 collected.extend(_parse_rss_items(resp.read(), source_label, limit=12))
         except Exception:
             continue
@@ -1018,7 +1110,7 @@ def _fetch_wb_bulk_population() -> Dict[str, int]:
     """Fetch latest population per ISO3 code in a single World Bank API request."""
     try:
         req = urllib.request.Request(_WB_BULK_POP_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         pops: Dict[str, int] = {}
@@ -1039,7 +1131,7 @@ def _fetch_wb_indicator(iso3: str, indicator: str) -> Tuple[Optional[float], Opt
     url = f"https://api.worldbank.org/v2/country/{urllib.parse.quote(iso3)}/indicator/{indicator}?format=json&mrnev=1"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=6) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         if rows and rows[0].get("value") is not None:
@@ -1066,7 +1158,7 @@ def sync_countries(force: bool = False) -> int:
 
     try:
         req = urllib.request.Request(_COUNTRIES_JSON_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=12, context=get_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=12) as resp:
             raw_list = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return count

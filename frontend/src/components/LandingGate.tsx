@@ -1,9 +1,22 @@
+"use client";
+
 import React, { useEffect, useState } from "react";
-import App from "../App.jsx";
+import dynamic from "next/dynamic";
+
+const OsirisWorkspace = dynamic(() => import("@/components/OsirisWorkspace"), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-screen w-screen items-center justify-center bg-black font-mono text-xs tracking-widest text-zinc-500">
+      INITIALIZING MAPLIBRE OSINT ENGINE...
+    </div>
+  ),
+});
+
+type Phase = "landing" | "reveal-center" | "reveal-wings" | "live";
 
 export default function LandingGate() {
-  const [phase, setPhase] = useState("landing");
-  const [homeSrc, setHomeSrc] = useState("");
+  const [phase, setPhase] = useState<Phase>("landing");
+  const [homeSrc, setHomeSrc] = useState<string>("");
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -25,7 +38,7 @@ export default function LandingGate() {
 
   useEffect(() => {
     if (phase === "live") return;
-    const onMessage = (event) => {
+    const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       const type = event.data?.type;
       if (type === "gd:reveal-center") {
@@ -47,7 +60,7 @@ export default function LandingGate() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-black">
-      {/* Live dashboard pre-mounted underneath */}
+      {/* Live dashboard pre-mounted underneath (zero IntroSplash replay!) */}
       <div
         style={{
           position: "fixed",
@@ -68,7 +81,7 @@ export default function LandingGate() {
           willChange: isLive ? "auto" : "transform, opacity, clip-path",
         }}
       >
-        <App />
+        <OsirisWorkspace skipIntro />
       </div>
 
       {/* Monochrome side-wing reveal curtains */}
@@ -117,7 +130,7 @@ export default function LandingGate() {
         </div>
       )}
 
-      {/* Standalone wireframe globe logo homepage overlay (unmounted once dashboard is live) */}
+      {/* Standalone 3D Dot-Hologram Earth Homepage overlay (unmounted once dashboard is live) */}
       {!isLive && homeSrc && (
         <iframe
           src={homeSrc}

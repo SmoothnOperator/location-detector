@@ -1,13 +1,10 @@
-"""Geolocation math, India bounding box, EXIF GPS reader, timezones, and evaluation metrics."""
+"""Geolocation math, India bounding box, EXIF GPS reader, and evaluation metrics."""
 
 from __future__ import annotations
 
 import math
-import re
-import ssl
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # Approximate bounding box covering mainland India + islands
 INDIA_BOUNDS = {
@@ -33,125 +30,6 @@ WORLD_THRESHOLDS_KM = [
     ("country_750km", 750.0),
     ("continent_2500km", 2500.0),
 ]
-
-_TZ_FINDER = None
-_TZ_FINDER_TRIED = False
-_SSL_CONTEXT = None
-
-
-def get_ssl_context() -> Optional[ssl.SSLContext]:
-    """Return an SSLContext backed by certifi when installed for reliable HTTPS."""
-    global _SSL_CONTEXT
-    if _SSL_CONTEXT is not None:
-        return _SSL_CONTEXT
-    try:
-        import certifi
-
-        _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        _SSL_CONTEXT = ssl.create_default_context()
-    return _SSL_CONTEXT
-
-
-def _get_tz_finder():
-    global _TZ_FINDER, _TZ_FINDER_TRIED
-    if _TZ_FINDER_TRIED:
-        return _TZ_FINDER
-    _TZ_FINDER_TRIED = True
-    try:
-        from timezonefinder import TimezoneFinder
-
-        _TZ_FINDER = TimezoneFinder(in_memory=False)
-    except Exception:
-        _TZ_FINDER = None
-    return _TZ_FINDER
-
-
-def _format_utc_offset(offset: timedelta) -> str:
-    total_minutes = int(round(offset.total_seconds() / 60.0))
-    sign = "+" if total_minutes >= 0 else "-"
-    abs_min = abs(total_minutes)
-    hh, mm = divmod(abs_min, 60)
-    return f"UTC{sign}{hh:02d}:{mm:02d}"
-
-
-def get_timezone_info(lat: float, lon: float) -> Dict[str, Any]:
-    """Resolve exact IANA timezone and current local time at (lat, lon).
-
-    Uses ``timezonefinder`` + ``zoneinfo.ZoneInfo`` when available, falling back
-    to longitude approximation only when offline/missing tz packages.
-    """
-    now_utc = datetime.now(timezone.utc)
-    finder = _get_tz_finder()
-    if finder is not None:
-        try:
-            tz_name = finder.timezone_at(lat=float(lat), lng=float(lon))
-            if tz_name:
-                from zoneinfo import ZoneInfo
-
-                local_dt = now_utc.astimezone(ZoneInfo(tz_name))
-                offset = local_dt.utcoffset() or timedelta(0)
-                return {
-                    "timezone": tz_name,
-                    "utc_offset": _format_utc_offset(offset),
-                    "utc_offset_hours": round(offset.total_seconds() / 3600.0, 2),
-                    "local_time": local_dt.strftime("%H:%M"),
-                    "local_iso": local_dt.isoformat(),
-                    "exact": True,
-                }
-        except Exception:
-            pass
-
-    approx_tz = round(float(lon) / 15.0)
-    offset = timedelta(hours=approx_tz)
-    local_dt = now_utc + offset
-    return {
-        "timezone": None,
-        "utc_offset": _format_utc_offset(offset),
-        "utc_offset_hours": float(approx_tz),
-        "local_time": local_dt.strftime("%H:%M"),
-        "local_iso": local_dt.isoformat(),
-        "exact": False,
-    }
-
-
-def _to_dms(value: float, pos_hemi: str, neg_hemi: str) -> str:
-    hemi = pos_hemi if value >= 0 else neg_hemi
-    v = abs(float(value))
-    deg = int(v)
-    rem_min = (v - deg) * 60.0
-    minutes = int(rem_min)
-    sec = (rem_min - minutes) * 60.0
-    return f"{deg}°{minutes:02d}'{sec:04.1f}\"{hemi}"
-
-
-def format_dms(lat: float, lon: float) -> str:
-    """Format decimal coordinates in Google Earth DMS notation."""
-    return f"{_to_dms(lat, 'N', 'S')} {_to_dms(lon, 'E', 'W')}"
-
-
-_UNLOCODE_COORD_RE = re.compile(
-    r"^\s*(\d{2})(\d{2})([NS])\s+(\d{3})(\d{2})([EW])\s*$"
-)
-
-
-def parse_unlocode_coords(coord_str: str) -> Optional[Tuple[float, float]]:
-    """Parse UN/LOCODE coordinate format ('DDMMN DDDMME') to (lat, lon)."""
-    if not coord_str:
-        return None
-    m = _UNLOCODE_COORD_RE.match(coord_str)
-    if not m:
-        return None
-    lat_d, lat_m, lat_h, lon_d, lon_m, lon_h = m.groups()
-    lat = int(lat_d) + int(lat_m) / 60.0
-    lon = int(lon_d) + int(lon_m) / 60.0
-    if lat_h == "S":
-        lat = -lat
-    if lon_h == "W":
-        lon = -lon
-    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-        return None
-    return round(lat, 5), round(lon, 5)
 
 
 def is_in_india(lat: float, lon: float) -> bool:
