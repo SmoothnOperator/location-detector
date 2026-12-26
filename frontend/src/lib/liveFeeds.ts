@@ -500,67 +500,95 @@ export async function fetchLayerLive(
 
 export async function fetchPointIntelLive(lat: number, lon: number): Promise<PointIntel> {
   const base = getApiBase();
-  try {
-    const info = await fetchJsonSafe(
-      `${base}/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
-      4000
-    );
-    if (info && info.capital) return info as PointIntel;
-  } catch {
-    // Fallback
-  }
+  const isStaticPages =
+    typeof window !== "undefined" &&
+    window.location.hostname.endsWith(".github.io") &&
+    !base;
 
-  let best = WORLD_CAPITALS[0];
-  let bestDist = Infinity;
-  for (const c of WORLD_CAPITALS) {
-    const d = haversineKm(lat, lon, c.lat, c.lon);
-    if (d < bestDist) {
-      best = c;
-      bestDist = d;
+  if (!isStaticPages) {
+    try {
+      const info = await fetchJsonSafe(
+        `${base}/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
+        4000
+      );
+      if (info && info.capital) return info as PointIntel;
+    } catch {
+      // Fallback to direct CORS-enabled APIs
     }
   }
-  const approxTz = Math.round(lon / 15);
-  const now = new Date();
-  const local = new Date(now.getTime() + approxTz * 3600 * 1000);
-  const hh = String(local.getUTCHours()).padStart(2, "0");
-  const mm = String(local.getUTCMinutes()).padStart(2, "0");
-  const sign = approxTz >= 0 ? "+" : "";
 
-  const [weather, placeName] = await Promise.all([
+  const [weatherData, geoData] = await Promise.all([
     fetchJsonSafe(
-      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,wind_speed_10m,precipitation`,
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,wind_speed_10m,precipitation&timezone=auto`,
       5000
-    )
-      .then((d) =>
-        d?.current
-          ? {
-              temp_c: d.current.temperature_2m,
-              wind_kmh: d.current.wind_speed_10m,
-              precip_mm: d.current.precipitation,
-            }
-          : null
-      )
-      .catch(() => null),
+    ).catch(() => null),
     fetchJsonSafe(
       `https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=json&zoom=10`,
       5000
-    )
-      .then((d) => {
-        const a = d?.address || {};
-        const parts = [a.city || a.town || a.village || a.county, a.state, a.country].filter(Boolean);
-        return parts.join(", ") || d?.display_name || null;
-      })
-      .catch(() => null),
+    ).catch(() => null),
   ]);
+
+  const weather = weatherData?.current
+    ? {
+        temp_c: weatherData.current.temperature_2m,
+        wind_kmh: weatherData.current.wind_speed_10m,
+        precip_mm: weatherData.current.precipitation,
+      }
+    : null;
+
+  const addr = geoData?.address || {};
+  const placeName =
+    [addr.city || addr.town || addr.village || addr.county, addr.state, addr.country]
+      .filter(Boolean)
+      .join(", ") ||
+    geoData?.display_name ||
+    null;
+
+  // Prefer the capital of the actual reverse-geocoded country (e.g., Bengaluru -> New Delhi, India),
+  // falling back to the nearest capital by geodesic distance when over oceans/unmapped areas.
+  const actualCountry = String(addr.country || "").trim().toLowerCase();
+  let best = actualCountry
+    ? WORLD_CAPITALS.find((c) => {
+        const cc = c.country.toLowerCase();
+        return cc === actualCountry || actualCountry.includes(cc) || cc.includes(actualCountry);
+      })
+    : undefined;
+  let bestDist = best ? haversineKm(lat, lon, best.lat, best.lon) : Infinity;
+
+  if (!best) {
+    best = WORLD_CAPITALS[0];
+    bestDist = Infinity;
+    for (const c of WORLD_CAPITALS) {
+      const d = haversineKm(lat, lon, c.lat, c.lon);
+      if (d < bestDist) {
+        best = c;
+        bestDist = d;
+      }
+    }
+  }
+
+  const offsetSeconds =
+    typeof weatherData?.utc_offset_seconds === "number"
+      ? weatherData.utc_offset_seconds
+      : Math.round(lon / 15) * 3600;
+  const now = new Date();
+  const local = new Date(now.getTime() + offsetSeconds * 1000);
+  const hh = String(local.getUTCHours()).padStart(2, "0");
+  const mm = String(local.getUTCMinutes()).padStart(2, "0");
+  const absOff = Math.abs(offsetSeconds);
+  const offH = Math.floor(absOff / 3600);
+  const offM = Math.floor((absOff % 3600) / 60);
+  const sign = offsetSeconds >= 0 ? "+" : "-";
+  const tzLabel = offM > 0 ? `UTC${sign}${offH}:${String(offM).padStart(2, "0")}` : `UTC${sign}${offH}`;
 
   return {
     lat: Number(lat.toFixed(5)),
     lon: Number(lon.toFixed(5)),
     capital: {
       nearest_capital: best.city,
-      country: best.country,
+      country: actualCountry ? String(addr.country) : best.country,
       distance_km: Number(bestDist.toFixed(1)),
-      approx_utc_offset: `UTC${sign}${approxTz}`,
+      approx_utc_offset: tzLabel,
       approx_local_time: `${hh}:${mm}`,
     },
     weather,

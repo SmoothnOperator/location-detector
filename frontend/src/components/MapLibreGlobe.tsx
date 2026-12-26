@@ -1359,7 +1359,7 @@ export default function MapLibreGlobe({
         ? Math.max(2, Math.min(14, 2.2 / Math.max(0.16, flyTarget.altitude)))
         : 5);
     map.flyTo({ center: [flyTarget.lng, flyTarget.lat], zoom: z, speed: 1.25 });
-  }, [flyTarget]);
+  }, [flyTarget, styleTick]);
 
   useEffect(() => {
     const map = mapRef.current;
