@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Camera,
@@ -39,6 +39,82 @@ function withCacheBust(url: string, nonce: number): string {
   return `${url}${url.includes("?") ? "&" : "?"}_t=${nonce}`;
 }
 
+function HlsVideoPlayer({
+  src,
+  poster,
+  onError,
+}: {
+  src: string;
+  poster?: string;
+  onError: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    let destroyed = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let hlsInstance: any = null;
+
+    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = src;
+      video.play().catch(() => {});
+    } else {
+      import("hls.js")
+        .then((mod) => {
+          if (destroyed) return;
+          const Hls = mod.default;
+          if (Hls && Hls.isSupported()) {
+            hlsInstance = new Hls({
+              enableWorker: true,
+              lowLatencyMode: true,
+              maxBufferLength: 10,
+            });
+            hlsInstance.loadSource(src);
+            hlsInstance.attachMedia(video);
+            hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+              video.play().catch(() => {});
+            });
+            hlsInstance.on(Hls.Events.ERROR, (_ev: unknown, data: { fatal?: boolean }) => {
+              if (data?.fatal && !destroyed) onError();
+            });
+          } else {
+            onError();
+          }
+        })
+        .catch(() => {
+          if (!destroyed) onError();
+        });
+    }
+
+    return () => {
+      destroyed = true;
+      if (hlsInstance) {
+        try {
+          hlsInstance.destroy();
+        } catch {
+          // Ignore teardown error
+        }
+      }
+    };
+  }, [src, onError]);
+
+  return (
+    <video
+      ref={videoRef}
+      poster={poster}
+      autoPlay
+      loop
+      muted
+      playsInline
+      onError={onError}
+      className="h-full w-full object-cover"
+    />
+  );
+}
+
 function CameraTile({
   cam,
   index,
@@ -55,19 +131,37 @@ function CameraTile({
   const [localNonce, setLocalNonce] = useState(0);
   const [failed, setFailed] = useState(false);
 
-  const nonce = globalNonce + localNonce;
   const streamUrl = safeHttpUrl(cam.stream_url);
   const previewUrl = safeHttpUrl(cam.preview_url);
   const rawUrl = safeHttpUrl(cam.url) || streamUrl || previewUrl;
+  const isHls =
+    cam.media_type === "hls" ||
+    Boolean(streamUrl && streamUrl.toLowerCase().includes(".m3u8"));
   const isMp4 =
-    cam.media_type === "mp4" ||
-    Boolean(streamUrl && streamUrl.toLowerCase().includes(".mp4"));
-  const hasSnapshot = Boolean(previewUrl);
+    !isHls &&
+    (cam.media_type === "mp4" ||
+      Boolean(streamUrl && streamUrl.toLowerCase().includes(".mp4")));
+  const isMjpeg = cam.media_type === "mjpeg" && Boolean(streamUrl || previewUrl);
+  const hasSnapshot = !isHls && !isMp4 && !isMjpeg && Boolean(previewUrl);
+  const mjpegUrl = isMjpeg ? previewUrl || streamUrl : null;
+  const nonce = hasSnapshot ? globalNonce + localNonce : localNonce;
   const mapTargetUrl = `https://www.google.com/maps/@${cam.lat.toFixed(5)},${cam.lon.toFixed(5)},17z`;
 
   useEffect(() => {
     setFailed(false);
   }, [nonce, cam.id]);
+
+  const badgeLabel = failed
+    ? "OFFLINE"
+    : isHls
+      ? "LIVE HLS"
+      : isMp4
+        ? "LIVE MP4"
+        : isMjpeg
+          ? "LIVE MJPEG"
+          : hasSnapshot
+            ? "LIVE CAM"
+            : "DIRECTORY";
 
   return (
     <div className="group relative flex flex-col overflow-hidden rounded-xl border border-emerald-500/30 bg-zinc-950/95 shadow-lg">
@@ -88,11 +182,11 @@ function CameraTile({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {hasSnapshot && (
+          {(hasSnapshot || isHls || isMp4 || isMjpeg) && (
             <button
               type="button"
               onClick={() => setLocalNonce(Date.now())}
-              title="Refresh snapshot"
+              title="Refresh stream / snapshot"
               className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300"
             >
               <RefreshCw className="h-3 w-3" />
@@ -128,28 +222,28 @@ function CameraTile({
 
       {/* Live Feed Frame */}
       <div className="relative aspect-video w-full overflow-hidden bg-black">
-        {/* Corner L-bracket tactical reticles */}
         <span className="pointer-events-none absolute left-1.5 top-1.5 z-20 h-2.5 w-2.5 border-l-2 border-t-2 border-emerald-400/70" />
         <span className="pointer-events-none absolute right-1.5 top-1.5 z-20 h-2.5 w-2.5 border-r-2 border-t-2 border-emerald-400/70" />
         <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-20 h-2.5 w-2.5 border-b-2 border-l-2 border-emerald-400/70" />
         <span className="pointer-events-none absolute bottom-1.5 right-1.5 z-20 h-2.5 w-2.5 border-b-2 border-r-2 border-emerald-400/70" />
 
-        {/* Live Status Pill */}
         <div className="pointer-events-none absolute left-2.5 top-2 z-20 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[8px] font-semibold uppercase tracking-wider text-zinc-100 ring-1 ring-white/10">
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              failed ? "bg-amber-400" : isMp4 || hasSnapshot ? "animate-pulse bg-red-500" : "bg-sky-400"
+              failed
+                ? "bg-amber-400"
+                : isHls || isMp4 || isMjpeg || hasSnapshot
+                  ? "animate-pulse bg-red-500"
+                  : "bg-sky-400"
             }`}
           />
-          {failed ? "OFFLINE" : isMp4 ? "LIVE MP4" : hasSnapshot ? "LIVE SAT-LINK" : "DIRECTORY"}
+          {badgeLabel}
         </div>
 
-        {/* Synthetic Cam ID */}
         <div className="pointer-events-none absolute right-2.5 top-2 z-20 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[7.5px] text-emerald-300/90">
           {synthCamId(cam)}
         </div>
 
-        {/* Subtle CRT scanlines overlay */}
         <div
           className="pointer-events-none absolute inset-0 z-10 opacity-20"
           style={{
@@ -158,15 +252,31 @@ function CameraTile({
           }}
         />
 
-        {isMp4 && streamUrl && !failed ? (
+        {isHls && streamUrl && !failed ? (
+          <HlsVideoPlayer
+            key={`${cam.id}-${localNonce}`}
+            src={streamUrl}
+            poster={previewUrl || undefined}
+            onError={() => setFailed(true)}
+          />
+        ) : isMp4 && streamUrl && !failed ? (
           <video
-            key={`${cam.id}-${nonce}`}
-            src={withCacheBust(streamUrl, nonce)}
+            key={`${cam.id}-${localNonce}`}
+            src={withCacheBust(streamUrl, localNonce)}
             poster={previewUrl || undefined}
             autoPlay
             loop
             muted
             playsInline
+            onError={() => setFailed(true)}
+            className="h-full w-full object-cover"
+          />
+        ) : isMjpeg && mjpegUrl && !failed ? (
+          <img
+            key={`${cam.id}-${localNonce}`}
+            src={mjpegUrl}
+            alt={cam.name}
+            referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
             className="h-full w-full object-cover"
           />
@@ -245,7 +355,6 @@ export default function CctvWallModal({
   const [expanded, setExpanded] = useState(false);
   const [globalNonce, setGlobalNonce] = useState(0);
 
-  // Auto-refresh JPEG snapshot feeds every 15 seconds while wall is visible
   useEffect(() => {
     if (cameras.length === 0 || minimized) return;
     const id = setInterval(() => {
@@ -279,7 +388,6 @@ export default function CctvWallModal({
           transition={{ duration: 0.18 }}
           className={`fixed bottom-16 right-[60px] z-[1040] overflow-hidden rounded-2xl border border-emerald-500/35 bg-zinc-950/95 shadow-2xl backdrop-blur-md transition-[width] duration-200 ${widthClass}`}
         >
-          {/* Wall Header */}
           <div className="flex items-center justify-between gap-2 border-b border-emerald-500/20 bg-zinc-950 px-3 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <Video className="h-3.5 w-3.5 shrink-0 text-emerald-400" />

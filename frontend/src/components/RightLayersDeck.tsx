@@ -193,7 +193,7 @@ export default function RightLayersDeck({
         {
           id: "cctv",
           title: "CCTV Cams",
-          description: "5k+ Global · UK/US/CA/FI/HK/SG",
+          description: "25k+ Global · HLS/MP4/Live",
           icon: <Video className="h-3.5 w-3.5 text-emerald-400" />,
           count: layerData.cctv.length,
         },
@@ -309,9 +309,23 @@ export default function RightLayersDeck({
     id: LayerKey;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
-    count: number;
+    count: number | string;
     activeClass: string;
   }[] = [
+    {
+      id: "cctv",
+      label: "Live CCTV Cameras",
+      icon: Video,
+      count: layerData.cctv.length,
+      activeClass: "border-emerald-400/60 bg-emerald-500/20 text-emerald-300",
+    },
+    {
+      id: "cctv_previews",
+      label: "CCTV Live Previews",
+      icon: Camera,
+      count: activeLayers.cctv_previews ? "LIVE" : "OFF",
+      activeClass: "border-amber-400/60 bg-amber-500/20 text-amber-300",
+    },
     {
       id: "countries",
       label: "Countries (250)",

@@ -1353,35 +1353,6 @@ export default function MapLibreGlobe({
     );
 
     setData(
-      "cctv-src",
-      cctv.map((cam) => {
-        const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
-        const place = [cam.city, cam.country].filter(Boolean).join(", ");
-        const badge = cam.media_type === "mp4" ? "MP4" : cam.preview_url ? "LIVE" : "LINK";
-        return {
-          type: "Feature",
-          properties: {
-            id: cid,
-            label: `${cam.name}${place ? ` · ${place}` : ""} [${badge} · ${cam.source || "public"}]`,
-          },
-          geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
-        };
-      })
-    );
-
-    const selectedFeatures: GeoJSON.Feature[] = [];
-    selectedCctvIds.forEach((cid, idx) => {
-      const cam = cctvByIdRef.current.get(cid);
-      if (!cam) return;
-      selectedFeatures.push({
-        type: "Feature",
-        properties: { id: cid, slot: String(idx + 1) },
-        geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
-      });
-    });
-    setData("cctv-selected-src", selectedFeatures);
-
-    setData(
       "ruler-src",
       rulerPoints.map((pt, idx) => ({
         type: "Feature",
@@ -1401,8 +1372,6 @@ export default function MapLibreGlobe({
     capitals,
     countries,
     maritime,
-    cctv,
-    selectedCctvIds,
     weatherGrid,
     heatmapPoints,
     showConfidenceArcs,
@@ -1410,6 +1379,58 @@ export default function MapLibreGlobe({
     reconArc,
     styleTick,
   ]);
+
+  // Dedicated GPU GeoJSON sync for 25k+ global CCTV dots (never re-runs on ruler/selection edits)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("cctv-src") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    src.setData({
+      type: "FeatureCollection",
+      features: cctv.map((cam) => {
+        const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+        const place = [cam.city, cam.country].filter(Boolean).join(", ");
+        const badge =
+          cam.media_type === "hls"
+            ? "HLS"
+            : cam.media_type === "mp4"
+              ? "MP4"
+              : cam.media_type === "mjpeg"
+                ? "MJPEG"
+                : cam.preview_url
+                  ? "LIVE"
+                  : "LINK";
+        return {
+          type: "Feature",
+          properties: {
+            id: cid,
+            label: `${cam.name}${place ? ` · ${place}` : ""} [${badge} · ${cam.source || "public"}]`,
+          },
+          geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
+        };
+      }),
+    });
+  }, [cctv, styleTick]);
+
+  // Dedicated highlight ring sync for open Camera Wall feeds (up to 8)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("cctv-selected-src") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    const selectedFeatures: GeoJSON.Feature[] = [];
+    selectedCctvIds.forEach((cid, idx) => {
+      const cam = cctvByIdRef.current.get(cid);
+      if (!cam) return;
+      selectedFeatures.push({
+        type: "Feature",
+        properties: { id: cid, slot: String(idx + 1) },
+        geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
+      });
+    });
+    src.setData({ type: "FeatureCollection", features: selectedFeatures });
+  }, [selectedCctvIds, cctv, styleTick]);
 
   // Interactive HTML Markers (Predictions, Actual Pin, Satellites — 5k+ CCTV uses GPU GeoJSON)
   useEffect(() => {
@@ -1556,9 +1577,11 @@ export default function MapLibreGlobe({
         <div className="pointer-events-none fixed inset-0 z-[950] overflow-hidden">
           {previewCards.map(({ cam, x, y }) => {
             const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
-            const sep = cam.preview_url!.includes("?") ? "&" : "?";
-            const imgSrc = `${cam.preview_url}${sep}_t=${previewNonce}`;
             const isMp4 = cam.media_type === "mp4" || Boolean(cam.stream_url?.toLowerCase().includes(".mp4"));
+            const isMjpeg = cam.media_type === "mjpeg";
+            const imgSrc = isMjpeg
+              ? cam.preview_url!
+              : `${cam.preview_url}${cam.preview_url!.includes("?") ? "&" : "?"}_t=${previewNonce}`;
             return (
               <button
                 key={cid}
@@ -1582,7 +1605,7 @@ export default function MapLibreGlobe({
                   />
                   <span className="absolute left-1.5 top-1 z-20 flex items-center gap-1 rounded bg-black/75 px-1 py-[1px] font-mono text-[7px] font-bold uppercase tracking-wider text-zinc-100">
                     <span className="h-1 w-1 animate-pulse rounded-full bg-red-500" />
-                    {isMp4 ? "MP4" : "LIVE"}
+                    {isMp4 ? "MP4" : isMjpeg ? "MJPEG" : "LIVE"}
                   </span>
                   <img
                     src={imgSrc}

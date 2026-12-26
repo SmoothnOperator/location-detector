@@ -860,15 +860,80 @@ def _fetch_windy_webcams(limit: int = 40) -> List[Dict[str, Any]]:
         return []
 
 
+def _fetch_ottawa_cameras(limit: int = 600) -> List[Dict[str, Any]]:
+    """Fetch Ottawa, Canada live traffic cameras (432 cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://traffic.ottawa.ca/map/service/camera",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for c in (payload.get("cameras") or [])[:limit]:
+            lat = c.get("latitude")
+            lon = c.get("longitude")
+            num = c.get("camera_number") if c.get("camera_number") is not None else c.get("id")
+            if lat is None or lon is None or num is None:
+                continue
+            img = f"https://traffic.ottawa.ca/map/camera?id={urllib.parse.quote(str(num))}"
+            out.append(
+                {
+                    "id": f"ottawa-{num}",
+                    "name": str(c.get("name") or f"Ottawa Cam {num}"),
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": img,
+                    "preview_url": img,
+                    "source": "Ottawa Traffic",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _load_global_bundle_cameras() -> List[Dict[str, Any]]:
+    """Load pre-synced verified open-gov snapshot bundle (15k+ global cams)."""
+    bundle_path = Path(__file__).parent / "frontend" / "public" / "data" / "global_cameras.json"
+    if not bundle_path.exists():
+        return []
+    try:
+        payload = json.loads(bundle_path.read_text(encoding="utf-8"))
+        rows = payload.get("cams") or []
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            if not isinstance(r, list) or len(r) < 8:
+                continue
+            out.append(
+                {
+                    "id": str(r[0]),
+                    "name": str(r[1]),
+                    "lat": float(r[2]),
+                    "lon": float(r[3]),
+                    "stream_url": str(r[4]),
+                    "preview_url": str(r[4]),
+                    "source": str(r[7]),
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
 def sync_cctv_cameras() -> int:
-    """Ingest global public CCTV networks (UK, US, CA, FI, SG, HK, Windy v3) into `cctv_cameras`."""
+    """Ingest global public CCTV networks (25k+ across US, CA, UK, EU, ZA, ASIA, NZ) into `cctv_cameras`."""
     init_db()
     collected: List[Dict[str, Any]] = []
+    collected.extend(_load_global_bundle_cameras())
     collected.extend(_fetch_tfl_jamcams())
     collected.extend(_fetch_caltrans_cameras("d4", "cctvStatusD04.json", "Caltrans D4"))
     collected.extend(_fetch_caltrans_cameras("d11", "cctvStatusD11.json", "Caltrans D11"))
     collected.extend(_fetch_caltrans_cameras("d3", "cctvStatusD03.json", "Caltrans D3"))
+    collected.extend(_fetch_caltrans_cameras("d2", "cctvStatusD02.json", "Caltrans D2"))
+    collected.extend(_fetch_caltrans_cameras("d9", "cctvStatusD09.json", "Caltrans D9"))
     collected.extend(_fetch_austin_cameras())
+    collected.extend(_fetch_ottawa_cameras())
     collected.extend(_fetch_calgary_cameras())
     collected.extend(_fetch_finland_cameras())
     collected.extend(_fetch_singapore_cameras())
@@ -977,22 +1042,30 @@ def get_nearest_cctv_camera(
     return best
 
 
-def get_cctv_feeds(limit: int = 6000) -> List[Dict[str, Any]]:
+def get_cctv_feeds(limit: int = 30000) -> List[Dict[str, Any]]:
     """Return cached public live webcam records from `cctv_cameras` SQLite table."""
     init_db()
     with _DB_LOCK:
         with closing(_connect()) as conn:
             rows = conn.execute(
                 "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
-                (max(1, min(6000, int(limit))),),
+                (max(1, min(30000, int(limit))),),
             ).fetchall()
     if not rows:
         return PUBLIC_CCTV_FEEDS
     out: List[Dict[str, Any]] = []
     for r in rows:
         s_url = r["stream_url"] or ""
+        s_low = s_url.lower()
         p_url = r["preview_url"]
-        media_type = "mp4" if ".mp4" in s_url.lower() else ("jpg" if p_url else "link")
+        if ".m3u8" in s_low:
+            media_type = "hls"
+        elif ".mp4" in s_low:
+            media_type = "mp4"
+        elif p_url:
+            media_type = "jpg"
+        else:
+            media_type = "link"
         out.append(
             {
                 "id": r["id"],

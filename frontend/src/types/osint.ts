@@ -150,7 +150,7 @@ export interface CctvFeed {
   url: string;
   stream_url?: string | null;
   preview_url?: string | null;
-  media_type?: "mp4" | "jpg" | "link";
+  media_type?: "mp4" | "hls" | "mjpeg" | "jpg" | "link";
   source?: string;
   distance_km?: number;
 }

@@ -47,6 +47,7 @@ import {
   fetchAssistantCommand,
   fetchCountryBorder,
   fetchCountryIntelLive,
+  fetchGlobalCctvLive,
   fetchLayerLive,
   fetchPointIntelLive,
   fetchRainRadarFrames,
@@ -446,6 +447,18 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                 setRainIndex(Math.max(0, frames.length - 1));
               })
               .catch(() => {});
+          } else if (id === "cctv") {
+            setLayerLoading((prev) => ({ ...prev, cctv: true }));
+            fetchGlobalCctvLive((partial) => {
+              setLayerData((prev) => ({ ...prev, cctv: partial }));
+            })
+              .then(({ items }) => {
+                setLayerData((prev) => ({ ...prev, cctv: items }));
+              })
+              .catch(() => {})
+              .finally(() => {
+                setLayerLoading((prev) => ({ ...prev, cctv: false }));
+              });
           } else if (!LOCAL_ONLY_LAYERS.has(id)) {
             setLayerLoading((prev) => ({ ...prev, [id]: true }));
             fetchLayerLive(id)
@@ -1143,13 +1156,30 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       pushLog(`Layer disabled: ${layerId}`);
       return;
     }
+    if (layerId === "cctv") {
+      setLayerLoading((prev) => ({ ...prev, cctv: true }));
+      try {
+        const { items, source } = await fetchGlobalCctvLive((partial) => {
+          setLayerData((prev) => ({ ...prev, cctv: partial }));
+        });
+        setLayerData((prev) => ({ ...prev, cctv: items }));
+        pushLog(`Layer loaded: cctv (${items.length.toLocaleString()} · ${source})`);
+      } catch {
+        pushLog("Warning: failed to load global CCTV");
+      } finally {
+        setLayerLoading((prev) => ({ ...prev, cctv: false }));
+      }
+      return;
+    }
     if (layerId === "cctv_previews") {
       if (layerData.cctv.length === 0) {
         setLayerLoading((prev) => ({ ...prev, cctv: true }));
-        fetchLayerLive("cctv")
+        fetchGlobalCctvLive((partial) => {
+          setLayerData((prev) => ({ ...prev, cctv: partial }));
+        })
           .then(({ items, source }) => {
             setLayerData((prev) => ({ ...prev, cctv: items }));
-            pushLog(`Layer loaded: cctv (${items.length} · ${source})`);
+            pushLog(`Layer loaded: cctv (${items.length.toLocaleString()} · ${source})`);
           })
           .catch(() => {})
           .finally(() => setLayerLoading((prev) => ({ ...prev, cctv: false })));
@@ -1198,6 +1228,18 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     for (const id of targetIds) {
       if (id === "rainRadar") {
         loadRainRadar();
+      } else if (id === "cctv") {
+        setLayerLoading((prev) => ({ ...prev, cctv: true }));
+        fetchGlobalCctvLive((partial) => {
+          setLayerData((prev) => ({ ...prev, cctv: partial }));
+        })
+          .then(({ items }) => {
+            setLayerData((prev) => ({ ...prev, cctv: items }));
+          })
+          .catch(() => {})
+          .finally(() => {
+            setLayerLoading((prev) => ({ ...prev, cctv: false }));
+          });
       } else if (!LOCAL_ONLY_LAYERS.has(id)) {
         setLayerLoading((prev) => ({ ...prev, [id]: true }));
         fetchLayerLive(id)
