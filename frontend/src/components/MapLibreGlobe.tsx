@@ -3,6 +3,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import { Plus, Minus, RotateCcw, Ruler } from "lucide-react";
+import {
+  createAtmosphereSolarLayer,
+  createGeodesicRadarLayer,
+  type AtmosphereShaderState,
+  type RadarShaderState,
+  type RadarTarget,
+} from "@/lib/globeShaders";
 import type {
   ActualPoint,
   CableItem,
@@ -203,7 +210,54 @@ export default function MapLibreGlobe({
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
   const onViewportChangeRef = useRef(onViewportChange);
+  const atmoStateRef = useRef<AtmosphereShaderState>({
+    globeSkin,
+    showSolarTerminator,
+  });
+  const radarStateRef = useRef<RadarShaderState>({
+    targets: [],
+    reducedMotion: false,
+  });
   const [styleTick, setStyleTick] = useState(0);
+
+  useEffect(() => {
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    radarStateRef.current.reducedMotion = Boolean(reducedMotion);
+  }, []);
+
+  useEffect(() => {
+    atmoStateRef.current = { globeSkin, showSolarTerminator };
+    mapRef.current?.triggerRepaint();
+  }, [globeSkin, showSolarTerminator]);
+
+  useEffect(() => {
+    const targets: RadarTarget[] = [];
+    if (predictions.length > 0) {
+      const activePred =
+        (selectedRank ? predictions.find((p) => p.rank === selectedRank) : null) ??
+        predictions[0];
+      targets.push({
+        lat: activePred.lat,
+        lon: activePred.lon,
+        radiusKm: 180,
+        color: [0.22, 0.74, 0.97],
+        sweep: false,
+      });
+    }
+    if (sweepCircle) {
+      targets.push({
+        lat: sweepCircle.lat,
+        lon: sweepCircle.lon,
+        radiusKm: sweepCircle.radiusKm || 50,
+        color: [0.06, 0.73, 0.51],
+        sweep: true,
+      });
+    }
+    radarStateRef.current.targets = targets;
+    mapRef.current?.triggerRepaint();
+  }, [predictions, selectedRank, sweepCircle]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -578,6 +632,16 @@ export default function MapLibreGlobe({
 
     map.on("load", () => {
       readyRef.current = true;
+      try {
+        if (!map.getLayer("glsl-atmosphere-solar")) {
+          map.addLayer(createAtmosphereSolarLayer(() => atmoStateRef.current), "cables-layer");
+        }
+        if (!map.getLayer("glsl-geodesic-radar")) {
+          map.addLayer(createGeodesicRadarLayer(() => radarStateRef.current), "arcs-layer");
+        }
+      } catch (err) {
+        console.warn("[GeoDetector GLSL] Failed to register custom shader layers:", err);
+      }
       setStyleTick((v) => v + 1);
 
       for (const layerId of hoverLayers) {
@@ -726,13 +790,11 @@ export default function MapLibreGlobe({
     if (!map || !readyRef.current) return;
 
     const syncSolar = () => {
+      // Handled smoothly in real-time by the GLSL glsl-atmosphere-solar shader;
+      // keep solar-src empty to avoid double-darkening the night hemisphere.
       const src = map.getSource("solar-src") as maplibregl.GeoJSONSource | undefined;
-      if (!src) return;
-      src.setData(
-        showSolarTerminator
-          ? { type: "FeatureCollection", features: [buildNightPolygon(new Date())] }
-          : emptyFC()
-      );
+      if (src) src.setData(emptyFC());
+      map.triggerRepaint();
     };
     syncSolar();
 
