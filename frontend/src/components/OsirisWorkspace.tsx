@@ -1291,7 +1291,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             reconArc={reconArc}
             onViewportChange={handleViewportChange}
             dockLeftOffset={drawerOpen ? 392 : 52}
-            dockRightOffset={showRightDeck ? 284 : 0}
+            dockRightOffset={showRightDeck ? 60 : 0}
           />
         </div>
 
@@ -1299,7 +1299,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         <div
           style={{
             left: drawerOpen ? 392 : 52,
-            right: showRightDeck ? 284 : 0,
+            right: showRightDeck ? 60 : 0,
           }}
           className="pointer-events-none fixed bottom-16 z-[1000] flex flex-col items-center gap-2 px-2 transition-[left,right] duration-300"
         >

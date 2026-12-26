@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { Plus, Minus, RotateCcw, Pause, Play, Ruler } from "lucide-react";
+import { Plus, Minus, RotateCcw, Ruler } from "lucide-react";
 import type {
   ActualPoint,
   CableItem,
@@ -203,15 +203,7 @@ export default function MapLibreGlobe({
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
   const onViewportChangeRef = useRef(onViewportChange);
-  const autoRotateRef = useRef(true);
-  const mapModeRef = useRef(mapMode);
-  const userInteractingRef = useRef(false);
-  const [autoRotate, setAutoRotate] = useState(true);
   const [styleTick, setStyleTick] = useState(0);
-
-  useEffect(() => {
-    mapModeRef.current = mapMode;
-  }, [mapMode]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -225,9 +217,6 @@ export default function MapLibreGlobe({
   useEffect(() => {
     onViewportChangeRef.current = onViewportChange;
   }, [onViewportChange]);
-  useEffect(() => {
-    autoRotateRef.current = autoRotate;
-  }, [autoRotate]);
 
   // Initialize MapLibre GL JS 3D Globe
   useEffect(() => {
@@ -628,17 +617,6 @@ export default function MapLibreGlobe({
       });
     });
 
-    const pauseDrag = () => {
-      userInteractingRef.current = true;
-    };
-    const resumeDrag = () => {
-      userInteractingRef.current = false;
-    };
-    map.on("dragstart", pauseDrag);
-    map.on("zoomstart", pauseDrag);
-    map.on("dragend", resumeDrag);
-    map.on("zoomend", resumeDrag);
-
     // 500 ms debounced regional viewport listener for ?bbox= layer loading
     let vpTimer: ReturnType<typeof setTimeout> | undefined;
     const emitViewport = () => {
@@ -659,26 +637,6 @@ export default function MapLibreGlobe({
     };
     map.on("moveend", emitViewport);
 
-    // Subtle OSIRIS globe rotation when idle & zoomed out
-    let lastTs = performance.now();
-    let rafId = 0;
-    const spin = (ts: number) => {
-      const dt = Math.min(0.05, (ts - lastTs) / 1000);
-      lastTs = ts;
-      if (
-        readyRef.current &&
-        mapModeRef.current === "3d" &&
-        autoRotateRef.current &&
-        !userInteractingRef.current &&
-        map.getZoom() < 4.2
-      ) {
-        const c = map.getCenter();
-        map.setCenter([c.lng + dt * 2.2, c.lat]);
-      }
-      rafId = requestAnimationFrame(spin);
-    };
-    rafId = requestAnimationFrame(spin);
-
     const onResize = () => map.resize();
     window.addEventListener("resize", onResize);
 
@@ -687,7 +645,6 @@ export default function MapLibreGlobe({
     return () => {
       if (vpTimer) clearTimeout(vpTimer);
       map.off("moveend", emitViewport);
-      cancelAnimationFrame(rafId);
       window.removeEventListener("resize", onResize);
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -705,7 +662,6 @@ export default function MapLibreGlobe({
     try {
       map.setProjection({ type: mapMode === "3d" ? "globe" : "mercator" });
       if (mapMode === "2d") {
-        setAutoRotate(false);
         map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.2, Math.min(map.getZoom(), 3.2)), duration: 450 });
       } else {
         map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 450 });
@@ -1113,7 +1069,6 @@ export default function MapLibreGlobe({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current || !flyTarget) return;
-    setAutoRotate(false);
     const z =
       flyTarget.zoom ??
       (flyTarget.altitude !== undefined
@@ -1125,7 +1080,6 @@ export default function MapLibreGlobe({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current || predictions.length === 0 || loading) return;
-    setAutoRotate(false);
     map.flyTo({ center: [predictions[0].lon, predictions[0].lat], zoom: 5.5, speed: 1.2 });
   }, [predictions, loading]);
 
@@ -1172,18 +1126,6 @@ export default function MapLibreGlobe({
           >
             <Minus className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => setAutoRotate((v) => !v)}
-            className="flex h-9 w-9 items-center justify-center border-r border-zinc-800 text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
-            title={autoRotate ? "Pause auto-rotate" : "Resume auto-rotate"}
-          >
-            {autoRotate ? (
-              <Pause className="h-3.5 w-3.5 text-sky-400" />
-            ) : (
-              <Play className="h-3.5 w-3.5" />
-            )}
-          </button>
           {onToggleRuler && (
             <button
               type="button"
@@ -1201,7 +1143,6 @@ export default function MapLibreGlobe({
           <button
             type="button"
             onClick={() => {
-              setAutoRotate(true);
               mapRef.current?.flyTo({ center: WORLD_CENTER, zoom: WORLD_ZOOM, pitch: 0, bearing: 0 });
             }}
             className="flex h-9 w-9 items-center justify-center text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
