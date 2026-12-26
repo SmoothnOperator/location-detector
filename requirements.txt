@@ -11,8 +11,7 @@ tqdm
 fastapi
 uvicorn
 python-multipart
-httpx
-pydantic>=2.0
-dnspython
-python-whois
-onnxruntime
+certifi
+sgp4
+timezonefinder
+tzdata
