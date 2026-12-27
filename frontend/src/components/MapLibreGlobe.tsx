@@ -10,6 +10,7 @@ import type {
   CctvFeed,
   CountryItem,
   EarthquakeItem,
+  FlightCategory,
   FlightItem,
   FlyTarget,
   GlobeTheme,
@@ -25,6 +26,7 @@ import type {
   WeatherGridItem,
   WildfireItem,
 } from "@/types/osint";
+import { FLIGHT_CATEGORY_META } from "@/components/AircraftIntelModal";
 import { safeHttpUrl, sanitizeText } from "@/lib/security";
 import {
   NASA_GIBS_LST_TILE_URL,
@@ -42,6 +44,173 @@ import {
   fetchTacticalAircraft,
   type TacticalSatElement,
 } from "@/lib/tacticalLayers";
+
+function registerAircraftIcons(map: maplibregl.Map) {
+  const size = 64;
+  const draw = (id: string, painter: (ctx: CanvasRenderingContext2D) => void) => {
+    if (map.hasImage(id)) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    painter(ctx);
+    const img = ctx.getImageData(0, 0, size, size);
+    map.addImage(id, img, { sdf: true });
+  };
+
+  // Swept-wing twin-jet airliner / cargo (nose up = 0 deg)
+  draw("plane-airliner", (ctx) => {
+    ctx.beginPath();
+    ctx.moveTo(32, 4);
+    ctx.quadraticCurveTo(36, 10, 36, 20);
+    ctx.lineTo(36, 24);
+    ctx.lineTo(60, 37);
+    ctx.lineTo(59, 43);
+    ctx.lineTo(36, 35);
+    ctx.lineTo(35, 49);
+    ctx.lineTo(46, 56);
+    ctx.lineTo(45, 60);
+    ctx.lineTo(32, 56);
+    ctx.lineTo(19, 60);
+    ctx.lineTo(18, 56);
+    ctx.lineTo(29, 49);
+    ctx.lineTo(28, 35);
+    ctx.lineTo(5, 43);
+    ctx.lineTo(4, 37);
+    ctx.lineTo(28, 24);
+    ctx.lineTo(28, 20);
+    ctx.quadraticCurveTo(28, 10, 32, 4);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  // Sleek business jet (swept wings + sharp nose + T-tail)
+  draw("plane-bizjet", (ctx) => {
+    ctx.beginPath();
+    ctx.moveTo(32, 3);
+    ctx.lineTo(35.5, 14);
+    ctx.lineTo(35.5, 25);
+    ctx.lineTo(56, 38);
+    ctx.lineTo(55, 42);
+    ctx.lineTo(35, 34);
+    ctx.lineTo(34.5, 48);
+    ctx.lineTo(44, 55);
+    ctx.lineTo(43, 59);
+    ctx.lineTo(32, 55);
+    ctx.lineTo(21, 59);
+    ctx.lineTo(20, 55);
+    ctx.lineTo(29.5, 48);
+    ctx.lineTo(29, 34);
+    ctx.lineTo(9, 42);
+    ctx.lineTo(8, 38);
+    ctx.lineTo(28.5, 25);
+    ctx.lineTo(28.5, 14);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  // Straight-wing general aviation / private prop
+  draw("plane-prop", (ctx) => {
+    ctx.beginPath();
+    ctx.moveTo(32, 8);
+    ctx.lineTo(35, 16);
+    ctx.lineTo(35, 23);
+    ctx.lineTo(58, 24);
+    ctx.lineTo(58, 31);
+    ctx.lineTo(35, 32);
+    ctx.lineTo(34, 48);
+    ctx.lineTo(43, 51);
+    ctx.lineTo(43, 56);
+    ctx.lineTo(32, 55);
+    ctx.lineTo(21, 56);
+    ctx.lineTo(21, 51);
+    ctx.lineTo(30, 48);
+    ctx.lineTo(29, 32);
+    ctx.lineTo(6, 31);
+    ctx.lineTo(6, 24);
+    ctx.lineTo(29, 23);
+    ctx.lineTo(29, 16);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(23, 8);
+    ctx.lineTo(41, 8);
+    ctx.stroke();
+  });
+
+  // Delta-wing military fighter
+  draw("plane-military", (ctx) => {
+    ctx.beginPath();
+    ctx.moveTo(32, 2);
+    ctx.lineTo(36, 17);
+    ctx.lineTo(42, 20);
+    ctx.lineTo(36.5, 24);
+    ctx.lineTo(57, 45);
+    ctx.lineTo(55, 50);
+    ctx.lineTo(36.5, 44);
+    ctx.lineTo(36, 56);
+    ctx.lineTo(43, 60);
+    ctx.lineTo(34, 59);
+    ctx.lineTo(32, 54);
+    ctx.lineTo(30, 59);
+    ctx.lineTo(21, 60);
+    ctx.lineTo(28, 56);
+    ctx.lineTo(27.5, 44);
+    ctx.lineTo(9, 50);
+    ctx.lineTo(7, 45);
+    ctx.lineTo(27.5, 24);
+    ctx.lineTo(22, 20);
+    ctx.lineTo(28, 17);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  // Helicopter (pod fuselage + tail boom + X rotor)
+  draw("plane-heli", (ctx) => {
+    ctx.beginPath();
+    ctx.ellipse(32, 27, 7, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(32, 36);
+    ctx.lineTo(32, 58);
+    ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(25, 56);
+    ctx.lineTo(39, 56);
+    ctx.stroke();
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(10, 12);
+    ctx.lineTo(54, 42);
+    ctx.moveTo(54, 12);
+    ctx.lineTo(10, 42);
+    ctx.stroke();
+  });
+}
+
+function getFlightIcon(cat: FlightCategory): string {
+  if (cat === "military") return "plane-military";
+  if (cat === "jets") return "plane-bizjet";
+  if (cat === "private") return "plane-prop";
+  if (cat === "helicopters") return "plane-heli";
+  return "plane-airliner";
+}
+
+function flightKey(f: FlightItem): string {
+  return (
+    f.id ||
+    `${(f.callsign || "unk").trim()}-${Number(f.lat).toFixed(3)}-${Number(f.lon).toFixed(3)}`
+  );
+}
 
 function buildGeofencePolygon(
   lat: number,
@@ -121,6 +290,8 @@ interface MapLibreGlobeProps {
   earthquakes?: EarthquakeItem[];
   satellites?: SatelliteItem[];
   flights?: FlightItem[];
+  selectedFlightId?: string | null;
+  onSelectFlight?: (flight: FlightItem) => void;
   wildfires?: WildfireItem[];
   news?: NewsIncidentItem[];
   cables?: CableItem[];
@@ -164,6 +335,8 @@ export default function MapLibreGlobe({
   earthquakes = [],
   satellites = [],
   flights = [],
+  selectedFlightId = null,
+  onSelectFlight,
   wildfires = [],
   news = [],
   cables = [],
@@ -202,9 +375,11 @@ export default function MapLibreGlobe({
   const onMapClickRef = useRef(onMapClick);
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
+  const onSelectFlightRef = useRef(onSelectFlight);
   const onViewportChangeRef = useRef(onViewportChange);
   const cctvRef = useRef<CctvFeed[]>(cctv);
   const cctvByIdRef = useRef<Map<string, CctvFeed>>(new Map());
+  const flightsByIdRef = useRef<Map<string, FlightItem>>(new Map());
   const showCctvPreviewsRef = useRef(showCctvPreviews);
   const [styleTick, setStyleTick] = useState(0);
   const [isTilted, setIsTilted] = useState(false);
@@ -226,6 +401,18 @@ export default function MapLibreGlobe({
 
   const activeThermalSource = onChangeThermalSource ? thermalSource : localThermalSource;
   const setThermalSource = onChangeThermalSource ?? setLocalThermalSource;
+
+  useEffect(() => {
+    const mapById = new Map<string, FlightItem>();
+    for (const f of flights) {
+      mapById.set(flightKey(f), f);
+    }
+    flightsByIdRef.current = mapById;
+  }, [flights]);
+
+  useEffect(() => {
+    onSelectFlightRef.current = onSelectFlight;
+  }, [onSelectFlight]);
 
   useEffect(() => {
     cctvRef.current = cctv;
@@ -367,6 +554,7 @@ export default function MapLibreGlobe({
           "capitals-src": { type: "geojson", data: emptyFC() },
           "maritime-src": { type: "geojson", data: emptyFC() },
           "flights-src": { type: "geojson", data: emptyFC() },
+          "flights-selected-src": { type: "geojson", data: emptyFC() },
           "earthquakes-src": { type: "geojson", data: emptyFC() },
           "wildfires-src": { type: "geojson", data: emptyFC() },
           "news-src": { type: "geojson", data: emptyFC() },
@@ -630,15 +818,70 @@ export default function MapLibreGlobe({
             },
           },
           {
-            id: "flights-layer",
+            id: "flights-emergency-layer",
             type: "circle",
             source: "flights-src",
+            filter: ["==", ["get", "emergency"], true],
             paint: {
-              "circle-radius": 3.4,
-              "circle-color": "#7dd3fc",
-              "circle-opacity": 0.92,
-              "circle-stroke-width": 0.8,
-              "circle-stroke-color": "#0c4a6e",
+              "circle-radius": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                1,
+                8,
+                5,
+                12,
+                10,
+                15,
+              ],
+              "circle-color": "rgba(239, 68, 68, 0.22)",
+              "circle-stroke-width": 2,
+              "circle-stroke-color": "#ef4444",
+            },
+          },
+          {
+            id: "flights-selected-layer",
+            type: "circle",
+            source: "flights-selected-src",
+            paint: {
+              "circle-radius": 14,
+              "circle-color": "rgba(255, 255, 255, 0.08)",
+              "circle-stroke-width": 2.2,
+              "circle-stroke-color": ["coalesce", ["get", "color"], "#38bdf8"],
+            },
+          },
+          {
+            id: "flights-layer",
+            type: "symbol",
+            source: "flights-src",
+            layout: {
+              "icon-image": ["get", "icon"],
+              "icon-rotate": ["get", "track"],
+              "icon-rotation-alignment": "map",
+              "icon-pitch-alignment": "map",
+              "icon-allow-overlap": true,
+              "icon-ignore-placement": true,
+              "icon-size": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                1,
+                0.2,
+                3,
+                0.28,
+                6,
+                0.44,
+                9,
+                0.65,
+                13,
+                0.88,
+              ],
+            },
+            paint: {
+              "icon-color": ["get", "color"],
+              "icon-halo-color": "rgba(9, 9, 11, 0.85)",
+              "icon-halo-width": 1.1,
+              "icon-opacity": 0.96,
             },
           },
           {
@@ -839,6 +1082,7 @@ export default function MapLibreGlobe({
 
     map.on("load", () => {
       readyRef.current = true;
+      registerAircraftIcons(map);
 
       // Load clean country polygons + label centroids so zoomed-out Earth (Satellite) mode
       // shows ONLY country names first, then state/city labels fade in at zoom 5.0+.
@@ -933,6 +1177,15 @@ export default function MapLibreGlobe({
         }
       });
 
+      map.on("click", "flights-layer", (e) => {
+        const fid = e.features?.[0]?.properties?.id;
+        if (fid) {
+          e.preventDefault();
+          const flight = flightsByIdRef.current.get(String(fid));
+          if (flight) onSelectFlightRef.current?.(flight);
+        }
+      });
+
       map.on("click", "cctv-layer", (e) => {
         const cid = e.features?.[0]?.properties?.id;
         if (cid) {
@@ -944,7 +1197,7 @@ export default function MapLibreGlobe({
 
       map.on("click", (e) => {
         const hits = map.queryRenderedFeatures(e.point, {
-          layers: ["countries-layer", "cctv-clusters", "cctv-layer"],
+          layers: ["countries-layer", "cctv-clusters", "cctv-layer", "flights-layer"],
         });
         if (hits.length > 0) return;
         onMapClickRef.current?.(e.lngLat.lat, e.lngLat.lng);
@@ -2005,20 +2258,6 @@ export default function MapLibreGlobe({
     );
 
     setData(
-      "flights-src",
-      flights.map((f) => ({
-        type: "Feature",
-        properties: {
-          label: sanitizeText(
-            `✈ ${sanitizeText(f.callsign, 40)} (${sanitizeText(f.country, 60)}) · ${f.altitude_m}m`,
-            180
-          ),
-        },
-        geometry: { type: "Point", coordinates: [f.lon, f.lat] },
-      }))
-    );
-
-    setData(
       "earthquakes-src",
       earthquakes.map((eq) => {
         const mag = Number(eq.mag) || 4.5;
@@ -2065,7 +2304,6 @@ export default function MapLibreGlobe({
     predictions,
     actual,
     earthquakes,
-    flights,
     wildfires,
     news,
     cables,
@@ -2080,6 +2318,69 @@ export default function MapLibreGlobe({
     reconArc,
     styleTick,
   ]);
+
+  // Dedicated GPU GeoJSON sync for 12k+ global aircraft silhouettes (never re-runs on ruler/pin edits)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("flights-src") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    src.setData({
+      type: "FeatureCollection",
+      features: flights
+        .filter((f) => Number.isFinite(Number(f.lat)) && Number.isFinite(Number(f.lon)))
+        .map((f) => {
+          const cat: FlightCategory = (f.category || "commercial") as FlightCategory;
+          const meta = FLIGHT_CATEGORY_META[cat] || FLIGHT_CATEGORY_META.commercial;
+          const track = Number.isFinite(Number(f.track)) ? Number(f.track) : 0;
+          const altFt = Math.round((Number(f.altitude_m) || 0) * 3.28084);
+          const spdKt = Math.round((Number(f.velocity_ms) || 0) * 1.94384);
+          const typeStr = f.aircraft_type ? ` · ${sanitizeText(f.aircraft_type, 12)}` : "";
+          const sqkStr = f.emergency && f.squawk ? ` · EMERGENCY SQK ${sanitizeText(f.squawk, 6)}` : "";
+          const altLabel = f.on_ground ? "GND" : `${altFt.toLocaleString()} ft`;
+          return {
+            type: "Feature",
+            properties: {
+              id: flightKey(f),
+              icon: getFlightIcon(cat),
+              color: meta.color,
+              track,
+              emergency: Boolean(f.emergency),
+              label: sanitizeText(
+                `✈ ${sanitizeText(f.callsign || f.id || "FLIGHT", 28)} [${meta.label}${typeStr}] · ${altLabel} · ${spdKt} kt · ${Math.round(track)}°${sqkStr}`,
+                220
+              ),
+            },
+            geometry: { type: "Point", coordinates: [f.lon, f.lat] },
+          };
+        }),
+    });
+  }, [flights, styleTick]);
+
+  // Selection ring highlight for currently inspected aircraft
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("flights-selected-src") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    const selected = selectedFlightId ? flightsByIdRef.current.get(selectedFlightId) : null;
+    if (!selected) {
+      src.setData(emptyFC());
+      return;
+    }
+    const cat: FlightCategory = (selected.category || "commercial") as FlightCategory;
+    const meta = FLIGHT_CATEGORY_META[cat] || FLIGHT_CATEGORY_META.commercial;
+    src.setData({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { color: selected.emergency ? "#ef4444" : meta.color },
+          geometry: { type: "Point", coordinates: [selected.lon, selected.lat] },
+        },
+      ],
+    });
+  }, [selectedFlightId, flights, styleTick]);
 
   // Dedicated GPU GeoJSON sync for 25k+ global CCTV dots (never re-runs on ruler/selection edits)
   useEffect(() => {

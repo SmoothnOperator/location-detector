@@ -441,6 +441,7 @@ const CONNECT_SRC_ORIGINS = [
   "https://eonet.gsfc.nasa.gov",
   "https://api.wheretheiss.at",
   "https://opensky-network.org",
+  "https://api.adsbdb.com",
   "https://nominatim.openstreetmap.org",
   "https://www.submarinecablemap.com",
 ].join(" ");

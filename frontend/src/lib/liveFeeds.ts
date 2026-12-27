@@ -6,12 +6,14 @@
 
 import { safeHttpUrl, sanitizeText, validateApiBaseUrl } from "@/lib/security";
 import type {
+  AircraftIntel,
   CableItem,
   CapitalItem,
   CctvFeed,
   CountryIntel,
   CountryItem,
   EarthquakeItem,
+  FlightCategory,
   FlightItem,
   HubItem,
   LayerDataMap,
@@ -743,11 +745,35 @@ function sanitizeLayerItems(layerId: LayerKey | "live_news", items: any[]): any[
     });
   }
   if (layerId === "flights") {
-    return items.map((it) => ({
-      ...it,
-      callsign: sanitizeText(it?.callsign || "FLIGHT", 40),
-      country: sanitizeText(it?.country || "", 80),
-    }));
+    const validCats = new Set<FlightCategory>([
+      "commercial",
+      "private",
+      "jets",
+      "military",
+      "cargo",
+      "helicopters",
+    ]);
+    return items.map((it) => {
+      const catRaw = String(it?.category || "commercial").toLowerCase() as FlightCategory;
+      const category: FlightCategory = validCats.has(catRaw) ? catRaw : "commercial";
+      return {
+        ...it,
+        id: it?.id ? sanitizeText(it.id, 24) : undefined,
+        callsign: sanitizeText(it?.callsign || "FLIGHT", 40),
+        country: sanitizeText(it?.country || "", 80),
+        registration: it?.registration ? sanitizeText(it.registration, 24) : null,
+        aircraft_type: it?.aircraft_type ? sanitizeText(it.aircraft_type, 20) : null,
+        aircraft_desc: it?.aircraft_desc ? sanitizeText(it.aircraft_desc, 120) : null,
+        squawk: it?.squawk ? sanitizeText(it.squawk, 8) : null,
+        category,
+        track: Number.isFinite(Number(it?.track)) ? Number(it.track) : 0,
+        altitude_m: Number.isFinite(Number(it?.altitude_m)) ? Number(it.altitude_m) : 0,
+        velocity_ms: Number.isFinite(Number(it?.velocity_ms)) ? Number(it.velocity_ms) : 0,
+        emergency: Boolean(it?.emergency),
+        on_ground: Boolean(it?.on_ground),
+        source: it?.source ? sanitizeText(it.source, 60) : undefined,
+      };
+    });
   }
   if (layerId === "satellites") {
     return items.map((it) => ({
@@ -1022,23 +1048,27 @@ export async function fetchLayerLive(
   }
 
   if (layerId === "flights") {
+    // On static hosts without a backend, OpenSky enforces origin CORS, so gracefully skip errors
     const raw = await fetchJsonSafe("https://opensky-network.org/api/states/all", 9000);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const valid = (raw.states || []).filter((s: any[]) => s.length >= 8 && s[5] !== null && s[6] !== null);
-    const limit = 120;
-    const step = Math.max(1, Math.floor(valid.length / limit));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const items: FlightItem[] = valid
-      .filter((_: unknown, i: number) => i % step === 0)
-      .slice(0, limit)
-      .map((s: any[]) => ({
-        id: sanitizeText(s[0], 40),
-        callsign: sanitizeText(s[1] || s[0] || "FLIGHT", 40),
-        country: sanitizeText(s[2] || "", 80),
-        lon: Number(s[5]),
-        lat: Number(s[6]),
-        altitude_m: Math.round(Number(s[7] || 0)),
-      }));
+    const items: FlightItem[] = valid.map((s: any[]) => ({
+      id: sanitizeText(s[0], 40),
+      callsign: sanitizeText(s[1] || s[0] || "FLIGHT", 40),
+      country: sanitizeText(s[2] || "", 80),
+      lon: Number(s[5]),
+      lat: Number(s[6]),
+      altitude_m: Math.round(Number(s[7] || 0)),
+      velocity_ms: s[9] != null ? Math.round(Number(s[9]) * 10) / 10 : 0,
+      track: s[10] != null ? Math.round(Number(s[10]) * 10) / 10 : 0,
+      vertical_rate_ms: s[11] != null ? Number(s[11]) : null,
+      squawk: s[14] != null ? sanitizeText(s[14], 8) : null,
+      category: "commercial" as FlightCategory,
+      on_ground: Boolean(s[8]),
+      emergency: s[14] === "7500" || s[14] === "7600" || s[14] === "7700",
+      source: "opensky-direct",
+    }));
     return { items, source: "opensky-direct" };
   }
 
@@ -1075,6 +1105,88 @@ export async function fetchLayerLive(
   }
 
   return { items: [], source: "empty" };
+}
+
+export async function fetchAircraftIntelLive(
+  flight: FlightItem
+): Promise<AircraftIntel | null> {
+  const hex = String(flight.id || "").trim().toLowerCase();
+  const cs = String(flight.callsign || "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!/^[0-9a-f]{6}$/.test(hex)) return null;
+
+  const base = getApiBase();
+  const isStaticPages =
+    typeof window !== "undefined" &&
+    window.location.hostname.endsWith(".github.io") &&
+    !base;
+
+  if (!isStaticPages) {
+    try {
+      const qs = new URLSearchParams({ icao24: hex });
+      if (cs && /^[A-Z0-9\-]{1,12}$/.test(cs)) qs.set("callsign", cs);
+      const data = await fetchJsonSafe(`${base}/api/aircraft?${qs.toString()}`, 9000);
+      if (data && data.icao24) return data as AircraftIntel;
+    } catch {
+      // Fall through to CORS-enabled adsbdb direct lookup
+    }
+  }
+
+  try {
+    const qs = cs && /^[A-Z0-9\-]{1,12}$/.test(cs) ? `?callsign=${encodeURIComponent(cs)}` : "";
+    const raw = await fetchJsonSafe(`https://api.adsbdb.com/v0/aircraft/${hex}${qs}`, 8000);
+    const ac = raw?.response?.aircraft || {};
+    const rt = raw?.response?.flightroute || null;
+    const photoUrl = safeHttpUrl(ac.url_photo_thumbnail || ac.url_photo);
+    return {
+      icao24: hex,
+      callsign: cs || null,
+      aircraft: {
+        type: sanitizeText(ac.type || flight.aircraft_desc || "", 120) || null,
+        icao_type: sanitizeText(ac.icao_type || flight.aircraft_type || "", 20) || null,
+        manufacturer: sanitizeText(ac.manufacturer || "", 80) || null,
+        registration: sanitizeText(ac.registration || flight.registration || "", 24) || null,
+        owner: sanitizeText(ac.registered_owner || "", 120) || null,
+        country: sanitizeText(ac.registered_owner_country_name || flight.country || "", 80) || null,
+        country_iso: sanitizeText(ac.registered_owner_country_iso_name || "", 8) || null,
+        operator_code: sanitizeText(ac.registered_owner_operator_flag_code || "", 12) || null,
+        photo_url: photoUrl,
+      },
+      live: flight,
+      route:
+        rt?.origin && rt?.destination
+          ? {
+              callsign_iata: sanitizeText(rt.callsign_iata || "", 16) || null,
+              airline: sanitizeText(rt.airline?.name || "", 80) || null,
+              origin: {
+                icao: sanitizeText(rt.origin.icao_code || "", 8) || null,
+                iata: sanitizeText(rt.origin.iata_code || "", 8) || null,
+                name: sanitizeText(rt.origin.name || "", 100) || null,
+                municipality: sanitizeText(rt.origin.municipality || "", 80) || null,
+                country: sanitizeText(rt.origin.country_name || "", 80) || null,
+                lat: Number.isFinite(Number(rt.origin.latitude)) ? Number(rt.origin.latitude) : null,
+                lon: Number.isFinite(Number(rt.origin.longitude)) ? Number(rt.origin.longitude) : null,
+              },
+              destination: {
+                icao: sanitizeText(rt.destination.icao_code || "", 8) || null,
+                iata: sanitizeText(rt.destination.iata_code || "", 8) || null,
+                name: sanitizeText(rt.destination.name || "", 100) || null,
+                municipality: sanitizeText(rt.destination.municipality || "", 80) || null,
+                country: sanitizeText(rt.destination.country_name || "", 80) || null,
+                lat: Number.isFinite(Number(rt.destination.latitude)) ? Number(rt.destination.latitude) : null,
+                lon: Number.isFinite(Number(rt.destination.longitude)) ? Number(rt.destination.longitude) : null,
+              },
+            }
+          : null,
+      links: {
+        flightaware: cs ? safeHttpUrl(`https://www.flightaware.com/live/flight/${encodeURIComponent(cs)}`) : null,
+        adsbexchange: safeHttpUrl(`https://globe.adsbexchange.com/?icao=${encodeURIComponent(hex)}`),
+        radarbox: cs ? safeHttpUrl(`https://www.airnavradar.com/data/flights/${encodeURIComponent(cs)}`) : null,
+      },
+      sources: ["adsbdb"],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchPointIntelLive(lat: number, lon: number): Promise<PointIntel> {

@@ -68,6 +68,14 @@ export interface SatelliteItem {
   source?: string;
 }
 
+export type FlightCategory =
+  | "commercial"
+  | "private"
+  | "jets"
+  | "military"
+  | "cargo"
+  | "helicopters";
+
 export interface FlightItem {
   id?: string;
   callsign: string;
@@ -76,6 +84,58 @@ export interface FlightItem {
   lon: number;
   altitude_m: number;
   velocity_ms?: number;
+  track?: number;
+  vertical_rate_ms?: number | null;
+  squawk?: string | null;
+  registration?: string | null;
+  aircraft_type?: string | null;
+  aircraft_desc?: string | null;
+  adsb_category?: string | null;
+  category?: FlightCategory;
+  privacy?: "ladd" | "pia" | null;
+  emergency?: boolean;
+  on_ground?: boolean;
+  source?: string;
+}
+
+export interface AirportRef {
+  icao?: string | null;
+  iata?: string | null;
+  name?: string | null;
+  municipality?: string | null;
+  country?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+}
+
+export interface AircraftIntel {
+  icao24: string;
+  callsign?: string | null;
+  aircraft: {
+    type?: string | null;
+    icao_type?: string | null;
+    manufacturer?: string | null;
+    registration?: string | null;
+    owner?: string | null;
+    country?: string | null;
+    country_iso?: string | null;
+    operator_code?: string | null;
+    photo_url?: string | null;
+  };
+  live?: FlightItem | null;
+  route?: {
+    callsign_iata?: string | null;
+    airline?: string | null;
+    origin: AirportRef;
+    destination: AirportRef;
+    distance_km?: number | null;
+  } | null;
+  links?: {
+    flightaware?: string | null;
+    adsbexchange?: string | null;
+    radarbox?: string | null;
+  };
+  sources?: string[];
 }
 
 export interface WildfireItem {
@@ -362,6 +422,11 @@ export type LayerKey =
   | "earthquakes"
   | "satellites"
   | "flights"
+  | "private"
+  | "jets"
+  | "military"
+  | "cargo"
+  | "helicopters"
   | "wildfires"
   | "news"
   | "cctv"

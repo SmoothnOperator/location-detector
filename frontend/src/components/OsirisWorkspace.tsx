@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   MapPin,
@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import MapLibreGlobe from "@/components/MapLibreGlobe";
 import CctvWallModal from "@/components/CctvWallModal";
+import AircraftIntelModal from "@/components/AircraftIntelModal";
 import IntroSplash from "@/components/IntroSplash";
 import RightLayersDeck from "@/components/RightLayersDeck";
 import SpaceBackdrop from "@/components/SpaceBackdrop";
@@ -77,6 +78,8 @@ import type {
   CctvFeed,
   CountryIntel,
   ExifInfo,
+  FlightCategory,
+  FlightItem,
   FlyTarget,
   GlobeTheme,
   HistoryEntry,
@@ -137,8 +140,31 @@ function safePreviewUrl(raw: string | null): string | null {
   return safeHttpUrl(raw);
 }
 
+const AVIATION_LAYER_KEYS: LayerKey[] = [
+  "flights",
+  "private",
+  "jets",
+  "military",
+  "cargo",
+  "helicopters",
+];
+
+const LAYER_TO_FLIGHT_CATEGORY: Record<string, FlightCategory> = {
+  flights: "commercial",
+  private: "private",
+  jets: "jets",
+  military: "military",
+  cargo: "cargo",
+  helicopters: "helicopters",
+};
+
 const VALID_URL_LAYERS: LayerKey[] = [
   "flights",
+  "private",
+  "jets",
+  "military",
+  "cargo",
+  "helicopters",
   "wildfires",
   "earthquakes",
   "news",
@@ -157,6 +183,11 @@ const VALID_URL_LAYERS: LayerKey[] = [
 ];
 
 const LOCAL_ONLY_LAYERS = new Set<LayerKey>([
+  "private",
+  "jets",
+  "military",
+  "cargo",
+  "helicopters",
   "cctv_previews",
   "heatmap",
   "confidenceArcs",
@@ -164,9 +195,24 @@ const LOCAL_ONLY_LAYERS = new Set<LayerKey>([
 
 const PRESET_MAP: Record<string, LayerKey[]> = {
   disasters: ["earthquakes", "wildfires", "news", "rainRadar"],
-  airsea: ["flights", "maritime", "satellites", "weather_grid"],
+  airsea: [
+    "flights",
+    "private",
+    "jets",
+    "military",
+    "cargo",
+    "helicopters",
+    "maritime",
+    "satellites",
+    "weather_grid",
+  ],
   full: [
     "flights",
+    "private",
+    "jets",
+    "military",
+    "cargo",
+    "helicopters",
     "wildfires",
     "earthquakes",
     "news",
@@ -275,6 +321,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     earthquakes: false,
     satellites: false,
     flights: false,
+    private: false,
+    jets: false,
+    military: false,
+    cargo: false,
+    helicopters: false,
     wildfires: false,
     news: false,
     cctv: false,
@@ -311,6 +362,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [rainIndex, setRainIndex] = useState(0);
   const [rainPlaying, setRainPlaying] = useState(false);
   const [cameraWall, setCameraWall] = useState<CctvFeed[]>([]);
+  const [selectedFlight, setSelectedFlight] = useState<FlightItem | null>(null);
   const [liveNewsSource, setLiveNewsSource] = useState("");
   const [liveNewsLoading, setLiveNewsLoading] = useState(false);
   const [urlHydrated, setUrlHydrated] = useState(false);
@@ -448,6 +500,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           }
           return next;
         });
+        if (
+          requested.some((id) => AVIATION_LAYER_KEYS.includes(id)) &&
+          !requested.includes("flights")
+        ) {
+          requested.push("flights");
+        }
         requested.forEach((id) => {
           if (id === "rainRadar") {
             fetchRainRadarFrames()
@@ -740,7 +798,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const handleViewportChange = useCallback(
     ({ altitude, bbox }: ViewportBounds) => {
       if (altitude >= 1.2 || !Array.isArray(bbox)) return;
-      const dynamicIds: LayerKey[] = (["flights", "earthquakes", "wildfires", "news"] as LayerKey[]).filter(
+      // Keep global 12k+ flights pool intact (do not overwrite with regional bbox slice)
+      const dynamicIds: LayerKey[] = (["earthquakes", "wildfires", "news"] as LayerKey[]).filter(
         (id) => activeLayers[id]
       );
       if (dynamicIds.length === 0) return;
@@ -1210,6 +1269,16 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       return;
     }
     if (LOCAL_ONLY_LAYERS.has(layerId)) {
+      if (AVIATION_LAYER_KEYS.includes(layerId) && layerData.flights.length === 0) {
+        setLayerLoading((prev) => ({ ...prev, flights: true }));
+        fetchLayerLive("flights")
+          .then(({ items, source }) => {
+            setLayerData((prev) => ({ ...prev, flights: items }));
+            pushLog(`Layer loaded: flights (${items.length.toLocaleString()} · ${source})`);
+          })
+          .catch(() => pushLog("Warning: failed to load global flights"))
+          .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
+      }
       pushLog(`Layer enabled: ${layerId}`);
       return;
     }
@@ -1228,6 +1297,28 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     }
   };
 
+  const handleSetAviationLayers = useCallback(
+    (enableAll: boolean) => {
+      setActiveLayers((prev) => {
+        const next = { ...prev };
+        for (const k of AVIATION_LAYER_KEYS) next[k] = enableAll;
+        return next;
+      });
+      pushLog(enableAll ? "Enabled all 6 aviation categories" : "Hidden all aviation layers");
+      if (enableAll && layerData.flights.length === 0) {
+        setLayerLoading((prev) => ({ ...prev, flights: true }));
+        fetchLayerLive("flights")
+          .then(({ items, source }) => {
+            setLayerData((prev) => ({ ...prev, flights: items }));
+            pushLog(`Layer loaded: flights (${items.length.toLocaleString()} · ${source})`);
+          })
+          .catch(() => pushLog("Warning: failed to load global flights"))
+          .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
+      }
+    },
+    [layerData.flights.length, pushLog]
+  );
+
   const handleApplyPreset = async (presetId: string) => {
     const targetIds = PRESET_MAP[presetId] || [];
     const targetSet = new Set(targetIds);
@@ -1243,7 +1334,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       return;
     }
     pushLog(`Preset active: ${presetId} (${targetIds.length} layers)`);
-    for (const id of targetIds) {
+    const toFetch = [...targetIds];
+    if (
+      toFetch.some((id) => AVIATION_LAYER_KEYS.includes(id)) &&
+      !targetSet.has("flights")
+    ) {
+      toFetch.push("flights");
+    }
+    for (const id of toFetch) {
       if (id === "rainRadar") {
         loadRainRadar();
       } else if (id === "cctv") {
@@ -1284,9 +1382,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   }, [activeLayers.rainRadar, rainPlaying, rainFrames.length]);
 
   useEffect(() => {
+    const anyAviation = AVIATION_LAYER_KEYS.some((k) => activeLayers[k]);
     const refreshIds: LayerKey[] = (
-      ["satellites", "flights", "earthquakes", "wildfires", "news", "weather_grid"] as LayerKey[]
+      ["satellites", "earthquakes", "wildfires", "news", "weather_grid"] as LayerKey[]
     ).filter((id) => activeLayers[id]);
+    if (anyAviation) refreshIds.push("flights");
     if (refreshIds.length === 0 && !activeLayers.rainRadar) return;
 
     const timer = setInterval(() => {
@@ -1317,6 +1417,22 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       if (radarTimer) clearInterval(radarTimer);
     };
   }, [activeLayers]);
+
+  const visibleFlights = useMemo(() => {
+    const enabled = new Set<FlightCategory>();
+    for (const k of AVIATION_LAYER_KEYS) {
+      if (activeLayers[k]) enabled.add(LAYER_TO_FLIGHT_CATEGORY[k]);
+    }
+    if (enabled.size === 0) return [];
+    return layerData.flights.filter((f) =>
+      enabled.has((f.category || "commercial") as FlightCategory)
+    );
+  }, [activeLayers, layerData.flights]);
+
+  const selectedFlightId = selectedFlight
+    ? selectedFlight.id ||
+      `${(selectedFlight.callsign || "unk").trim()}-${Number(selectedFlight.lat).toFixed(3)}-${Number(selectedFlight.lon).toFixed(3)}`
+    : null;
 
   const heatmapPoints = history
     .map((h) => h?.predictions?.[0])
@@ -1403,7 +1519,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             loading={loading}
             earthquakes={activeLayers.earthquakes ? layerData.earthquakes : []}
             satellites={activeLayers.satellites ? layerData.satellites : []}
-            flights={activeLayers.flights ? layerData.flights : []}
+            flights={visibleFlights}
+            selectedFlightId={selectedFlightId}
+            onSelectFlight={(flight) => {
+              setSelectedFlight(flight);
+              pushLog(`Selected aircraft: ${flight.callsign || flight.id || "FLIGHT"} (${flight.category || "commercial"})`);
+            }}
             wildfires={activeLayers.wildfires ? layerData.wildfires : []}
             news={activeLayers.news ? layerData.news : []}
             cables={activeLayers.cables ? layerData.cables : []}
@@ -1881,6 +2002,17 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           }
         />
 
+        {/* OSIRIS-style Aircraft Telemetry & Route Intel Dialog */}
+        <AircraftIntelModal
+          flight={selectedFlight}
+          allFlights={layerData.flights}
+          onClose={() => setSelectedFlight(null)}
+          onSelectFlight={(flight) => {
+            setSelectedFlight(flight);
+            setFlyTarget({ lat: flight.lat, lng: flight.lon, zoom: 7, ts: Date.now() });
+          }}
+        />
+
         {/* Right OSINT Layers Deck */}
         <AnimatePresence>
           {showRightDeck && (
@@ -1889,6 +2021,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               layerData={layerData}
               layerLoading={layerLoading}
               onToggleLayer={handleToggleLayer}
+              onSetAviationLayers={handleSetAviationLayers}
               onApplyPreset={handleApplyPreset}
               onCopyShareUrl={copyShareLayersUrl}
               shareCopied={shareCopied}

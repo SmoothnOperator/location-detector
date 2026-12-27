@@ -488,25 +488,30 @@ class TestPhase2AnalystAndSpatial(unittest.TestCase):
         from unittest.mock import patch
 
         fake_flights = [
-            {"id": "1", "callsign": "DEL1", "lat": 28.6, "lon": 77.2, "altitude_m": 5000},
-            {"id": "2", "callsign": "NYC1", "lat": 40.7, "lon": -74.0, "altitude_m": 9000},
+            {"id": "1", "callsign": "DEL1", "lat": 28.6, "lon": 77.2, "altitude_m": 5000, "category": "commercial"},
+            {"id": "2", "callsign": "NYC1", "lat": 40.7, "lon": -74.0, "altitude_m": 9000, "category": "commercial"},
         ]
-        with patch.object(server, "get_flights", return_value=fake_flights[:1]) as mock_fl:
+        fake_payload = {
+            "items": fake_flights[:1],
+            "count": 1,
+            "total_global": 2,
+            "counts": {"commercial": 2, "private": 0, "jets": 0, "military": 0, "cargo": 0, "helicopters": 0, "emergency": 0},
+            "sources": ["mock"],
+        }
+        with patch.object(server, "get_all_flights", return_value=fake_payload) as mock_fl:
             res = self.client.get("/api/layers/flights?bbox=27,76,30,79")
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["count"], 1)
-        self.assertEqual(body["cap"], 250)
+        self.assertEqual(body["total_global"], 2)
         self.assertEqual(body["items"][0]["callsign"], "DEL1")
-        mock_fl.assert_called_once()
+        self.assertNotIn("cap", body)
+        mock_fl.assert_called_once_with(bbox=(27.0, 76.0, 30.0, 79.0))
 
-        # Generic layer bbox filtering
-        fake_hubs = [
-            {"name": "DEL", "kind": "airport", "lat": 28.55, "lon": 77.1},
-            {"name": "JFK", "kind": "airport", "lat": 40.64, "lon": -73.78},
-        ]
+        # Generic layer bbox filtering keeps cap=250
         res2 = self.client.get("/api/layers/hubs?bbox=27,76,30,79")
         self.assertEqual(res2.status_code, 200)
+        self.assertEqual(res2.json()["cap"], 250)
         self.assertTrue(all(27 <= it["lat"] <= 30 and 76 <= it["lon"] <= 79 for it in res2.json()["items"]))
 
         # Invalid bbox rejected

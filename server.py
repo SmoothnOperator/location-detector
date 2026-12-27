@@ -63,6 +63,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from assistant_utils import run_map_assistant
@@ -131,6 +132,13 @@ from backend_data import (
     sync_cctv_cameras,
 )
 from recon_utils import run_recon, sanitize_recon_target
+from flights_utils import (
+    get_aircraft_intel,
+    get_all_flights,
+    parse_flight_categories,
+    validate_callsign,
+    validate_icao24,
+)
 from geo_utils import INDIA_CENTER, compute_metrics, extract_exif_gps, haversine_km
 from layers import (
     get_capitals,
@@ -546,11 +554,20 @@ def get_layer(
         "countries": get_countries,
     }
     if name in handlers:
-        if parsed_bbox is not None and name == "flights":
-            items = get_flights(limit=250, bbox=parsed_bbox)
-            if not items:
+        extra_meta: Dict[str, Any] = {}
+        if name == "flights":
+            res = get_all_flights(bbox=parsed_bbox)
+            items = res["items"]
+            if not items and parsed_bbox is not None:
                 cached = get_latest_snapshot("flights")
-                items = filter_items_by_bbox(cached, parsed_bbox, cap=250)
+                items = filter_items_by_bbox(cached, parsed_bbox, cap=1000)
+            elif parsed_bbox is None and items:
+                save_layer_snapshot("flights", items)
+            extra_meta = {
+                "total_global": res["total_global"],
+                "counts": res["counts"],
+                "sources": res["sources"],
+            }
         else:
             raw_items = handlers[name]()
             save_layer_snapshot(name, raw_items)
@@ -558,10 +575,11 @@ def get_layer(
                 items = filter_items_by_bbox(raw_items, parsed_bbox, cap=250)
             else:
                 items = raw_items
-        payload = {"layer": name, "count": len(items), "items": items}
+        payload = {"layer": name, "count": len(items), "items": items, **extra_meta}
         if parsed_bbox is not None:
             payload["bbox"] = list(parsed_bbox)
-            payload["cap"] = 250
+            if name != "flights":
+                payload["cap"] = 250
         if name == "maritime":
             payload["ais_configured"] = ais_configured()
         if name == "cctv":
@@ -577,6 +595,58 @@ def get_layer(
         items = get_nearby_landmarks(coords.lat, coords.lon)
         return {"layer": "landmarks", "count": len(items), "items": items}
     raise HTTPException(status_code=404, detail="Unknown layer")
+
+
+@api_router.get(
+    "/api/flights",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def api_flights(
+    bbox: Optional[str] = None,
+    categories: Optional[str] = None,
+    limit: Optional[int] = None,
+):
+    """Return ALL live global aircraft across OpenSky + ADS-B.lol with category counts.
+
+    Supports filtering by `?categories=commercial,private,jets,military,cargo,helicopters`,
+    `?bbox=minLat,minLon,maxLat,maxLon`, and optional `?limit=`.
+    """
+    parsed_bbox = _parse_bbox_param(bbox)
+    try:
+        parsed_cats = parse_flight_categories(categories)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if limit is not None and (limit < 1 or limit > 30000):
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 30000")
+    res = get_all_flights(bbox=parsed_bbox, categories=parsed_cats, limit=limit)
+    return {
+        "layer": "flights",
+        "count": res["count"],
+        "total_global": res["total_global"],
+        "counts": res["counts"],
+        "sources": res["sources"],
+        "items": res["items"],
+    }
+
+
+@api_router.get(
+    "/api/aircraft",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def api_aircraft_intel(icao24: str, callsign: Optional[str] = None):
+    """Enrich a single aircraft by ICAO24 hex with airframe, operator, route & live ADS-B data."""
+    try:
+        safe_hex = validate_icao24(icao24)
+        safe_cs = validate_callsign(callsign)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return get_aircraft_intel(safe_hex, callsign=safe_cs)
 
 
 @api_router.get(
@@ -1757,7 +1827,8 @@ def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
     )
 
     # Middleware order in Starlette is LIFO (last added = outermost):
-    # SecurityHeadersMiddleware -> BodySizeLimitMiddleware -> TrustedHostMiddleware -> CORSMiddleware -> Router
+    # SecurityHeadersMiddleware -> BodySizeLimitMiddleware -> TrustedHostMiddleware -> CORSMiddleware -> GZipMiddleware -> Router
+    application.add_middleware(GZipMiddleware, minimum_size=1024)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.allowed_origins,

@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Activity,
+  AlertTriangle,
   Anchor,
   Building2,
   Cable,
@@ -31,7 +32,23 @@ import {
   X,
 } from "lucide-react";
 import AnimatedList from "./reactbits/AnimatedList.jsx";
-import type { ActiveLayersMap, GlobeTheme, LayerDataMap, LayerKey } from "@/types/osint";
+import { FLIGHT_CATEGORY_META } from "./AircraftIntelModal";
+import type {
+  ActiveLayersMap,
+  FlightCategory,
+  GlobeTheme,
+  LayerDataMap,
+  LayerKey,
+} from "@/types/osint";
+
+const AVIATION_ITEMS: { id: LayerKey; category: FlightCategory; title: string; description: string }[] = [
+  { id: "flights", category: "commercial", title: "Commercial Airliners", description: "Airlines · OpenSky + ADS-B" },
+  { id: "private", category: "private", title: "Private / GA", description: "Light props & civil" },
+  { id: "jets", category: "jets", title: "Business Jets", description: "Executive & LADD/PIA" },
+  { id: "military", category: "military", title: "Military Aircraft", description: "Tactical · adsb.lol /mil" },
+  { id: "cargo", category: "cargo", title: "Cargo Freighters", description: "FedEx · UPS · DHL · Atlas" },
+  { id: "helicopters", category: "helicopters", title: "Helicopters", description: "Rotorcraft & MEDEVAC" },
+];
 
 const THEME_OPTIONS: { id: GlobeTheme; label: string; dot: string; activeRing: string }[] = [
   { id: "obsidian", label: "Obsidian", dot: "bg-zinc-300", activeRing: "border-zinc-400 bg-zinc-800 text-zinc-50" },
@@ -49,13 +66,14 @@ const LAYER_PRESETS = [
   { id: "clear", label: "Clear" },
 ] as const;
 
-type PanelKey = "presets" | "events" | "infra" | "overlays";
+type PanelKey = "presets" | "aviation" | "events" | "infra" | "overlays";
 
 interface RightLayersDeckProps {
   activeLayers: ActiveLayersMap;
   layerData: LayerDataMap;
   layerLoading: Partial<Record<LayerKey, boolean>>;
   onToggleLayer: (id: LayerKey) => void;
+  onSetAviationLayers?: (enableAll: boolean) => void;
   onApplyPreset?: (presetId: string) => void;
   onCopyShareUrl?: () => void;
   shareCopied?: boolean;
@@ -91,6 +109,7 @@ export default function RightLayersDeck({
   layerData,
   layerLoading,
   onToggleLayer,
+  onSetAviationLayers,
   onApplyPreset,
   onCopyShareUrl,
   shareCopied = false,
@@ -138,6 +157,25 @@ export default function RightLayersDeck({
     return activeLayers[id] ? String(count) : "OFF";
   };
 
+  const aviationStats = useMemo(() => {
+    const counts: Record<FlightCategory, number> = {
+      commercial: 0,
+      private: 0,
+      jets: 0,
+      military: 0,
+      cargo: 0,
+      helicopters: 0,
+    };
+    let emergency = 0;
+    for (const f of layerData.flights) {
+      const cat = (f.category || "commercial") as FlightCategory;
+      if (cat in counts) counts[cat] += 1;
+      else counts.commercial += 1;
+      if (f.emergency) emergency += 1;
+    }
+    return { counts, emergency, total: layerData.flights.length };
+  }, [layerData.flights]);
+
   const groups: {
     key: Exclude<PanelKey, "presets">;
     title: string;
@@ -154,6 +192,30 @@ export default function RightLayersDeck({
     }[];
   }[] = [
     {
+      key: "aviation",
+      title: "Aviation",
+      dotColor: "bg-sky-400",
+      accentColor: "#38bdf8",
+      railIcon: Plane,
+      maxHeight: 360,
+      items: AVIATION_ITEMS.map((item) => {
+        const meta = FLIGHT_CATEGORY_META[item.category];
+        return {
+          id: item.id,
+          title: item.title,
+          description: item.description,
+          icon: (
+            <span className="flex h-3.5 w-3.5 items-center justify-center">
+              <span className={`h-2.5 w-2.5 rounded-full ${meta.dotClass}`} />
+            </span>
+          ),
+          count: layerLoading.flights
+            ? "..."
+            : aviationStats.counts[item.category].toLocaleString(),
+        };
+      }),
+    },
+    {
       key: "events",
       title: "Live Events",
       dotColor: "bg-red-400",
@@ -161,13 +223,6 @@ export default function RightLayersDeck({
       railIcon: Radio,
       maxHeight: 320,
       items: [
-        {
-          id: "flights",
-          title: "Live Flights",
-          description: "OpenSky",
-          icon: <Plane className="h-3.5 w-3.5 text-sky-300" />,
-          count: layerData.flights.length,
-        },
         {
           id: "wildfires",
           title: "Wildfires & Events",
@@ -616,6 +671,15 @@ export default function RightLayersDeck({
                 </span>
               </span>
               <div className="flex items-center gap-1.5">
+                {activeGroup.key === "aviation" && aviationStats.emergency > 0 && (
+                  <span
+                    className="flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-red-300 ring-1 ring-red-500/40"
+                    title="Active emergency squawks (7500/7600/7700)"
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                    {aviationStats.emergency}
+                  </span>
+                )}
                 {(() => {
                   const cnt = activeGroup.items.filter((i) => activeLayers[i.id]).length;
                   return cnt > 0 ? (
@@ -634,6 +698,34 @@ export default function RightLayersDeck({
                 </button>
               </div>
             </div>
+
+            {activeGroup.key === "aviation" && (
+              <div className="flex items-center justify-between border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-1.5 font-mono text-[10px]">
+                <span className="text-zinc-400">
+                  {layerLoading.flights
+                    ? "Syncing global airspace…"
+                    : `${aviationStats.total.toLocaleString()} live aircraft`}
+                </span>
+                {onSetAviationLayers && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onSetAviationLayers(true)}
+                      className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300 hover:border-sky-500/50 hover:text-white"
+                    >
+                      ALL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetAviationLayers(false)}
+                      className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                    >
+                      NONE
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <AnimatedList
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
