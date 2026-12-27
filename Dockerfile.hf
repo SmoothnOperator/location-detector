@@ -24,11 +24,12 @@ RUN pip install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cpu \
     torch==2.13.0 torchvision==0.28.0
 
-COPY requirements-server.txt /tmp/requirements-server.txt
+COPY requirements-server.txt requirements-geoclip.txt /tmp/
 RUN grep -vE '^(torch|torchvision)==' /tmp/requirements-server.txt > /tmp/requirements-rest.txt \
     && pip install --no-cache-dir -r /tmp/requirements-rest.txt \
+    && pip install --no-cache-dir --no-deps -r /tmp/requirements-geoclip.txt \
     && pip install --no-cache-dir --upgrade setuptools==84.2.1 wheel==0.48.0 jaraco.context==6.1.2 \
-    && rm -f /tmp/requirements-server.txt /tmp/requirements-rest.txt
+    && rm -f /tmp/requirements-server.txt /tmp/requirements-rest.txt /tmp/requirements-geoclip.txt
 
 # ------------------------------------------------------------------------------
 # Runtime stage

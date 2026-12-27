@@ -15,7 +15,14 @@ torch==2.13.0
 torchvision==0.28.0
 transformers==5.27.1
 pillow==13.0.0
-geoclip==1.3.0
+# geoclip==1.3.0 is pinned in requirements-geoclip.txt (installed with --no-deps)
+# because its metadata caps huggingface-hub<2 while transformers>=5.25.0 (fixing
+# HIGH CVE-2026-145808) requires huggingface-hub>=2.4.0,<3.0. All geoclip runtime
+# deps are pinned explicitly below:
+huggingface-hub==2.8.0
+safetensors==0.8.0
+pandas==3.1.2
+geopy==2.5.0
 numpy==2.5.5
 tqdm==4.70.0
 fastapi==0.138.2

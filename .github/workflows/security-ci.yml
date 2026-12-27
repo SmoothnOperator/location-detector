@@ -36,7 +36,9 @@ jobs:
         # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9): Pillow ImageMath integer division/modulo
         # hardware exception — affects all releases through latest 13.0.0 with no upstream
         # fix yet; ImageMath is unused in this repo. Remove once Pillow > 13.0.0 ships.
-        run: pip-audit -r requirements-server.txt --ignore-vuln CVE-2026-137940
+        run: |
+          pip-audit -r requirements-server.txt --ignore-vuln CVE-2026-137940
+          pip-audit --no-deps --disable-pip -r requirements-geoclip.txt
 
   npm-audit:
     name: npm-audit
