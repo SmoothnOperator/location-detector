@@ -12,8 +12,11 @@ Provides:
 
 from __future__ import annotations
 
+import base64
 import gzip
+import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -24,7 +27,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,13 +43,251 @@ from layers import (
     get_submarine_cables,
 )
 
-DB_PATH = Path(__file__).parent / "data" / "geodetector.db"
+logger = logging.getLogger(__name__)
+
+_DATA_DIR = Path(__file__).parent / "data"
+_DEFAULT_DB_PATH = _DATA_DIR / "geodetector.db"
+DB_PATH = _DEFAULT_DB_PATH
 _DB_LOCK = threading.Lock()
+
+_ENV_DB_FILENAMES: Dict[str, str] = {
+    "staging": "geodetector.staging.db",
+    "stage": "geodetector.staging.db",
+    "production": "geodetector.prod.db",
+    "prod": "geodetector.prod.db",
+    "development": "geodetector.db",
+    "dev": "geodetector.db",
+}
+
+_ENC_PREFIX = "enc:v1:"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_WARN_LOCK = threading.Lock()
+_WARNED_NO_ENCRYPTION = False
+_WARNED_SHORT_KEY = False
+
+
+def resolve_db_path() -> Path:
+    """Resolve the active SQLite database path with environment isolation.
+
+    Precedence:
+    1. Explicit ``DB_PATH`` environment variable (when non-empty).
+    2. Monkeypatched module-level ``backend_data.DB_PATH`` (if changed from default).
+    3. ``ENV`` mapping: ``staging`` -> ``data/geodetector.staging.db``,
+       ``production`` -> ``data/geodetector.prod.db``, default/dev -> ``data/geodetector.db``.
+    """
+    env_override = os.getenv("DB_PATH", "").strip()
+    if env_override:
+        return Path(env_override)
+    if DB_PATH != _DEFAULT_DB_PATH:
+        return Path(DB_PATH)
+    env_name = os.getenv("ENV", "development").strip().lower()
+    filename = _ENV_DB_FILENAMES.get(env_name, "geodetector.db")
+    return _DATA_DIR / filename
+
+
+def _is_encryption_required() -> bool:
+    return os.getenv("DB_ENCRYPTION_REQUIRED", "").strip().lower() in ("1", "true", "yes")
+
+
+def _import_sqlcipher() -> Any:
+    """Return sqlcipher3 / pysqlcipher3 DB-API module if installed, else None."""
+    try:
+        import sqlcipher3  # type: ignore[import-not-found]
+
+        return sqlcipher3
+    except ImportError:
+        pass
+    try:
+        from pysqlcipher3 import dbapi2 as pysqlcipher  # type: ignore[import-not-found]
+
+        return pysqlcipher
+    except ImportError:
+        return None
+
+
+def _import_fernet() -> Any:
+    """Return cryptography.fernet.Fernet class if installed, else None."""
+    try:
+        from cryptography.fernet import Fernet  # type: ignore[import-not-found]
+
+        return Fernet
+    except ImportError:
+        return None
+
+
+def _derive_fernet_key(secret: str) -> bytes:
+    """Derive a URL-safe base64 Fernet key from DB_ENCRYPTION_KEY via SHA-256."""
+    digest = hashlib.sha256(secret.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest)
+
+
+def _warn_once_no_encryption() -> None:
+    global _WARNED_NO_ENCRYPTION
+    with _WARN_LOCK:
+        if not _WARNED_NO_ENCRYPTION:
+            logger.warning(
+                "DB_ENCRYPTION_KEY is set, but neither sqlcipher3/pysqlcipher3 nor "
+                "cryptography is installed. Storing payloads in plaintext; rely on "
+                "volume-level encryption at rest (e.g., Render encrypted disks) or "
+                "install cryptography/sqlcipher3."
+            )
+            _WARNED_NO_ENCRYPTION = True
+
+
+def _warn_once_short_key() -> None:
+    global _WARNED_SHORT_KEY
+    with _WARN_LOCK:
+        if not _WARNED_SHORT_KEY:
+            logger.warning(
+                "DB_ENCRYPTION_KEY is shorter than the recommended 16 characters."
+            )
+            _WARNED_SHORT_KEY = True
+
+
+def get_db_encryption_status() -> Dict[str, Any]:
+    """Return non-secret database encryption telemetry. Never returns the key."""
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    required = _is_encryption_required()
+    if not key:
+        mode = "none"
+    elif _import_sqlcipher() is not None:
+        mode = "sqlcipher"
+    elif _import_fernet() is not None:
+        mode = "fernet"
+    else:
+        mode = "none"
+    return {
+        "enabled": mode != "none",
+        "mode": mode,
+        "required": required,
+        "db_file": resolve_db_path().name,
+    }
+
+
+def encrypt_payload(plaintext: str) -> str:
+    """Encrypt a sensitive text payload with Fernet when DB_ENCRYPTION_KEY is set.
+
+    Uses SHA-256-derived Fernet keys and prefixes ciphertext with ``enc:v1:`` so
+    legacy plaintext rows remain readable. Never uses custom/homebrew crypto.
+    """
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    if not key:
+        return plaintext
+    if len(key) < 16:
+        _warn_once_short_key()
+    fernet_cls = _import_fernet()
+    if fernet_cls is None:
+        if _is_encryption_required() and _import_sqlcipher() is None:
+            raise RuntimeError(
+                "DB_ENCRYPTION_REQUIRED=1 but neither SQLCipher nor cryptography is installed."
+            )
+        _warn_once_no_encryption()
+        return plaintext
+    cipher = fernet_cls(_derive_fernet_key(key))
+    token = cipher.encrypt(plaintext.encode("utf-8")).decode("ascii")
+    return _ENC_PREFIX + token
+
+
+def decrypt_payload(ciphertext: str) -> str:
+    """Decrypt an ``enc:v1:`` Fernet payload, or return legacy plaintext as-is."""
+    if not ciphertext.startswith(_ENC_PREFIX):
+        return ciphertext
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "Encrypted database payload encountered but DB_ENCRYPTION_KEY is not set."
+        )
+    fernet_cls = _import_fernet()
+    if fernet_cls is None:
+        raise RuntimeError(
+            "Encrypted database payload encountered but cryptography is not installed."
+        )
+    token = ciphertext[len(_ENC_PREFIX) :].encode("ascii")
+    cipher = fernet_cls(_derive_fernet_key(key))
+    try:
+        return cipher.decrypt(token).decode("utf-8")
+    except Exception as exc:
+        raise RuntimeError("Failed to decrypt database payload.") from exc
+
+
+def _encode_scan_field(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    if not key or _import_sqlcipher() is not None:
+        return value
+    return encrypt_payload(value)
+
+
+def _decode_scan_json(raw: Optional[str]) -> Any:
+    if not raw:
+        return None
+    return json.loads(decrypt_payload(raw))
+
+
+def _row_to_scan_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "created_at": row["created_at"],
+        "source_name": row["source_name"],
+        "region": row["region"],
+        "device": row["device"],
+        "place_name": row["place_name"],
+        "top_lat": row["top_lat"],
+        "top_lon": row["top_lon"],
+        "top_prob": row["top_prob"],
+        "error_km": row["error_km"],
+        "accuracy_tier": row["accuracy_tier"],
+        "predictions": json.loads(decrypt_payload(row["predictions_json"])),
+        "exif_info": _decode_scan_json(row["exif_json"]),
+        "reasoning": _decode_scan_json(row["reasoning_json"]),
+    }
+
+
+def _secure_db_file_permissions(db_path: Path) -> None:
+    if os.name == "posix" and db_path.exists():
+        try:
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
 
 
 def _connect() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    db_path = resolve_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    existed_before = db_path.exists()
+
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    required = _is_encryption_required()
+    if key and len(key) < 16:
+        _warn_once_short_key()
+
+    sqlcipher_mod = _import_sqlcipher() if key else None
+    fernet_cls = _import_fernet() if (key and sqlcipher_mod is None) else None
+
+    if required and (not key or (sqlcipher_mod is None and fernet_cls is None)):
+        raise RuntimeError(
+            "DB_ENCRYPTION_REQUIRED=1 requires DB_ENCRYPTION_KEY and either "
+            "sqlcipher3/pysqlcipher3 or cryptography to be installed."
+        )
+
+    if key and sqlcipher_mod is not None:
+        conn = sqlcipher_mod.connect(str(db_path), check_same_thread=False)
+        key_hex = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        if not _HEX64_RE.fullmatch(key_hex):
+            conn.close()
+            raise RuntimeError("Derived SQLCipher key digest is invalid.")
+        # SQLite PRAGMAs do not accept bound parameters; key_hex is strictly 64 hex chars.
+        pragma_sql = "PRAGMA key = \"x'" + key_hex + "'\""
+        conn.execute(pragma_sql)
+    else:
+        if key and fernet_cls is None:
+            _warn_once_no_encryption()
+        conn = sqlite3.connect(str(db_path), check_same_thread=False)
+
+    if not existed_before:
+        _secure_db_file_permissions(db_path)
+
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -210,9 +451,9 @@ def record_scan(
                     float(top["probability"]),
                     error_km,
                     accuracy_tier,
-                    json.dumps(predictions),
-                    json.dumps(exif_info) if exif_info else None,
-                    json.dumps(reasoning) if reasoning else None,
+                    _encode_scan_field(json.dumps(predictions)),
+                    _encode_scan_field(json.dumps(exif_info)) if exif_info else None,
+                    _encode_scan_field(json.dumps(reasoning)) if reasoning else None,
                 ),
             )
             return int(cur.lastrowid)
@@ -226,27 +467,7 @@ def list_scans(limit: int = 50) -> List[Dict[str, Any]]:
             rows = conn.execute(
                 "SELECT * FROM scans ORDER BY id DESC LIMIT ?", (safe_limit,)
             ).fetchall()
-    results: List[Dict[str, Any]] = []
-    for row in rows:
-        results.append(
-            {
-                "id": row["id"],
-                "created_at": row["created_at"],
-                "source_name": row["source_name"],
-                "region": row["region"],
-                "device": row["device"],
-                "place_name": row["place_name"],
-                "top_lat": row["top_lat"],
-                "top_lon": row["top_lon"],
-                "top_prob": row["top_prob"],
-                "error_km": row["error_km"],
-                "accuracy_tier": row["accuracy_tier"],
-                "predictions": json.loads(row["predictions_json"]),
-                "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
-                "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
-            }
-        )
-    return results
+    return [_row_to_scan_dict(row) for row in rows]
 
 
 def clear_scans() -> int:
@@ -262,43 +483,38 @@ def query_scans(
     max_error_km: Optional[float] = None,
     limit: int = 50,
 ) -> List[Dict[str, Any]]:
-    """Filter persistent SQLite scans by place/country substring and optional max_error_km."""
+    """Filter persistent SQLite scans using strictly static parameterized SQL."""
     safe_limit = max(1, min(200, int(limit)))
-    clauses: List[str] = []
-    params: List[Any] = []
-    if country and country.strip():
-        clauses.append("LOWER(COALESCE(place_name, '')) LIKE LOWER(?)")
-        params.append(f"%{country.strip()}%")
-    if max_error_km is not None:
-        clauses.append("error_km IS NOT NULL AND error_km <= ?")
-        params.append(float(max_error_km))
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    params.append(safe_limit)
+    country_clean = country.strip() if country else ""
+    has_country = bool(country_clean)
+    has_err = max_error_km is not None
+
     with _DB_LOCK:
         with closing(_connect()) as conn:
-            rows = conn.execute(
-                f"SELECT * FROM scans {where_sql} ORDER BY id DESC LIMIT ?",
-                tuple(params),
-            ).fetchall()
-    return [
-        {
-            "id": row["id"],
-            "created_at": row["created_at"],
-            "source_name": row["source_name"],
-            "region": row["region"],
-            "device": row["device"],
-            "place_name": row["place_name"],
-            "top_lat": row["top_lat"],
-            "top_lon": row["top_lon"],
-            "top_prob": row["top_prob"],
-            "error_km": row["error_km"],
-            "accuracy_tier": row["accuracy_tier"],
-            "predictions": json.loads(row["predictions_json"]),
-            "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
-            "reasoning": json.loads(row["reasoning_json"]) if row["reasoning_json"] else None,
-        }
-        for row in rows
-    ]
+            if has_country and has_err:
+                rows = conn.execute(
+                    "SELECT * FROM scans WHERE LOWER(COALESCE(place_name, '')) LIKE LOWER(?) "
+                    "AND error_km IS NOT NULL AND error_km <= ? ORDER BY id DESC LIMIT ?",
+                    (f"%{country_clean}%", float(max_error_km), safe_limit),
+                ).fetchall()
+            elif has_country:
+                rows = conn.execute(
+                    "SELECT * FROM scans WHERE LOWER(COALESCE(place_name, '')) LIKE LOWER(?) "
+                    "ORDER BY id DESC LIMIT ?",
+                    (f"%{country_clean}%", safe_limit),
+                ).fetchall()
+            elif has_err:
+                rows = conn.execute(
+                    "SELECT * FROM scans WHERE error_km IS NOT NULL AND error_km <= ? "
+                    "ORDER BY id DESC LIMIT ?",
+                    (float(max_error_km), safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM scans ORDER BY id DESC LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
+    return [_row_to_scan_dict(row) for row in rows]
 
 
 def get_latest_snapshot(layer_name: str) -> List[Dict[str, Any]]:
@@ -481,8 +697,93 @@ def save_layer_snapshot(layer_name: str, items: List[Dict[str, Any]]) -> None:
             )
 
 
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def purge_expired_records(
+    *,
+    scans_ttl_days: Optional[float] = None,
+    snapshots_ttl_hours: Optional[float] = None,
+    cctv_ttl_days: Optional[float] = None,
+) -> Dict[str, int]:
+    """Delete expired rows from scans, layer_snapshots, and non-curated cctv_cameras.
+
+    Defaults are read from ``SCANS_RETENTION_DAYS`` (30), ``SNAPSHOTS_RETENTION_HOURS`` (24),
+    and ``CCTV_RETENTION_DAYS`` (14). Curated ``PUBLIC_CCTV_FEEDS`` rows are preserved.
+    """
+    scans_days = (
+        float(scans_ttl_days)
+        if scans_ttl_days is not None
+        else _parse_positive_float_env("SCANS_RETENTION_DAYS", 30.0)
+    )
+    snaps_hours = (
+        float(snapshots_ttl_hours)
+        if snapshots_ttl_hours is not None
+        else _parse_positive_float_env("SNAPSHOTS_RETENTION_HOURS", 24.0)
+    )
+    cctv_days = (
+        float(cctv_ttl_days)
+        if cctv_ttl_days is not None
+        else _parse_positive_float_env("CCTV_RETENTION_DAYS", 14.0)
+    )
+
+    now = datetime.now(timezone.utc)
+    scans_cutoff = (now - timedelta(days=max(0.0, scans_days))).isoformat()
+    snaps_cutoff = (now - timedelta(hours=max(0.0, snaps_hours))).isoformat()
+    cctv_cutoff = (now - timedelta(days=max(0.0, cctv_days))).isoformat()
+    curated_ids = {str(cam["id"]) for cam in PUBLIC_CCTV_FEEDS}
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            cur_scans = conn.execute(
+                "DELETE FROM scans WHERE created_at < ?",
+                (scans_cutoff,),
+            )
+            scans_deleted = max(0, int(cur_scans.rowcount or 0))
+
+            cur_snaps = conn.execute(
+                "DELETE FROM layer_snapshots WHERE fetched_at < ?",
+                (snaps_cutoff,),
+            )
+            snapshots_deleted = max(0, int(cur_snaps.rowcount or 0))
+
+            expired_cams = conn.execute(
+                "SELECT id FROM cctv_cameras WHERE updated_at < ?",
+                (cctv_cutoff,),
+            ).fetchall()
+            delete_params = [
+                (row["id"], cctv_cutoff)
+                for row in expired_cams
+                if str(row["id"]) not in curated_ids
+            ]
+            cctv_deleted = 0
+            if delete_params:
+                cur_cctv = conn.executemany(
+                    "DELETE FROM cctv_cameras WHERE id = ? AND updated_at < ?",
+                    delete_params,
+                )
+                cctv_deleted = max(0, int(cur_cctv.rowcount or 0))
+
+            conn.execute("PRAGMA optimize;")
+
+    return {
+        "scans_deleted": scans_deleted,
+        "snapshots_deleted": snapshots_deleted,
+        "cctv_deleted": cctv_deleted,
+    }
+
+
 def get_data_summary() -> Dict[str, Any]:
     """Return DB stats, average scan error, and latest snapshot counts per layer."""
+    db_path = resolve_db_path()
     with _DB_LOCK:
         with closing(_connect()) as conn:
             scan_count, avg_err = conn.execute(
@@ -503,8 +804,8 @@ def get_data_summary() -> Dict[str, Any]:
             ).fetchall()
 
     return {
-        "db_path": str(DB_PATH),
-        "db_exists": DB_PATH.exists(),
+        "db_path": str(db_path),
+        "db_exists": db_path.exists(),
         "total_scans": int(scan_count or 0),
         "countries_count": int(countries_count or 0),
         "avg_error_km": round(float(avg_err), 2) if avg_err is not None else None,
@@ -1165,6 +1466,10 @@ def refresh_all_snapshots() -> Dict[str, int]:
         items = fn()
         save_layer_snapshot(name, items)
         counts[name] = len(items)
+    try:
+        purge_expired_records()
+    except Exception:
+        logger.exception("purge_expired_records failed during refresh_all_snapshots")
     return counts
 
 

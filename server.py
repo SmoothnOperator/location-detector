@@ -81,12 +81,14 @@ from backend_data import (
     get_countries,
     get_country_detail,
     get_data_summary,
+    get_db_encryption_status,
     get_latest_snapshot,
     get_live_news,
     get_maritime,
     get_nearest_cctv_camera,
     get_weather_grid,
     list_scans,
+    purge_expired_records,
     query_scans,
     record_scan,
     refresh_all_snapshots,
@@ -193,6 +195,10 @@ def _bg_refresh_loop(interval_s: int) -> None:
     while not _STOP_EVENT.is_set():
         try:
             refresh_all_snapshots()
+        except Exception:
+            pass
+        try:
+            purge_expired_records()
         except Exception:
             pass
         if time.time() - last_cctv_sync >= _CCTV_SYNC_INTERVAL_S:
@@ -374,6 +380,8 @@ def health():
     return {
         "status": "ok",
         "version": "2.0.0",
+        "env": load_security_config().env,
+        "db_encryption": get_db_encryption_status(),
         "device": "cuda" if cuda_ok else "cpu",
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
@@ -606,6 +614,19 @@ def delete_scans():
     """Clear all saved scan history from SQLite."""
     deleted = clear_scans()
     return {"status": "ok", "deleted": deleted}
+
+
+@api_router.post(
+    "/api/admin/purge",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/data/refresh")),
+        Depends(require_role("admin")),
+    ],
+)
+def admin_purge():
+    """Purge expired scans, layer snapshots, and stale non-curated CCTV entries."""
+    counts = purge_expired_records()
+    return {"status": "ok", "purged": counts}
 
 
 @api_router.get(
