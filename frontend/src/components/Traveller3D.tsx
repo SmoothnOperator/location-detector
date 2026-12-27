@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as THREE from "three";
 import {
   Compass,
+  Eye,
   Footprints,
   Navigation,
   TrainFront,
@@ -33,6 +34,7 @@ import { createLiveTrafficSystem, type LiveTrafficSystem } from "@/lib/traveller
 import { ProgressiveTiles3DLayer, getEnvGoogle3DTilesUrl } from "@/lib/traveller/tiles3dLoader";
 import { TerrainSampler } from "@/lib/traveller/terrain";
 import TravellerHudOverlay from "@/components/TravellerHudOverlay";
+import TravellerStreetView from "@/components/TravellerStreetView";
 import {
   TRAVELLER_DESTINATIONS,
   type BandwidthProfile,
@@ -42,6 +44,7 @@ import {
   type TravellerMode,
   type TravellerPresetCandidate,
   type TravellerTelemetry,
+  type TravellerViewMode,
   type TravellerVisualStyle,
 } from "@/lib/traveller/types";
 
@@ -192,6 +195,8 @@ export default function Traveller3D({
     approxTimezoneFromLon(initialLon)
   );
   const [mode, setMode] = useState<TravellerMode>("drone");
+  const [viewMode, setViewMode] = useState<TravellerViewMode>("3d");
+  const [streetAnchor, setStreetAnchor] = useState<{ lat: number; lon: number; headingDeg: number } | null>(null);
   const [visualStyle, setVisualStyle] = useState<TravellerVisualStyle>("scan");
   const [bandwidthProfile, setBandwidthProfile] = useState<BandwidthProfile>("auto");
   const [showDestinations, setShowDestinations] = useState(false);
@@ -606,6 +611,16 @@ export default function Traveller3D({
         className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
       />
 
+      {/* Synced 360° Street-Level Panorama Viewer (Phase 3) */}
+      {viewMode === "streetview" && streetAnchor && (
+        <TravellerStreetView
+          lat={streetAnchor.lat}
+          lon={streetAnchor.lon}
+          initialHeadingDeg={streetAnchor.headingDeg}
+          onExitTo3D={() => setViewMode("3d")}
+        />
+      )}
+
       {/* Sci-Fi Tactical HUD Overlay (reticle, altitude ladder, candidates, touch pad) */}
       <TravellerHudOverlay
         telemetry={telemetry}
@@ -678,6 +693,29 @@ export default function Traveller3D({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              const ctrl = controllerRef.current;
+              const geo = ctrl
+                ? enuToLatLon(ctrl.position.x, ctrl.position.z, originRef.current)
+                : originRef.current;
+              setStreetAnchor({
+                lat: geo.lat,
+                lon: geo.lon,
+                headingDeg: ctrl?.getHeadingDeg() ?? 0,
+              });
+              setViewMode("streetview");
+            }}
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider transition ${
+              viewMode === "streetview"
+                ? "bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/50"
+                : "text-zinc-300 hover:bg-emerald-500/15 hover:text-emerald-200"
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            360°
+          </button>
           <span className="mx-0.5 h-4 w-px bg-white/10" aria-hidden="true" />
           <Layers className="ml-1 h-3 w-3 text-zinc-500" />
           {STYLE_LABELS.map((s) => (
