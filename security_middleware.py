@@ -159,7 +159,17 @@ HTTP_CONTENT_SECURITY_POLICY: str = "; ".join(
         "https://tie.digitraffic.fi "
         "https://traffic.ottawa.ca "
         "https://trafficcam.calgary.ca "
-        "https://weathercam.digitraffic.fi",
+        "https://weathercam.digitraffic.fi "
+        "https://overpass-api.de "
+        "https://overpass.kumi.systems "
+        "https://overpass.private.coffee "
+        "https://s3.amazonaws.com "
+        "https://assets.cms.plateau.re.mlit.go.jp "
+        "https://tile.googleapis.com "
+        "https://api.panoramax.xyz "
+        "https://panoramax.openstreetmap.fr "
+        "https://panoramax.ign.fr "
+        "https://graph.mapillary.com",
     )
 )
 
