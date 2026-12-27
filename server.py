@@ -49,6 +49,7 @@ from security_middleware import (
     SecurityConfig,
     SweepQueryParams,
     VerifyImageryParams,
+    fetch_image_bytes_safe,
     get_client_ip,
     install_error_handlers,
     load_security_config,
@@ -56,8 +57,10 @@ from security_middleware import (
     sanitize_error_detail,
     validate_country_code,
     validate_domain_or_ip,
+    validate_image_bytes,
     validate_layer_name,
     validate_optional_coords,
+    validate_public_url,
     validate_region,
     validate_top_k,
 )
@@ -233,41 +236,15 @@ def check_rate_limit(client_ip: str) -> None:
 
 
 def validate_public_image_url(raw_url: str) -> str:
-    """Block non-HTTP(S) schemes and private/loopback/link-local hosts (SSRF guard)."""
-    cleaned = raw_url.strip()
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https"):
-        raise HTTPException(status_code=400, detail="Only http:// or https:// URLs are allowed")
-    host = parsed.hostname
-    if not host:
-        raise HTTPException(status_code=400, detail="Invalid image URL host")
-    if host.lower() in ("localhost", "0.0.0.0"):
-        raise HTTPException(status_code=400, detail="Localhost URLs are not allowed")
-
+    """Block non-HTTP(S) schemes, credentials, internal hosts, and forbidden IPs (SSRF guard)."""
     try:
-        addr_infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        raise HTTPException(status_code=400, detail="Could not resolve image URL host") from exc
-
-    for info in addr_infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="URLs pointing to private or local IP addresses are blocked",
-            )
-    return cleaned
+        cleaned, _ips = validate_public_url(raw_url)
+        return cleaned
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=sanitize_error_detail(exc, "Invalid or forbidden image URL"),
+        ) from exc
 
 
 def validate_image_file(image_path: Path) -> None:
@@ -859,8 +836,9 @@ async def _prepare_uploaded_image(
     if file is None and not image_url:
         raise HTTPException(status_code=400, detail="Provide an image file or image_url")
 
+    fmt_suffixes = {"jpeg": ".jpg", "png": ".png", "webp": ".webp"}
+
     if file is not None:
-        suffix = Path(file.filename or "upload.jpg").suffix or ".jpg"
         content = await file.read(MAX_UPLOAD_BYTES + 1)
         if not content:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
@@ -868,31 +846,30 @@ async def _prepare_uploaded_image(
             raise HTTPException(
                 status_code=413, detail="Image exceeds 10 MB upload limit"
             )
+        raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
+        ct_to_check = None if (not raw_ct or raw_ct == "application/octet-stream") else raw_ct
+        try:
+            detected_fmt = validate_image_bytes(content, content_type=ct_to_check)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=sanitize_error_detail(
+                    exc, "Uploaded file must be a valid JPEG, PNG, or WEBP image"
+                ),
+            ) from exc
+        suffix = fmt_suffixes.get(detected_fmt, ".jpg")
         source_name = file.filename or "upload"
     else:
         if not image_url:
             raise HTTPException(status_code=400, detail="Provide an image file or image_url")
-        safe_url = validate_public_image_url(image_url)
-        suffix = ".jpg"
-        def _download_image(url: str) -> bytes:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "LocationDetectorHUD/2.0"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return resp.read(MAX_UPLOAD_BYTES + 1)
-
-        content = await request_guard.run_bounded(
-            _download_image,
-            safe_url,
-            timeout_s=min(15.0, _INITIAL_SECURITY_CONFIG.request_timeout_s),
+        content, detected_fmt, _final_url = await request_guard.run_bounded(
+            fetch_image_bytes_safe,
+            image_url,
+            max_bytes=MAX_UPLOAD_BYTES,
+            max_redirects=5,
+            timeout_s=10.0,
         )
-        if not content:
-            raise HTTPException(status_code=400, detail="Downloaded image is empty")
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413, detail="Remote image exceeds 10 MB limit"
-            )
+        suffix = fmt_suffixes.get(detected_fmt, ".jpg")
         source_name = image_url
 
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:

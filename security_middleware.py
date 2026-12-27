@@ -44,13 +44,16 @@ import logging
 import math
 import os
 import re
+import socket
 import threading
 import time
+import urllib.parse
 import uuid
 import weakref
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Literal, Optional, Tuple, Union
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -152,6 +155,53 @@ _ROLE_RANK: Dict[str, int] = {
     "viewer": 1,
     "admin": 2,
 }
+
+# ---------------------------------------------------------------------------
+# SSRF, Image Magic-Byte & Outbound Fetch Constants
+# ---------------------------------------------------------------------------
+
+BLOCKED_HOST_SUFFIXES: Tuple[str, ...] = (
+    ".local",
+    ".internal",
+    ".localhost",
+    ".corp",
+    ".lan",
+    ".home.arpa",
+    ".svc",
+    ".cluster.local",
+    ".invalid",
+    ".test",
+)
+
+BLOCKED_EXACT_HOSTS: FrozenSet[str] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "0.0.0.0",
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data",
+    }
+)
+
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_METADATA_IPS: FrozenSet[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]] = frozenset(
+    {
+        ipaddress.ip_address("169.254.169.254"),
+        ipaddress.ip_address("169.254.170.2"),
+        ipaddress.ip_address("fd00:ec2::254"),
+    }
+)
+
+_ALLOWED_IMAGE_MIMES: Dict[str, str] = {
+    "image/jpeg": "jpeg",
+    "image/jpg": "jpeg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+
+_REDIRECT_STATUS_CODES: FrozenSet[int] = frozenset({301, 302, 303, 307, 308})
 
 
 # ---------------------------------------------------------------------------
@@ -1178,10 +1228,348 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(Exception, _unhandled_exception_handler)
 
 
+# ---------------------------------------------------------------------------
+# 11-13, 16-17. SSRF Guards, Image Magic-Byte Validation & Bounded Fetching
+# ---------------------------------------------------------------------------
+
+
+def is_forbidden_ip(
+    ip_obj: Union[ipaddress.IPv4Address, ipaddress.IPv6Address, str],
+) -> bool:
+    """Return True if an IP is private, loopback, link-local, metadata, CGNAT, or mapped-forbidden.
+
+    Unwraps IPv6-mapped IPv4 (`::ffff:127.0.0.1`), 6to4, Teredo, and NAT64 prefixes
+    before evaluating the embedded IPv4 address.
+    """
+    if isinstance(ip_obj, str):
+        cleaned = ip_obj.strip().strip("[]").split("%", 1)[0]
+        try:
+            addr = ipaddress.ip_address(cleaned)
+        except ValueError:
+            return True
+    else:
+        addr = ip_obj
+
+    if addr in _METADATA_IPS:
+        return True
+
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None and is_forbidden_ip(addr.ipv4_mapped):
+            return True
+        if addr.sixtofour is not None and is_forbidden_ip(addr.sixtofour):
+            return True
+        if addr.teredo is not None:
+            server_ip, client_ip = addr.teredo
+            if is_forbidden_ip(server_ip) or is_forbidden_ip(client_ip):
+                return True
+        if addr in _NAT64_WELL_KNOWN:
+            embedded_v4 = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            if is_forbidden_ip(embedded_v4):
+                return True
+
+    if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NETWORK:
+        return True
+
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _is_blocked_hostname(host: str) -> bool:
+    norm = host.strip().lower().rstrip(".")
+    if not norm:
+        return True
+    if norm in BLOCKED_EXACT_HOSTS:
+        return True
+    return norm.endswith(BLOCKED_HOST_SUFFIXES)
+
+
+def detect_image_type(data: bytes) -> Optional[str]:
+    """Detect supported raster image type (`jpeg`, `png`, `webp`) via magic bytes."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return None
+    head = bytes(data[:16])
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _normalize_content_type(content_type: str) -> str:
+    return content_type.split(";", 1)[0].strip().lower()
+
+
+def validate_image_bytes(
+    data: bytes,
+    content_type: Optional[str] = None,
+) -> str:
+    """Verify bytes match JPEG/PNG/WEBP magic bytes and (if given) a matching MIME header."""
+    detected = detect_image_type(data)
+    if detected is None:
+        raise ValueError(
+            "Unsupported or invalid image format (only JPEG, PNG, and WEBP are allowed)"
+        )
+    if content_type is not None and content_type.strip():
+        mime = _normalize_content_type(content_type)
+        expected = _ALLOWED_IMAGE_MIMES.get(mime)
+        if expected is None:
+            raise ValueError(f"Disallowed image Content-Type: {mime!r}")
+        if expected != detected:
+            raise ValueError(
+                f"Image Content-Type ({mime}) does not match detected format ({detected})"
+            )
+    return detected
+
+
+def validate_public_url(
+    raw_url: str,
+    *,
+    allowed_schemes: Tuple[str, ...] = ("http", "https"),
+    max_redirects: int = 5,
+) -> Tuple[str, List[str]]:
+    """Validate URL scheme, credentials, hostname blocklist, and all DNS-resolved IPs.
+
+    Raises `ValueError` on any violation. Returns `(cleaned_url, validated_ips)`.
+    """
+    if max_redirects < 0:
+        raise ValueError("max_redirects must be non-negative")
+    if not isinstance(raw_url, str):
+        raise ValueError("URL must be a string")
+
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise ValueError("URL must not be empty")
+    if any(ch.isspace() for ch in cleaned) or _CONTROL_CHAR_RE.search(cleaned):
+        raise ValueError("URL must not contain whitespace or control characters")
+
+    parsed = urllib.parse.urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    allowed = {s.lower() for s in allowed_schemes}
+    if scheme not in allowed:
+        schemes_label = ", ".join(sorted(allowed))
+        raise ValueError(f"Only {schemes_label} URL schemes are allowed")
+
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise ValueError("Embedded credentials in URLs are not allowed")
+
+    host = parsed.hostname
+    if not host:
+        raise ValueError("Invalid URL host")
+
+    host_norm = host.strip().lower().rstrip(".")
+    if _is_blocked_hostname(host_norm):
+        raise ValueError("Target host is blocked by egress policy")
+
+    # Direct IP literal check (handles IPv4, IPv6, and IPv6-mapped IPv4)
+    try:
+        literal_ip = ipaddress.ip_address(host_norm.split("%", 1)[0])
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if is_forbidden_ip(literal_ip):
+            raise ValueError(
+                "URLs pointing to private, loopback, link-local, or metadata IP addresses are blocked"
+            )
+        return cleaned, [str(literal_ip)]
+
+    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        addr_infos = socket.getaddrinfo(host_norm, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("Could not resolve URL host") from exc
+
+    validated_ips: List[str] = []
+    for info in addr_infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise ValueError("Host resolved to an invalid IP address") from exc
+        if is_forbidden_ip(ip_obj):
+            raise ValueError(
+                "URLs pointing to private, loopback, link-local, or metadata IP addresses are blocked"
+            )
+        ip_str = str(ip_obj)
+        if ip_str not in validated_ips:
+            validated_ips.append(ip_str)
+
+    if not validated_ips:
+        raise ValueError("Could not resolve URL host")
+
+    return cleaned, validated_ips
+
+
+def _check_content_length_cap(headers: httpx.Headers, max_bytes: int) -> None:
+    raw_len = headers.get("content-length")
+    if raw_len is None:
+        return
+    try:
+        length = int(raw_len.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid remote Content-Length header") from exc
+    if length < 0:
+        raise HTTPException(status_code=400, detail="Invalid remote Content-Length header")
+    if length > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Remote image exceeds {max_bytes} byte limit",
+        )
+
+
+def read_bounded_response_bytes(resp: httpx.Response, max_bytes: int) -> bytes:
+    """Synchronously read up to `max_bytes` from an `httpx.Response`, aborting with HTTP 413."""
+    _check_content_length_cap(resp.headers, max_bytes)
+    buf = bytearray()
+    for chunk in resp.iter_bytes():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Remote image exceeds {max_bytes} byte limit",
+            )
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+async def aread_bounded_response_bytes(resp: httpx.Response, max_bytes: int) -> bytes:
+    """Asynchronously stream up to `max_bytes` from an `httpx.Response`, aborting with HTTP 413."""
+    _check_content_length_cap(resp.headers, max_bytes)
+    buf = bytearray()
+    async for chunk in resp.aiter_bytes():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Remote image exceeds {max_bytes} byte limit",
+            )
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+async def fetch_image_bytes_safe(
+    raw_url: str,
+    *,
+    max_bytes: int = 10 * 1024 * 1024,
+    max_redirects: int = 5,
+    timeout_s: float = 10.0,
+    allowed_schemes: Tuple[str, ...] = ("http", "https"),
+    proxy: Optional[str] = None,
+    transport: Optional[httpx.AsyncBaseTransport] = None,
+) -> Tuple[bytes, str, str]:
+    """Fetch a remote image safely with per-hop SSRF checks, streaming cap, and magic-byte validation.
+
+    Returns `(image_bytes, detected_format, final_url)`.
+    Raises `HTTPException(400)` for blocked/invalid URLs, redirects, or non-image content,
+    and `HTTPException(413)` if `Content-Length` or streamed bytes exceed `max_bytes`.
+    """
+    try:
+        current_url, _ips = validate_public_url(
+            raw_url,
+            allowed_schemes=allowed_schemes,
+            max_redirects=max_redirects,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if transport is not None and proxy is None:
+        effective_proxy: Optional[str] = None
+    else:
+        effective_proxy = (
+            proxy if proxy is not None else (os.getenv("OUTBOUND_PROXY_URL", "").strip() or None)
+        )
+
+    client_kwargs: Dict[str, Any] = {
+        "follow_redirects": False,
+        "timeout": timeout_s,
+        "headers": {"User-Agent": "LocationDetectorHUD/2.0"},
+    }
+    if effective_proxy is not None:
+        client_kwargs["proxy"] = effective_proxy
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        for hop in range(max_redirects + 1):
+            try:
+                async with client.stream("GET", current_url) as resp:
+                    if resp.status_code in _REDIRECT_STATUS_CODES:
+                        if hop >= max_redirects:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Too many redirects (maximum {max_redirects})",
+                            )
+                        location = resp.headers.get("location", "").strip()
+                        if not location:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="Redirect response missing Location header",
+                            )
+                        next_url = urllib.parse.urljoin(current_url, location)
+                        try:
+                            current_url, _next_ips = validate_public_url(
+                                next_url,
+                                allowed_schemes=allowed_schemes,
+                                max_redirects=max_redirects,
+                            )
+                        except ValueError as exc:
+                            raise HTTPException(status_code=400, detail=str(exc)) from exc
+                        continue
+
+                    if not (200 <= resp.status_code < 300):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Remote image request failed (HTTP {resp.status_code})",
+                        )
+
+                    raw_ct = resp.headers.get("content-type", "").strip()
+                    if raw_ct:
+                        mime = _normalize_content_type(raw_ct)
+                        if mime not in _ALLOWED_IMAGE_MIMES:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Disallowed remote Content-Type: {mime!r}",
+                            )
+
+                    content = await aread_bounded_response_bytes(resp, max_bytes)
+                    if not content:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Downloaded image is empty",
+                        )
+                    try:
+                        detected = validate_image_bytes(content, content_type=raw_ct or None)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+                    return content, detected, current_url
+            except HTTPException:
+                raise
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Failed to fetch remote image",
+                ) from exc
+
+    raise HTTPException(status_code=400, detail="Too many redirects")
+
+
 __all__ = [
     "ALLOWED_CORS_HEADERS",
     "ALLOWED_CORS_METHODS",
     "ALLOWED_LAYER_NAMES",
+    "BLOCKED_EXACT_HOSTS",
+    "BLOCKED_HOST_SUFFIXES",
     "DEFAULT_ALLOWED_HOSTS",
     "DEFAULT_API_BODY_LIMIT",
     "DEFAULT_BODY_LIMITS",
@@ -1200,17 +1588,24 @@ __all__ = [
     "SecurityHeadersMiddleware",
     "SweepQueryParams",
     "VerifyImageryParams",
+    "aread_bounded_response_bytes",
     "authenticate_request",
     "create_hs256_jwt",
+    "detect_image_type",
+    "fetch_image_bytes_safe",
     "get_client_ip",
     "install_error_handlers",
+    "is_forbidden_ip",
     "load_security_config",
+    "read_bounded_response_bytes",
     "require_role",
     "sanitize_error_detail",
     "validate_country_code",
     "validate_domain_or_ip",
+    "validate_image_bytes",
     "validate_layer_name",
     "validate_optional_coords",
+    "validate_public_url",
     "validate_region",
     "validate_top_k",
     "verify_hs256_jwt",

@@ -1,7 +1,9 @@
 """Cyber-OSINT reconnaissance module (DNS, WHOIS, IP/ASN geolocation, URLhaus check).
 
-Strict SSRF protection rejects private, loopback, link-local, multicast,
-reserved, and unspecified IP targets before performing any outbound query.
+Strict SSRF protection rejects private, loopback, link-local, CGNAT, cloud
+metadata, IPv6-mapped IPv4, 6to4, Teredo, multicast, reserved, and unspecified
+IP targets as well as disallowed URL schemes, embedded credentials, and blocked
+internal/configured domain suffixes before performing any outbound query.
 Optional dependencies (`dnspython`, `python-whois`) degrade gracefully when
 not installed so the core server remains lightweight.
 """
@@ -17,21 +19,149 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
+from security_middleware import (
+    BLOCKED_EXACT_HOSTS,
+    BLOCKED_HOST_SUFFIXES,
+    is_forbidden_ip,
+)
+
 
 _DOMAIN_RE = re.compile(
     r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$"
 )
+_ALLOWED_SCHEMES = frozenset({"http", "https"})
+_BLOCKED_SCHEME_PREFIXES = (
+    "data:",
+    "javascript:",
+    "vbscript:",
+    "file:",
+    "ftp:",
+    "gopher:",
+    "dict:",
+    "ldap:",
+    "ldaps:",
+    "jar:",
+    "blob:",
+    "about:",
+    "mailto:",
+)
+_MAX_OUTBOUND_JSON_BYTES = 65536  # 64 KB cap for outbound OSINT JSON responses
+
+# Backwards-compatible alias for any callers referencing the private helper name.
+_is_forbidden_ip = is_forbidden_ip
 
 
-def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    )
+def _parse_domain_list_env(name: str) -> List[str]:
+    """Read a comma-separated domain allowlist/blocklist from environment."""
+    raw = os.getenv(name, "")
+    domains: List[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip().lower().strip(".")
+        if cleaned:
+            domains.append(cleaned)
+    return domains
+
+
+def _matches_domain(host: str, domain: str) -> bool:
+    """Return True if host equals domain or is a subdomain of domain."""
+    return host == domain or host.endswith("." + domain)
+
+
+def _enforce_domain_policy(host: str, *, is_ip: bool = False) -> None:
+    """Enforce static blocked hosts/suffixes plus env-based recon allow/block lists."""
+    normalized = host.strip().lower().rstrip(".")
+    if not normalized:
+        raise ValueError("Invalid target host")
+
+    if normalized in BLOCKED_EXACT_HOSTS:
+        raise ValueError(f"Target host '{normalized}' is blocked")
+    if any(normalized.endswith(suffix) for suffix in BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f"Target host '{normalized}' uses a blocked internal suffix")
+
+    blocked_domains = _parse_domain_list_env("RECON_BLOCKED_DOMAINS")
+    if any(_matches_domain(normalized, d) for d in blocked_domains):
+        raise ValueError(f"Target '{normalized}' is blocked by RECON_BLOCKED_DOMAINS")
+
+    allowed_domains = _parse_domain_list_env("RECON_ALLOWED_DOMAINS")
+    if allowed_domains:
+        if is_ip:
+            if normalized not in allowed_domains:
+                raise ValueError(
+                    f"Target IP '{normalized}' is not permitted by RECON_ALLOWED_DOMAINS"
+                )
+        elif not any(_matches_domain(normalized, d) for d in allowed_domains):
+            raise ValueError(
+                f"Target domain '{normalized}' is not permitted by RECON_ALLOWED_DOMAINS"
+            )
+
+
+def _extract_and_validate_host(raw_target: str) -> str:
+    """Parse raw target string, rejecting bad schemes, credentials, and control chars."""
+    cleaned = (raw_target or "").strip()
+    if not cleaned:
+        raise ValueError("Target domain or IP address is required")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in cleaned):
+        raise ValueError("Target must not contain whitespace or control characters")
+
+    lowered = cleaned.lower()
+    if "://" in cleaned:
+        parsed = urllib.parse.urlparse(cleaned)
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in _ALLOWED_SCHEMES:
+            raise ValueError(f"Unsupported URL scheme '{scheme}': only http and https are allowed")
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise ValueError("Embedded credentials in URLs are blocked")
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        return host
+
+    # Reject scheme-like prefixes without '://' (e.g., data:, javascript:, file:)
+    if lowered.startswith(_BLOCKED_SCHEME_PREFIXES):
+        scheme_prefix = lowered.split(":", 1)[0]
+        raise ValueError(f"Unsupported URL scheme '{scheme_prefix}': only http and https are allowed")
+
+    authority = cleaned.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
+    if "@" in authority:
+        raise ValueError("Embedded credentials in targets are blocked")
+
+    # Bracketed IPv6 literal with optional :port, e.g. [::1] or [::ffff:127.0.0.1]:8080
+    if authority.startswith("["):
+        end_bracket = authority.find("]")
+        if end_bracket == -1:
+            raise ValueError(f"Invalid IPv6 target: '{authority}'")
+        host = authority[1:end_bracket].strip().lower()
+        rest = authority[end_bracket + 1 :]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            raise ValueError(f"Invalid port syntax in target: '{authority}'")
+        return host
+
+    host = authority.lower().rstrip(".")
+    if ":" in host:
+        # Preserve bare IPv6 literals (e.g. ::1, ::ffff:127.0.0.1, 2001:db8::1)
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            candidate_host, candidate_port = host.rsplit(":", 1)
+            if candidate_port.isdigit():
+                host = candidate_host.rstrip(".")
+            else:
+                raise ValueError(
+                    f"Unsupported URL scheme or invalid host format: '{cleaned}'"
+                )
+
+    return host
+
+
+def _validate_resolved_ip(ip_str: str, context: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Parse an IP string and reject any forbidden/private/mapped address."""
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError as exc:
+        raise ValueError(f"Invalid resolved IP address '{ip_str}' for {context}") from exc
+    if is_forbidden_ip(ip_obj):
+        raise ValueError(
+            f"Target '{context}' resolves to a private or reserved IP address and is blocked"
+        )
+    return ip_obj
 
 
 def sanitize_recon_target(
@@ -39,44 +169,36 @@ def sanitize_recon_target(
     ip_validator: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Validate and classify a domain or public IP target; raise ValueError if blocked."""
-    cleaned = (raw_target or "").strip()
-    if not cleaned:
-        raise ValueError("Target domain or IP address is required")
-
-    # Strip scheme/path if user pasted a URL
-    if "://" in cleaned:
-        parsed = urllib.parse.urlparse(cleaned)
-        host = (parsed.hostname or "").strip().lower()
-    else:
-        host = cleaned.split("/", 1)[0].split("?", 1)[0].strip().lower()
-        if ":" in host and not host.startswith("["):
-            # Handle host:port for IPv4 or domains
-            try:
-                ipaddress.ip_address(host)
-            except ValueError:
-                host = host.rsplit(":", 1)[0]
-
+    host = _extract_and_validate_host(raw_target)
     if not host:
         raise ValueError("Invalid target host")
-    if host in ("localhost", "localhost.localdomain", "0.0.0.0"):
-        raise ValueError("Localhost targets are blocked")
 
-    # Check if literal IP address
+    # Enforce static blocked hosts/suffixes before DNS or IP checks
+    if host in BLOCKED_EXACT_HOSTS:
+        raise ValueError("Localhost and internal metadata targets are blocked")
+    if any(host.endswith(suffix) for suffix in BLOCKED_HOST_SUFFIXES):
+        raise ValueError(f"Target host '{host}' uses a blocked internal suffix")
+
+    # Check if literal IP address (handles IPv4, IPv6, IPv6-mapped IPv4, etc.)
     try:
         ip_obj = ipaddress.ip_address(host)
-        if _is_forbidden_ip(ip_obj):
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if is_forbidden_ip(ip_obj):
             raise ValueError("Private, loopback, or reserved IP addresses are blocked")
+        _enforce_domain_policy(str(ip_obj), is_ip=True)
         if ip_validator is not None:
             ip_validator(str(ip_obj))
         return {"host": str(ip_obj), "target_type": "ip", "resolved_ip": str(ip_obj)}
-    except ValueError as exc:
-        if "blocked" in str(exc).lower():
-            raise
 
     if not _DOMAIN_RE.fullmatch(host):
         raise ValueError(f"Invalid domain or IP address: '{host}'")
 
-    # Resolve domain and reject any private/loopback DNS result (SSRF protection)
+    _enforce_domain_policy(host, is_ip=False)
+
+    # Resolve domain and reject any private/loopback/mapped DNS result (SSRF protection)
     resolved_ips: List[str] = []
     try:
         addr_infos = socket.getaddrinfo(host, None)
@@ -86,10 +208,12 @@ def sanitize_recon_target(
                 ip_obj = ipaddress.ip_address(ip_str)
             except ValueError:
                 continue
-            if _is_forbidden_ip(ip_obj):
+            if is_forbidden_ip(ip_obj):
                 raise ValueError(
                     f"Target '{host}' resolves to a private or reserved IP address and is blocked"
                 )
+            if ip_validator is not None:
+                ip_validator(str(ip_obj))
             if ip_str not in resolved_ips:
                 resolved_ips.append(ip_str)
     except ValueError:
@@ -103,6 +227,42 @@ def sanitize_recon_target(
         "resolved_ip": resolved_ips[0] if resolved_ips else None,
         "resolved_ips": resolved_ips,
     }
+
+
+def _open_outbound_url(req: urllib.request.Request, timeout: float = 5.0):
+    """Open an outbound HTTP/HTTPS request, honoring optional OUTBOUND_PROXY_URL."""
+    proxy_url = os.getenv("OUTBOUND_PROXY_URL", "").strip()
+    if proxy_url:
+        handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        opener = urllib.request.build_opener(handler)
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _read_bounded_json(
+    req: urllib.request.Request,
+    *,
+    timeout: float = 5.0,
+    max_bytes: int = _MAX_OUTBOUND_JSON_BYTES,
+) -> Dict[str, Any]:
+    """Fetch an outbound JSON document enforcing a hard byte cap."""
+    with _open_outbound_url(req, timeout=timeout) as resp:
+        headers = getattr(resp, "headers", None)
+        if headers is not None:
+            raw_len = headers.get("Content-Length")
+            if raw_len:
+                try:
+                    if int(raw_len) > max_bytes:
+                        raise ValueError(
+                            f"Outbound JSON response exceeds {max_bytes} byte limit"
+                        )
+                except ValueError as exc:
+                    if "exceeds" in str(exc):
+                        raise
+        raw_bytes = resp.read(max_bytes + 1)
+        if len(raw_bytes) > max_bytes:
+            raise ValueError(f"Outbound JSON response exceeds {max_bytes} byte limit")
+    return json.loads(raw_bytes.decode("utf-8"))
 
 
 def lookup_dns_records(domain: str) -> Dict[str, List[str]]:
@@ -166,13 +326,13 @@ def lookup_ip_geo(ip_or_host: str) -> Optional[Dict[str, Any]]:
     """Fetch ASN & geolocation via ipinfo.io (if IPINFO_TOKEN set) or ip-api.com."""
     if not ip_or_host:
         return None
+    safe_target = urllib.parse.quote(ip_or_host, safe="")
     token = os.getenv("IPINFO_TOKEN", "").strip()
     if token:
         try:
-            url = f"https://ipinfo.io/{urllib.parse.quote(ip_or_host)}/json?token={urllib.parse.quote(token)}"
+            url = f"https://ipinfo.io/{safe_target}/json?token={urllib.parse.quote(token, safe='')}"
             req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
+            raw = _read_bounded_json(req, timeout=5.0)
             loc = str(raw.get("loc") or "").split(",")
             lat = float(loc[0]) if len(loc) == 2 else None
             lon = float(loc[1]) if len(loc) == 2 else None
@@ -192,12 +352,11 @@ def lookup_ip_geo(ip_or_host: str) -> Optional[Dict[str, Any]]:
 
     try:
         url = (
-            f"http://ip-api.com/json/{urllib.parse.quote(ip_or_host)}"
+            f"http://ip-api.com/json/{safe_target}"
             "?fields=status,message,country,countryCode,regionName,city,lat,lon,isp,org,as,query"
         )
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        raw = _read_bounded_json(req, timeout=5.0)
         if raw.get("status") != "success":
             return None
         return {
@@ -229,8 +388,7 @@ def check_urlhaus_threat(host: str) -> Dict[str, Any]:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        payload = _read_bounded_json(req, timeout=5.0)
         status = payload.get("query_status") or "unknown"
         url_count = int(payload.get("url_count") or 0)
         return {
@@ -262,6 +420,14 @@ def run_recon(target: str) -> Dict[str, Any]:
     resolved_ip = meta["resolved_ip"]
     if not resolved_ip and dns_records.get("A"):
         resolved_ip = dns_records["A"][0]
+    if not resolved_ip and dns_records.get("AAAA"):
+        resolved_ip = dns_records["AAAA"][0]
+
+    # Re-validate all DNS-resolved IPs (including IPv6/mapped) against SSRF rules
+    for ip_candidate in list(dns_records.get("A", [])) + list(dns_records.get("AAAA", [])):
+        _validate_resolved_ip(ip_candidate, host)
+    if resolved_ip:
+        _validate_resolved_ip(resolved_ip, host)
 
     geo = lookup_ip_geo(resolved_ip or host)
     whois_info = lookup_whois_info(host)
