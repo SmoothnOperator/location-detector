@@ -1014,22 +1014,36 @@ export default function MapLibreGlobe({
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
         }
+        map.setMinZoom(0.2);
         map.setMaxPitch(0);
         map.dragRotate.disable();
         map.touchPitch.disable();
-        map.jumpTo({
-          center: [safeLng, safeLat],
-          zoom: Math.max(1.0, safeZoom),
-          pitch: 0,
-          bearing: 0,
-        });
+        map.dragPan.enable();
+        if (safeZoom <= 2.4) {
+          map.fitBounds(
+            [
+              [-179, -60],
+              [179, 78],
+            ],
+            { padding: { top: 48, bottom: 88, left: 60, right: 60 }, animate: false }
+          );
+        } else {
+          map.jumpTo({
+            center: [safeLng, safeLat],
+            zoom: safeZoom,
+            pitch: 0,
+            bearing: 0,
+          });
+        }
       } else {
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
         }
+        map.setMinZoom(0.9);
         map.setMaxPitch(75);
         map.dragRotate.enable();
         map.touchPitch.enable();
+        map.dragPan.enable();
         map.jumpTo({
           center: [safeLng, safeLat],
           zoom: Math.max(1.5, safeZoom),
@@ -1764,7 +1778,8 @@ export default function MapLibreGlobe({
   const zoomStep = (delta: number) => {
     const map = mapRef.current;
     if (!map) return;
-    map.easeTo({ zoom: Math.max(0.9, Math.min(18, map.getZoom() + delta)), duration: 240 });
+    const minZ = map.getMinZoom();
+    map.easeTo({ zoom: Math.max(minZ, Math.min(18, map.getZoom() + delta)), duration: 240 });
   };
 
   return (
@@ -1902,7 +1917,19 @@ export default function MapLibreGlobe({
           <button
             type="button"
             onClick={() => {
-              mapRef.current?.flyTo({ center: WORLD_CENTER, zoom: WORLD_ZOOM, pitch: 0, bearing: 0 });
+              const map = mapRef.current;
+              if (!map) return;
+              if (mapMode === "2d") {
+                map.fitBounds(
+                  [
+                    [-179, -60],
+                    [179, 78],
+                  ],
+                  { padding: { top: 48, bottom: 88, left: 60, right: 60 }, duration: 450 }
+                );
+              } else {
+                map.flyTo({ center: WORLD_CENTER, zoom: WORLD_ZOOM, pitch: 0, bearing: 0 });
+              }
             }}
             className="flex h-9 w-9 items-center justify-center text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
             title="Reset globe view"
