@@ -1014,11 +1014,15 @@ export default function MapLibreGlobe({
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
         }
-        map.setMinZoom(0.2);
+        // Enable seamless 360° horizontal wrap-around scrolling in flat 2D mode
+        // so users can drag freely across the Pacific (Asia/NZ <-> Americas) without switching to 3D.
+        map.setRenderWorldCopies(true);
+        map.setMinZoom(1.0);
         map.setMaxPitch(0);
         map.dragRotate.disable();
         map.touchPitch.disable();
         map.dragPan.enable();
+        map.scrollZoom.enable();
         if (safeZoom <= 2.4) {
           map.fitBounds(
             [
@@ -1030,7 +1034,7 @@ export default function MapLibreGlobe({
         } else {
           map.jumpTo({
             center: [safeLng, safeLat],
-            zoom: safeZoom,
+            zoom: Math.max(1.0, safeZoom),
             pitch: 0,
             bearing: 0,
           });
@@ -1039,11 +1043,13 @@ export default function MapLibreGlobe({
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
         }
+        map.setRenderWorldCopies(false);
         map.setMinZoom(0.9);
         map.setMaxPitch(75);
         map.dragRotate.enable();
         map.touchPitch.enable();
         map.dragPan.enable();
+        map.scrollZoom.enable();
         map.jumpTo({
           center: [safeLng, safeLat],
           zoom: Math.max(1.5, safeZoom),
