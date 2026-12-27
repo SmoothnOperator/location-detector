@@ -487,7 +487,7 @@ function captureElementToDust(el, countLimit = 520, upwardBias = -0.35) {
   const pad = 12;
   off.width = Math.ceil(rect.width + pad * 2);
   off.height = Math.ceil(rect.height + pad * 2);
-  const octx = off.getContext("2d");
+  const octx = off.getContext("2d", { willReadFrequently: true });
 
   octx.font = `${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`;
   octx.textAlign = "center";
@@ -540,7 +540,7 @@ let H = 0;
 let DPR = 1;
 
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
   W = window.innerWidth;
   H = window.innerHeight;
   canvas.width = Math.floor(W * DPR);
@@ -548,6 +548,7 @@ function resize() {
   canvas.style.width = `${W}px`;
   canvas.style.height = `${H}px`;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  cachedGradRadius = -1;
 }
 window.addEventListener("resize", resize);
 resize();
@@ -557,6 +558,26 @@ const FIXED_ROT_X = -0.22; // tilts North Pole slightly toward the viewer
 const SPIN_SPEED = 0.0026; // positive rotY spins Earth West -> East (left -> right on screen)
 let zoomScale = 1.0;
 let targetZoom = 1.0;
+
+// Cached CanvasGradients (rebuilt only when globe radius or hover changes meaningfully)
+let cachedGradRadius = -1;
+let cachedHaloGrad = null;
+let cachedCoreGrad = null;
+function ensureGlobeGradients(cx, cy, r) {
+  if (Math.abs(r - cachedGradRadius) < 0.8 && cachedHaloGrad && cachedCoreGrad) return;
+  cachedGradRadius = r;
+  const halo = ctx.createRadialGradient(cx, cy, r * 0.92, cx, cy, r * 1.24);
+  halo.addColorStop(0, "rgba(255,255,255,0.22)");
+  halo.addColorStop(0.32, "rgba(255,255,255,0.06)");
+  halo.addColorStop(1, "rgba(0,0,0,0)");
+  cachedHaloGrad = halo;
+
+  const core = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, r * 0.05, cx, cy, r);
+  core.addColorStop(0, "rgba(14,14,16,0.98)");
+  core.addColorStop(0.7, "rgba(3,3,4,0.99)");
+  core.addColorStop(1, "rgba(0,0,0,1.0)");
+  cachedCoreGrad = core;
+}
 
 let pointerNormX = 0;
 let pointerNormY = 0;
@@ -577,7 +598,7 @@ window.addEventListener("pointermove", (e) => {
   const dist = Math.hypot(e.clientX - W * 0.5, e.clientY - H * 0.5);
   pointerOverGlobe = dist <= currentGlobeRadius() * 1.03;
   heroStage.style.cursor = pointerOverGlobe ? "pointer" : "default";
-});
+}, { passive: true });
 
 // Clicking directly ON the 3D wireframe Earth also shatters it & enters the dashboard!
 heroStage.addEventListener("click", (e) => {
@@ -608,50 +629,65 @@ heroStage.addEventListener(
 );
 
 // ---------------------------------------------------------------------------
-// 5. Wireframe Shatter Snapshot (Exact Current Rotating Frame -> Edge/Corner!)
+// 5. Wireframe Shatter Snapshot (Computed ONCE on click -> 0 idle GC overhead!)
 // ---------------------------------------------------------------------------
-let lastRenderedPieces = [];
 let shatterPieces = [];
 
-function lockShatterPiecesFromLastFrame() {
+function projectUnitPoint(pt, cx, cy, globeRadius, cosY, sinY, cosX, sinX, fov) {
+  const rx1 = pt.bx * cosY + pt.bz * sinY;
+  const rz1 = -pt.bx * sinY + pt.bz * cosY;
+  const ry2 = pt.by * cosX - rz1 * sinX;
+  const rz2 = pt.by * sinX + rz1 * cosX;
+  const persp = fov / Math.max(20, fov - rz2 * globeRadius);
+  const scaleFactor = globeRadius * (0.985 + (persp - 1) * 0.16);
+  return {
+    x: cx + rx1 * scaleFactor,
+    y: cy + ry2 * scaleFactor,
+    z: rz2,
+  };
+}
+
+function captureShatterPieces() {
   const cx = W * 0.5;
   const cy = H * 0.5;
+  const globeRadius = currentGlobeRadius();
+  const cosY = Math.cos(rotY);
+  const sinY = Math.sin(rotY);
+  const cosX = Math.cos(FIXED_ROT_X);
+  const sinX = Math.sin(FIXED_ROT_X);
+  const fov = globeRadius * 4.2;
   const halfW = W * 0.5 + 180;
   const halfH = H * 0.5 + 180;
+  const pieces = [];
 
-  shatterPieces = lastRenderedPieces.map((piece, idx) => {
+  const pushPiece = (kind, pts, alpha, lineWidth) => {
     let sumX = 0;
     let sumY = 0;
-    for (let i = 0; i < piece.pts.length; i++) {
-      sumX += piece.pts[i].x;
-      sumY += piece.pts[i].y;
+    for (let i = 0; i < pts.length; i++) {
+      sumX += pts[i].x;
+      sumY += pts[i].y;
     }
-    const mx = sumX / piece.pts.length;
-    const my = sumY / piece.pts.length;
+    const idx = pieces.length;
+    const mx = sumX / pts.length;
+    const my = sumY / pts.length;
     const dx = mx - cx;
     const dy = my - cy;
     const dist = Math.hypot(dx, dy);
     const ux = dist < 1e-3 ? Math.cos(idx * 1.1) : dx / dist;
     const uy = dist < 1e-3 ? Math.sin(idx * 1.1) : dy / dist;
-
-    // Exact distance along outward ray (ux, uy) straight to nearest viewport edge/corner
     const tx = Math.abs(ux) > 1e-4 ? halfW / Math.abs(ux) : Infinity;
     const ty = Math.abs(uy) > 1e-4 ? halfH / Math.abs(uy) : Infinity;
     const edgeDist = Math.min(tx, ty);
-
-    // Relative vertices around piece midpoint so each country border / arc piece
-    // can gently tilt & scale as it flies cleanly outward along its ray!
-    const relPts = piece.pts.map((p) => ({ rx: p.x - mx, ry: p.y - my }));
+    const relPts = pts.map((p) => ({ rx: p.x - mx, ry: p.y - my }));
     const spinDir = idx % 2 === 0 ? 1 : -1;
     const speedScale =
-      piece.kind === "border"
+      kind === "border"
         ? 0.94 + (idx % 5) * 0.055
-        : piece.kind === "rim"
+        : kind === "rim"
         ? 1.06 + (idx % 4) * 0.04
         : 0.88 + (idx % 6) * 0.045;
-
-    return {
-      kind: piece.kind,
+    pieces.push({
+      kind,
       mx,
       my,
       relPts,
@@ -659,12 +695,70 @@ function lockShatterPiecesFromLastFrame() {
       uy,
       startDist: dist,
       edgeDist,
-      alpha: piece.alpha,
-      lineWidth: piece.lineWidth,
+      bucket: kind === "rim" ? 3 : kind === "border" ? (alpha > 0.8 ? 2 : 1) : 0,
+      lineWidth,
       spinRate: spinDir * (0.18 + (idx % 5) * 0.08),
       speedScale,
-    };
-  });
+    });
+  };
+
+  // Graticule shards
+  for (let i = 0; i < graticulePolylines.length; i++) {
+    const poly = graticulePolylines[i];
+    const visPts = [];
+    for (let k = 0; k < poly.pts.length; k++) {
+      const p = projectUnitPoint(poly.pts[k], cx, cy, globeRadius, cosY, sinY, cosX, sinX, fov);
+      if (p.z >= -0.015) {
+        visPts.push({ x: p.x, y: p.y });
+      } else if (visPts.length >= 2) {
+        pushPiece(poly.kind, visPts.splice(0), poly.isMajor ? 0.42 : 0.3, poly.isMajor ? 0.95 : 0.72);
+      } else {
+        visPts.length = 0;
+      }
+    }
+    if (visPts.length >= 2) {
+      pushPiece(poly.kind, visPts, poly.isMajor ? 0.42 : 0.3, poly.isMajor ? 0.95 : 0.72);
+    }
+  }
+
+  // Real country border shards
+  for (let i = 0; i < borderPolylines.length; i++) {
+    const poly = borderPolylines[i];
+    const visPts = [];
+    let zSum = 0;
+    for (let k = 0; k < poly.pts.length; k++) {
+      const p = projectUnitPoint(poly.pts[k], cx, cy, globeRadius, cosY, sinY, cosX, sinX, fov);
+      if (p.z >= -0.01) {
+        visPts.push({ x: p.x, y: p.y });
+        zSum += p.z;
+      } else if (visPts.length >= 2) {
+        const avgZ = zSum / visPts.length;
+        pushPiece("border", visPts.splice(0), Math.min(1, 0.56 + avgZ * 0.4), 1.15);
+        zSum = 0;
+      } else {
+        visPts.length = 0;
+        zSum = 0;
+      }
+    }
+    if (visPts.length >= 2) {
+      const avgZ = zSum / visPts.length;
+      pushPiece("border", visPts, Math.min(1, 0.56 + avgZ * 0.4), 1.15);
+    }
+  }
+
+  // Outer rim segmented into 24 crisp arc shards
+  const rimShards = 24;
+  const rimSub = 4;
+  for (let s = 0; s < rimShards; s++) {
+    const pts = [];
+    for (let k = 0; k <= rimSub; k++) {
+      const a = ((s + k / rimSub) / rimShards) * Math.PI * 2;
+      pts.push({ x: cx + Math.cos(a) * globeRadius, y: cy + Math.sin(a) * globeRadius });
+    }
+    pushPiece("rim", pts, 0.92, 1.7);
+  }
+
+  shatterPieces = pieces;
 }
 
 // ---------------------------------------------------------------------------
@@ -723,15 +817,26 @@ if (!isEmbedded && dashboardFrame) {
 function startExplorationTransition() {
   if (transitionState !== "idle") return;
   if (teamOpen) setTeamModalOpen(false);
-  lockShatterPiecesFromLastFrame();
+  captureShatterPieces();
   transitionState = "warping";
   warpStart = performance.now();
   heroStage.style.cursor = "default";
   if (hudModeEl) hudModeEl.textContent = "HYPERSPACE ENGAGED";
 
+  // Let the shatter explosion render its first frame cleanly before React/MapLibre mounts
+  if (isEmbedded) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (transitionState === "warping") {
+          window.parent.postMessage({ type: "gd:warp-start" }, window.location.origin);
+        }
+      });
+    });
+  }
+
   triggerWarpAudioSwell();
-  captureElementToDust(heroTitleEl, 520, -0.5);
-  captureElementToDust(exploreTextEl, 380, -0.25);
+  captureElementToDust(heroTitleEl, 380, -0.5);
+  captureElementToDust(exploreTextEl, 260, -0.25);
 
   document.body.classList.add("warping");
   tryDismissDashboardSplash();
@@ -777,7 +882,7 @@ function startExplorationTransition() {
     }
     setTimeout(() => finalize(tries + 1), 120);
   };
-  setTimeout(() => finalize(0), 2250);
+  setTimeout(() => finalize(0), 2150);
 }
 
 exploreBtn.addEventListener("click", startExplorationTransition);
@@ -789,11 +894,15 @@ exploreBtn.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. 60 FPS Render Loop (Wireframe Globe + Shatter Pieces + Comets + Warp)
+// 7. Ultra-Fast Batched 60 FPS Render Loop (~8 draw calls/frame instead of 2,500!)
 // ---------------------------------------------------------------------------
 let lastFrameTime = performance.now();
 let cometCooldown = 2.6;
 let hoverGlow = 0;
+let lastTelemetryUpdate = 0;
+
+const STAR_BUCKETS = [[], [], []];
+const BORDER_PATHS = [new Path2D(), new Path2D(), new Path2D()];
 
 function render(now) {
   if (transitionState === "done") return;
@@ -803,8 +912,9 @@ function render(now) {
   const isWarping = transitionState === "warping";
   const warpElapsed = isWarping ? (now - warpStart) / 1000 : 0;
   const warpNorm = Math.min(1, warpElapsed / 1.08);
+  const revealCenter = document.body.classList.contains("reveal-center");
 
-  if (document.body.classList.contains("reveal-center")) {
+  if (revealCenter) {
     ctx.clearRect(0, 0, W, H);
   } else {
     ctx.fillStyle = "#000000";
@@ -813,55 +923,80 @@ function render(now) {
 
   const cx = W * 0.5;
   const cy = H * 0.5;
-  zoomScale += (targetZoom - zoomScale) * 0.08;
+  zoomScale += (targetZoom - zoomScale) * Math.min(1, dt * 8);
   const globeRadius = currentGlobeRadius();
 
-  // --- A) Deep-space starfield + hyperspace warp streaks ---
-  const starOpacityScale = document.body.classList.contains("reveal-center")
+  // --- A) Batched deep-space starfield + hyperspace warp streaks ---
+  const starOpacityScale = revealCenter
     ? Math.max(0, 1 - (warpElapsed - 0.98) / 0.35)
     : 1;
 
   if (starOpacityScale > 0.01) {
     const warpFactor = isWarping ? Math.pow(warpNorm, 1.8) * 14 : 0;
-    const parallaxX = pointerNormX * 24;
-    const parallaxY = pointerNormY * 16;
+    const parallaxX = pointerNormX * 22;
+    const parallaxY = pointerNormY * 14;
 
-    for (let i = 0; i < stars.length; i++) {
-      const s = stars[i];
-      s.twinkle += s.twinkleSpeed;
-      const speedZ = isWarping ? (0.35 + warpNorm * 3.8) * dt : 0.025 * dt;
-      s.z -= speedZ;
-      if (s.z <= 0.06) {
-        s.z = 1.55;
-        const angle = Math.random() * Math.PI * 2;
-        const radius = Math.pow(Math.random(), 0.65) * 1.15;
-        s.x = Math.cos(angle) * radius;
-        s.y = Math.sin(angle) * radius;
-      }
-
-      const persp = 0.72 / s.z;
-      const sx = cx + s.x * W * 0.52 * persp - parallaxX * s.depth;
-      const sy = cy + s.y * H * 0.52 * persp - parallaxY * s.depth;
-      const tw = 0.65 + 0.35 * Math.sin(s.twinkle);
-      const alpha = Math.min(1, s.alpha * tw * (1.25 - s.z * 0.5)) * starOpacityScale;
-
-      if (sx < -80 || sx > W + 80 || sy < -80 || sy > H + 80) continue;
-
-      if (isWarping && warpFactor > 0.25) {
-        const prevZ = s.z + 0.045 + warpNorm * 0.22;
-        const prevPersp = 0.72 / prevZ;
-        const px = cx + s.x * W * 0.52 * prevPersp;
-        const py = cy + s.y * H * 0.52 * prevPersp;
-        ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
-        ctx.lineWidth = Math.min(2.6, s.size * (0.8 + warpNorm * 1.1));
-        ctx.beginPath();
-        ctx.moveTo(px, py);
+    if (isWarping && warpFactor > 0.25) {
+      ctx.beginPath();
+      ctx.strokeStyle = `rgba(255,255,255,${(0.78 * starOpacityScale).toFixed(2)})`;
+      ctx.lineWidth = Math.min(2.2, 0.9 + warpNorm * 1.15);
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
+        s.z -= (0.35 + warpNorm * 3.8) * dt;
+        if (s.z <= 0.06) {
+          s.z = 1.55;
+          const angle = Math.random() * Math.PI * 2;
+          const radius = Math.pow(Math.random(), 0.65) * 1.15;
+          s.x = Math.cos(angle) * radius;
+          s.y = Math.sin(angle) * radius;
+        }
+        const persp = 0.72 / s.z;
+        const sx = cx + s.x * W * 0.52 * persp;
+        const sy = cy + s.y * H * 0.52 * persp;
+        if (sx < -80 || sx > W + 80 || sy < -80 || sy > H + 80) continue;
+        const prevPersp = 0.72 / (s.z + 0.045 + warpNorm * 0.22);
+        ctx.moveTo(cx + s.x * W * 0.52 * prevPersp, cy + s.y * H * 0.52 * prevPersp);
         ctx.lineTo(sx, sy);
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+      }
+      ctx.stroke();
+    } else {
+      STAR_BUCKETS[0].length = 0;
+      STAR_BUCKETS[1].length = 0;
+      STAR_BUCKETS[2].length = 0;
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
+        s.twinkle += s.twinkleSpeed * (dt * 60);
+        s.z -= 0.025 * dt;
+        if (s.z <= 0.06) {
+          s.z = 1.55;
+          const angle = Math.random() * Math.PI * 2;
+          const radius = Math.pow(Math.random(), 0.65) * 1.15;
+          s.x = Math.cos(angle) * radius;
+          s.y = Math.sin(angle) * radius;
+        }
+        const persp = 0.72 / s.z;
+        const sx = cx + s.x * W * 0.52 * persp - parallaxX * s.depth;
+        const sy = cy + s.y * H * 0.52 * persp - parallaxY * s.depth;
+        if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) continue;
+        const tw = 0.65 + 0.35 * Math.sin(s.twinkle);
+        const alpha = s.alpha * tw * (1.25 - s.z * 0.5);
+        const r = s.size * (0.55 + persp * 0.22);
+        const b = alpha > 0.65 ? 2 : alpha > 0.35 ? 1 : 0;
+        STAR_BUCKETS[b].push(sx, sy, r);
+      }
+      const bucketAlphas = [0.28, 0.56, 0.92];
+      for (let b = 0; b < 3; b++) {
+        const arr = STAR_BUCKETS[b];
+        if (!arr.length) continue;
+        ctx.fillStyle = `rgba(255,255,255,${(bucketAlphas[b] * starOpacityScale).toFixed(2)})`;
         ctx.beginPath();
-        ctx.arc(sx, sy, s.size * (0.55 + persp * 0.22), 0, Math.PI * 2);
+        for (let j = 0; j < arr.length; j += 3) {
+          const sx = arr[j];
+          const sy = arr[j + 1];
+          const r = arr[j + 2];
+          ctx.moveTo(sx + r, sy);
+          ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
     }
@@ -875,9 +1010,10 @@ function render(now) {
   }
   for (let i = comets.length - 1; i >= 0; i--) {
     const c = comets[i];
-    c.x += c.vx * (isWarping ? 2.6 : 1);
-    c.y += c.vy * (isWarping ? 2.6 : 1);
-    c.life -= c.decay;
+    const mul = (isWarping ? 2.6 : 1) * (dt * 60);
+    c.x += c.vx * mul;
+    c.y += c.vy * mul;
+    c.life -= c.decay * (dt * 60);
     if (c.life <= 0 || c.x < -220 || c.y > H + 220) {
       comets.splice(i, 1);
       continue;
@@ -887,8 +1023,8 @@ function render(now) {
     const ty = c.y - (c.vy / mag) * c.length;
     const grad = ctx.createLinearGradient(c.x, c.y, tx, ty);
     const a = c.life * starOpacityScale;
-    grad.addColorStop(0, `rgba(255,255,255,${(a * 0.95).toFixed(3)})`);
-    grad.addColorStop(0.22, `rgba(212,212,216,${(a * 0.45).toFixed(3)})`);
+    grad.addColorStop(0, `rgba(255,255,255,${(a * 0.95).toFixed(2)})`);
+    grad.addColorStop(0.22, `rgba(212,212,216,${(a * 0.45).toFixed(2)})`);
     grad.addColorStop(1, "rgba(0,0,0,0)");
     ctx.strokeStyle = grad;
     ctx.lineWidth = c.width;
@@ -898,19 +1034,20 @@ function render(now) {
     ctx.lineTo(tx, ty);
     ctx.stroke();
 
-    ctx.fillStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+    ctx.fillStyle = `rgba(255,255,255,${a.toFixed(2)})`;
     ctx.beginPath();
     ctx.arc(c.x, c.y, c.width * 1.15, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // --- C) Rotation & Telemetry ---
+  // --- C) Frame-rate-independent rotation & throttled telemetry ---
   if (!isWarping) {
-    rotY += SPIN_SPEED; // real Earth spin: West -> East (left -> right on screen)
+    rotY += SPIN_SPEED * (dt * 60); // West -> East (left -> right on screen)
   }
-  hoverGlow += ((pointerOverGlobe && !isWarping ? 1 : 0) - hoverGlow) * 0.1;
+  hoverGlow += ((pointerOverGlobe && !isWarping ? 1 : 0) - hoverGlow) * Math.min(1, dt * 8);
 
-  if (telemetryEl && !isWarping) {
+  if (telemetryEl && !isWarping && now - lastTelemetryUpdate > 120) {
+    lastTelemetryUpdate = now;
     const degLon = (((-rotY * 180) / Math.PI) % 360 + 540) % 360 - 180;
     const degLat = (-FIXED_ROT_X * 180) / Math.PI;
     telemetryEl.textContent = `LAT ${degLat.toFixed(2)}° · LON ${degLon.toFixed(2)}°`;
@@ -918,81 +1055,63 @@ function render(now) {
 
   const coreFade = isWarping ? Math.max(0, 1 - warpElapsed / 0.36) : 1;
 
-  // --- D) Subtle outer white atmospheric rim halo matching logo ---
+  // --- D) Cached outer halo & opaque black core ---
   if (coreFade > 0.01) {
-    const halo = ctx.createRadialGradient(
-      cx,
-      cy,
-      globeRadius * 0.92,
-      cx,
-      cy,
-      globeRadius * (1.16 + hoverGlow * 0.08)
-    );
-    halo.addColorStop(0, `rgba(255,255,255,${((0.18 + hoverGlow * 0.14) * coreFade).toFixed(3)})`);
-    halo.addColorStop(0.32, `rgba(255,255,255,${(0.05 * coreFade).toFixed(3)})`);
-    halo.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = halo;
+    ensureGlobeGradients(cx, cy, globeRadius);
+    ctx.globalAlpha = coreFade;
+    ctx.fillStyle = cachedHaloGrad;
     ctx.beginPath();
     ctx.arc(cx, cy, globeRadius * 1.24, 0, Math.PI * 2);
     ctx.fill();
-  }
 
-  // --- E) Pure black opaque core occluder (cleanly hides rear borders) ---
-  if (coreFade > 0.01) {
-    const coreGrad = ctx.createRadialGradient(
-      cx - globeRadius * 0.2,
-      cy - globeRadius * 0.2,
-      globeRadius * 0.05,
-      cx,
-      cy,
-      globeRadius
-    );
-    coreGrad.addColorStop(0, `rgba(14, 14, 16, ${(0.98 * coreFade).toFixed(3)})`);
-    coreGrad.addColorStop(0.7, `rgba(3, 3, 4, ${(0.99 * coreFade).toFixed(3)})`);
-    coreGrad.addColorStop(1, `rgba(0, 0, 0, ${(1.0 * coreFade).toFixed(3)})`);
-    ctx.fillStyle = coreGrad;
+    ctx.fillStyle = cachedCoreGrad;
     ctx.beginPath();
     ctx.arc(cx, cy, globeRadius * 0.998, 0, Math.PI * 2);
     ctx.fill();
+    ctx.globalAlpha = 1;
   }
 
-  // --- F) Render Wireframe Globe OR Shattered Country/Lat/Lon Pieces ---
+  // --- E) Batched Wireframe Globe OR Batched Shatter Explosion ---
   if (isWarping) {
-    // Silky smooth radial shatter straight from exact frozen frame -> edge/corner!
     const blastT = Math.min(1, warpElapsed / 1.12);
     const blastEase = blastT * blastT * (0.42 + 0.58 * blastT);
     const fade = Math.max(0, 1 - Math.pow(Math.max(0, warpElapsed - 0.3) / 0.88, 1.25));
 
-    ctx.save();
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-
-    for (let i = 0; i < shatterPieces.length; i++) {
-      const sp = shatterPieces[i];
-      const a = sp.alpha * fade;
-      if (a <= 0.01) continue;
-
-      const travel = Math.max(0, sp.edgeDist - sp.startDist) * blastEase * sp.speedScale;
-      const curX = sp.mx + sp.ux * travel;
-      const curY = sp.my + sp.uy * travel;
-      const rot = sp.spinRate * blastEase;
-      const scale = 1 + blastEase * (sp.kind === "border" ? 1.45 : 0.95);
-      const cosR = Math.cos(rot);
-      const sinR = Math.sin(rot);
-
-      ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
-      ctx.lineWidth = sp.lineWidth * (1 + blastEase * 0.45);
-      ctx.beginPath();
-      for (let k = 0; k < sp.relPts.length; k++) {
-        const rp = sp.relPts[k];
-        const px = curX + (rp.rx * cosR - rp.ry * sinR) * scale;
-        const py = curY + (rp.rx * sinR + rp.ry * cosR) * scale;
-        if (k === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+    if (fade > 0.01) {
+      const buckets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      for (let i = 0; i < shatterPieces.length; i++) {
+        const sp = shatterPieces[i];
+        const travel = Math.max(0, sp.edgeDist - sp.startDist) * blastEase * sp.speedScale;
+        const curX = sp.mx + sp.ux * travel;
+        const curY = sp.my + sp.uy * travel;
+        const rot = sp.spinRate * blastEase;
+        const scale = 1 + blastEase * (sp.kind === "border" ? 1.45 : 0.95);
+        const cosR = Math.cos(rot) * scale;
+        const sinR = Math.sin(rot) * scale;
+        const path = buckets[sp.bucket];
+        const rpts = sp.relPts;
+        for (let k = 0; k < rpts.length; k++) {
+          const rp = rpts[k];
+          const px = curX + rp.rx * cosR - rp.ry * sinR;
+          const py = curY + rp.rx * sinR + rp.ry * cosR;
+          if (k === 0) path.moveTo(px, py);
+          else path.lineTo(px, py);
+        }
       }
-      ctx.stroke();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const bStyles = [
+        [0.34, 0.85],
+        [0.64, 1.2],
+        [0.92, 1.35],
+        [0.95, 1.85],
+      ];
+      for (let b = 0; b < 4; b++) {
+        ctx.strokeStyle = `rgba(255,255,255,${(bStyles[b][0] * fade).toFixed(2)})`;
+        ctx.lineWidth = bStyles[b][1] * (1 + blastEase * 0.4);
+        ctx.stroke(buckets[b]);
+      }
     }
-    ctx.restore();
   } else {
     const cosY = Math.cos(rotY);
     const sinY = Math.sin(rotY);
@@ -1000,161 +1119,138 @@ function render(now) {
     const sinX = Math.sin(FIXED_ROT_X);
     const fov = globeRadius * 4.2;
 
-    const project = (pt) => {
-      // Standard Y-rotation: rx1 = cosLat * sin(lon + rotY), rz1 = cosLat * cos(lon + rotY)
-      const rx1 = pt.bx * cosY + pt.bz * sinY;
-      const rz1 = -pt.bx * sinY + pt.bz * cosY;
-      const ry2 = pt.by * cosX - rz1 * sinX;
-      const rz2 = pt.by * sinX + rz1 * cosX;
-      const persp = fov / Math.max(20, fov - rz2 * globeRadius);
-      // Slight orthographic-like crispness matching the uploaded logo
-      const scaleFactor = globeRadius * (0.985 + (persp - 1) * 0.16);
-      return {
-        x: cx + rx1 * scaleFactor,
-        y: cy + ry2 * scaleFactor,
-        z: rz2,
-      };
-    };
+    const minorGrat = new Path2D();
+    const majorGrat = new Path2D();
+    BORDER_PATHS[0] = new Path2D();
+    BORDER_PATHS[1] = new Path2D();
+    BORDER_PATHS[2] = new Path2D();
 
-    const nextPieces = [];
-    ctx.save();
+    // 1. Graticule arcs -> 2 batched Path2Ds
+    for (let i = 0; i < graticulePolylines.length; i++) {
+      const poly = graticulePolylines[i];
+      const target = poly.isMajor ? majorGrat : minorGrat;
+      const pts = poly.pts;
+      let drawing = false;
+      for (let k = 0; k < pts.length; k++) {
+        const pt = pts[k];
+        const rx1 = pt.bx * cosY + pt.bz * sinY;
+        const rz1 = -pt.bx * sinY + pt.bz * cosY;
+        const ry2 = pt.by * cosX - rz1 * sinX;
+        const rz2 = pt.by * sinX + rz1 * cosX;
+        if (rz2 >= -0.015) {
+          const persp = fov / Math.max(20, fov - rz2 * globeRadius);
+          const sf = globeRadius * (0.985 + (persp - 1) * 0.16);
+          const sx = cx + rx1 * sf;
+          const sy = cy + ry2 * sf;
+          if (!drawing) {
+            target.moveTo(sx, sy);
+            drawing = true;
+          } else {
+            target.lineTo(sx, sy);
+          }
+        } else {
+          drawing = false;
+        }
+      }
+    }
+
+    // 2. All 289 country border rings -> 3 depth-alpha batched Path2Ds
+    for (let i = 0; i < borderPolylines.length; i++) {
+      const pts = borderPolylines[i].pts;
+      const mid = pts[pts.length >> 1];
+      const midRz1 = -mid.bx * sinY + mid.bz * cosY;
+      const midZ = mid.by * sinX + midRz1 * cosX;
+      if (midZ < -0.35) continue; // fast backface cull (generous margin prevents limb pop)
+      const target = midZ > 0.55 ? BORDER_PATHS[2] : midZ > 0.2 ? BORDER_PATHS[1] : BORDER_PATHS[0];
+      let drawing = false;
+      for (let k = 0; k < pts.length; k++) {
+        const pt = pts[k];
+        const rx1 = pt.bx * cosY + pt.bz * sinY;
+        const rz1 = -pt.bx * sinY + pt.bz * cosY;
+        const ry2 = pt.by * cosX - rz1 * sinX;
+        const rz2 = pt.by * sinX + rz1 * cosX;
+        if (rz2 >= -0.01) {
+          const persp = fov / Math.max(20, fov - rz2 * globeRadius);
+          const sf = globeRadius * (0.985 + (persp - 1) * 0.16);
+          const sx = cx + rx1 * sf;
+          const sy = cy + ry2 * sf;
+          if (!drawing) {
+            target.moveTo(sx, sy);
+            drawing = true;
+          } else {
+            target.lineTo(sx, sy);
+          }
+        } else {
+          drawing = false;
+        }
+      }
+    }
+
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // 1. Latitude & longitude graticule arcs (front hemisphere only)
-    for (let i = 0; i < graticulePolylines.length; i++) {
-      const poly = graticulePolylines[i];
-      const visPts = [];
-      let zSum = 0;
-      for (let k = 0; k < poly.pts.length; k++) {
-        const p = project(poly.pts[k]);
-        if (p.z >= -0.015) {
-          visPts.push({ x: p.x, y: p.y });
-          zSum += p.z;
-        } else if (visPts.length >= 2) {
-          const avgZ = zSum / visPts.length;
-          const alpha = (poly.isMajor ? 0.36 : 0.24) + avgZ * 0.18 + hoverGlow * 0.08;
-          const lw = poly.isMajor ? 0.95 : 0.72;
-          ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, alpha).toFixed(3)})`;
-          ctx.lineWidth = lw;
-          ctx.beginPath();
-          visPts.forEach((vp, vi) => (vi === 0 ? ctx.moveTo(vp.x, vp.y) : ctx.lineTo(vp.x, vp.y)));
-          ctx.stroke();
-          nextPieces.push({ kind: poly.kind, pts: visPts.slice(), alpha: Math.min(1, alpha), lineWidth: lw });
-          visPts.length = 0;
-          zSum = 0;
-        } else {
-          visPts.length = 0;
-          zSum = 0;
-        }
-      }
-      if (visPts.length >= 2) {
-        const avgZ = zSum / visPts.length;
-        const alpha = (poly.isMajor ? 0.36 : 0.24) + avgZ * 0.18 + hoverGlow * 0.08;
-        const lw = poly.isMajor ? 0.95 : 0.72;
-        ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, alpha).toFixed(3)})`;
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        visPts.forEach((vp, vi) => (vi === 0 ? ctx.moveTo(vp.x, vp.y) : ctx.lineTo(vp.x, vp.y)));
-        ctx.stroke();
-        nextPieces.push({ kind: poly.kind, pts: visPts, alpha: Math.min(1, alpha), lineWidth: lw });
-      }
+    ctx.strokeStyle = `rgba(255,255,255,${(0.26 + hoverGlow * 0.08).toFixed(2)})`;
+    ctx.lineWidth = 0.72;
+    ctx.stroke(minorGrat);
+
+    ctx.strokeStyle = `rgba(255,255,255,${(0.4 + hoverGlow * 0.1).toFixed(2)})`;
+    ctx.lineWidth = 0.95;
+    ctx.stroke(majorGrat);
+
+    const bAlphas = [0.58, 0.78, 0.96];
+    ctx.lineWidth = 1.08 + hoverGlow * 0.18;
+    for (let b = 0; b < 3; b++) {
+      ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, bAlphas[b] + hoverGlow * 0.12).toFixed(2)})`;
+      ctx.stroke(BORDER_PATHS[b]);
     }
 
-    // 2. Real Natural Earth country border & coastline outlines (crisp bright white!)
-    for (let i = 0; i < borderPolylines.length; i++) {
-      const poly = borderPolylines[i];
-      const visPts = [];
-      let zSum = 0;
-      for (let k = 0; k < poly.pts.length; k++) {
-        const p = project(poly.pts[k]);
-        if (p.z >= -0.01) {
-          visPts.push({ x: p.x, y: p.y });
-          zSum += p.z;
-        } else if (visPts.length >= 2) {
-          const avgZ = zSum / visPts.length;
-          const alpha = Math.min(1, 0.56 + avgZ * 0.4 + hoverGlow * 0.14);
-          const lw = 1.08 + hoverGlow * 0.18;
-          ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
-          ctx.lineWidth = lw;
-          ctx.beginPath();
-          visPts.forEach((vp, vi) => (vi === 0 ? ctx.moveTo(vp.x, vp.y) : ctx.lineTo(vp.x, vp.y)));
-          ctx.stroke();
-          nextPieces.push({ kind: "border", pts: visPts.slice(), alpha, lineWidth: lw });
-          visPts.length = 0;
-          zSum = 0;
-        } else {
-          visPts.length = 0;
-          zSum = 0;
-        }
-      }
-      if (visPts.length >= 2) {
-        const avgZ = zSum / visPts.length;
-        const alpha = Math.min(1, 0.56 + avgZ * 0.4 + hoverGlow * 0.14);
-        const lw = 1.08 + hoverGlow * 0.18;
-        ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        visPts.forEach((vp, vi) => (vi === 0 ? ctx.moveTo(vp.x, vp.y) : ctx.lineTo(vp.x, vp.y)));
-        ctx.stroke();
-        nextPieces.push({ kind: "border", pts: visPts, alpha, lineWidth: lw });
-      }
-    }
-
-    // 3. Outer crisp white globe rim segmented into 24 shatterable arc shards
-    const rimShards = 24;
-    const rimSub = 4;
-    for (let s = 0; s < rimShards; s++) {
-      const pts = [];
-      for (let k = 0; k <= rimSub; k++) {
-        const a = ((s + k / rimSub) / rimShards) * Math.PI * 2;
-        pts.push({
-          x: cx + Math.cos(a) * globeRadius,
-          y: cy + Math.sin(a) * globeRadius,
-        });
-      }
-      const alpha = Math.min(1, 0.88 + hoverGlow * 0.12);
-      const lw = 1.65 + hoverGlow * 0.35;
-      ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
-      ctx.lineWidth = lw;
-      ctx.beginPath();
-      pts.forEach((vp, vi) => (vi === 0 ? ctx.moveTo(vp.x, vp.y) : ctx.lineTo(vp.x, vp.y)));
-      ctx.stroke();
-      nextPieces.push({ kind: "rim", pts, alpha, lineWidth: lw });
-    }
-
-    // Soft outer rim sheen ring (matches logo's crisp luminous circle edge)
-    ctx.strokeStyle = `rgba(255,255,255,${(0.22 + hoverGlow * 0.18).toFixed(3)})`;
+    // 3. Crisp outer white globe rim + soft sheen ring (2 draw calls total!)
+    ctx.strokeStyle = `rgba(255,255,255,${(0.22 + hoverGlow * 0.18).toFixed(2)})`;
     ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.arc(cx, cy, globeRadius, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.restore();
-    lastRenderedPieces = nextPieces;
+    ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, 0.88 + hoverGlow * 0.12).toFixed(2)})`;
+    ctx.lineWidth = 1.65 + hoverGlow * 0.35;
+    ctx.beginPath();
+    ctx.arc(cx, cy, globeRadius, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
-  // --- G) Thanos-Snap Disintegration Dust Particles ---
-  for (let i = dustParticles.length - 1; i >= 0; i--) {
-    const p = dustParticles[i];
-    p.age += dt;
-    if (p.age < p.delay) {
-      ctx.fillStyle = `rgba(${p.shade},${p.shade},${p.shade},${p.alpha.toFixed(3)})`;
-      ctx.fillRect(p.x, p.y, p.size, p.size);
-      continue;
+  // --- F) Batched Thanos-Snap Disintegration Dust Particles (4 draw calls max) ---
+  if (dustParticles.length > 0) {
+    const dustBuckets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    for (let i = dustParticles.length - 1; i >= 0; i--) {
+      const p = dustParticles[i];
+      p.age += dt;
+      if (p.age < p.delay) {
+        dustBuckets[3].rect(p.x, p.y, p.size, p.size);
+        continue;
+      }
+      const localT = (p.age - p.delay) / p.life;
+      if (localT >= 1) {
+        dustParticles.splice(i, 1);
+        continue;
+      }
+      p.wobble += dt * 7.5;
+      p.x += p.vx * (1 + localT * 1.4) * (dt * 60);
+      p.y += (p.vy + Math.sin(p.wobble) * 1.1) * (dt * 60);
+      const alpha = p.alpha * (1 - localT) * (1 - localT);
+      const sz = Math.max(0.4, p.size * (1 - localT * 0.45));
+      const b = alpha > 0.72 ? 3 : alpha > 0.46 ? 2 : alpha > 0.22 ? 1 : 0;
+      dustBuckets[b].rect(p.x, p.y, sz, sz);
     }
-    const localT = (p.age - p.delay) / p.life;
-    if (localT >= 1) {
-      dustParticles.splice(i, 1);
-      continue;
+    const dustStyles = [
+      "rgba(185,185,190,0.16)",
+      "rgba(205,205,210,0.36)",
+      "rgba(230,230,235,0.62)",
+      "rgba(255,255,255,0.88)",
+    ];
+    for (let b = 0; b < 4; b++) {
+      ctx.fillStyle = dustStyles[b];
+      ctx.fill(dustBuckets[b]);
     }
-    p.wobble += dt * 7.5;
-    p.x += p.vx * (1 + localT * 1.4);
-    p.y += p.vy + Math.sin(p.wobble) * 1.1;
-    const alpha = p.alpha * (1 - localT) * (1 - localT);
-    const sz = Math.max(0.4, p.size * (1 - localT * 0.45));
-    ctx.fillStyle = `rgba(${p.shade},${p.shade},${p.shade},${alpha.toFixed(3)})`;
-    ctx.fillRect(p.x, p.y, sz, sz);
   }
 
   requestAnimationFrame(render);

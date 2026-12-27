@@ -12,10 +12,11 @@ const OsirisWorkspace = dynamic(() => import("@/components/OsirisWorkspace"), {
   ),
 });
 
-type Phase = "landing" | "reveal-center" | "reveal-wings" | "live";
+type Phase = "landing" | "warping" | "reveal-center" | "reveal-wings" | "live";
 
 export default function LandingGate() {
   const [phase, setPhase] = useState<Phase>("landing");
+  const [mountDashboard, setMountDashboard] = useState<boolean>(false);
   const [homeSrc, setHomeSrc] = useState<string>("");
 
   useEffect(() => {
@@ -26,6 +27,7 @@ export default function LandingGate() {
       params.get("dashboard") === "1";
 
     if (skipForDeepLink) {
+      setMountDashboard(true);
       setPhase("live");
       return;
     }
@@ -41,7 +43,13 @@ export default function LandingGate() {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       const type = event.data?.type;
-      if (type === "gd:reveal-center") {
+      if (type === "gd:warp-start") {
+        // Start mounting the heavy WebGL MapLibre dashboard ONLY when warp begins,
+        // keeping the idle homepage rotation & TEAM modal at a locked 60 FPS!
+        setMountDashboard(true);
+        setPhase("warping");
+      } else if (type === "gd:reveal-center") {
+        setMountDashboard(true);
         setPhase("reveal-center");
       } else if (type === "gd:reveal-wings") {
         setPhase("reveal-wings");
@@ -54,37 +62,35 @@ export default function LandingGate() {
   }, [phase]);
 
   const isLanding = phase === "landing";
+  const isWarping = phase === "warping";
   const isCenter = phase === "reveal-center";
   const isWings = phase === "reveal-wings";
   const isLive = phase === "live";
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-black">
-      {/* Live dashboard pre-mounted underneath (zero IntroSplash replay!) */}
-      <div
-        style={{
-          position: "fixed",
-          inset: 0,
-          zIndex: isLive ? 20 : 1,
-          transform: isLanding ? "scale(0.42)" : "scale(1)",
-          transformOrigin: "center center",
-          clipPath: isLanding
-            ? "circle(0% at 50% 50%)"
-            : isCenter
-            ? "circle(36% at 50% 50%)"
-            : "circle(150% at 50% 50%)",
-          opacity: isLanding ? 0 : 1,
-          pointerEvents: isLive ? "auto" : "none",
-          transition: isLive
-            ? "none"
-            : "opacity 0.68s cubic-bezier(0.22, 1, 0.36, 1), transform 1.15s cubic-bezier(0.16, 1, 0.3, 1), clip-path 1.05s cubic-bezier(0.16, 1, 0.3, 1)",
-          willChange: isLive ? "auto" : "transform, opacity, clip-path",
-        }}
-      >
-        <OsirisWorkspace skipIntro />
-      </div>
+      {/* Live dashboard mounted on warp start (zero GPU contention while homepage is idle!) */}
+      {mountDashboard && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: isLive ? 20 : 1,
+            transform: isLanding || isWarping ? "scale3d(0.86, 0.86, 1)" : "scale3d(1, 1, 1)",
+            transformOrigin: "center center",
+            opacity: isLanding || isWarping ? 0 : 1,
+            pointerEvents: isLive ? "auto" : "none",
+            transition: isLive
+              ? "none"
+              : "opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.9s cubic-bezier(0.16, 1, 0.3, 1)",
+            willChange: isLive ? "auto" : "transform, opacity",
+          }}
+        >
+          <OsirisWorkspace skipIntro />
+        </div>
+      )}
 
-      {/* Monochrome side-wing reveal curtains */}
+      {/* Monochrome side-wing reveal curtains (pure GPU transform + opacity) */}
       {!isLive && (
         <div
           aria-hidden="true"
@@ -93,8 +99,8 @@ export default function LandingGate() {
             inset: 0,
             zIndex: 30,
             pointerEvents: "none",
-            opacity: isCenter ? 1 : 0,
-            transition: isWings ? "opacity 0.65s ease 0.18s" : "opacity 0.35s ease",
+            opacity: isCenter || isWings ? 1 : 0,
+            transition: isWings ? "opacity 0.55s ease 0.14s" : "opacity 0.25s ease",
           }}
         >
           <div
@@ -107,9 +113,10 @@ export default function LandingGate() {
               background:
                 "linear-gradient(90deg, rgba(0,0,0,0.96) 0%, rgba(10,10,10,0.82) 72%, rgba(0,0,0,0) 100%)",
               borderRight: "1px solid rgba(255,255,255,0.18)",
-              transform: isWings ? "translateX(-105%)" : "translateX(0)",
+              transform: isWings ? "translate3d(-105%, 0, 0)" : "translate3d(0, 0, 0)",
               opacity: isWings ? 0 : 1,
-              transition: "transform 0.72s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.65s ease",
+              transition: "transform 0.65s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.55s ease",
+              willChange: "transform, opacity",
             }}
           />
           <div
@@ -122,15 +129,16 @@ export default function LandingGate() {
               background:
                 "linear-gradient(270deg, rgba(0,0,0,0.96) 0%, rgba(10,10,10,0.82) 72%, rgba(0,0,0,0) 100%)",
               borderLeft: "1px solid rgba(255,255,255,0.18)",
-              transform: isWings ? "translateX(105%)" : "translateX(0)",
+              transform: isWings ? "translate3d(105%, 0, 0)" : "translate3d(0, 0, 0)",
               opacity: isWings ? 0 : 1,
-              transition: "transform 0.72s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.65s ease",
+              transition: "transform 0.65s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.55s ease",
+              willChange: "transform, opacity",
             }}
           />
         </div>
       )}
 
-      {/* Standalone 3D Dot-Hologram Earth Homepage overlay (unmounted once dashboard is live) */}
+      {/* Standalone wireframe globe logo homepage overlay (unmounted once dashboard is live) */}
       {!isLive && homeSrc && (
         <iframe
           src={homeSrc}
@@ -145,7 +153,7 @@ export default function LandingGate() {
             height: "100vh",
             border: 0,
             zIndex: 40,
-            background: isLanding ? "#000000" : "transparent",
+            background: isLanding || isWarping ? "#000000" : "transparent",
             pointerEvents: isLanding ? "auto" : "none",
           }}
         />
