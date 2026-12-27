@@ -539,6 +539,11 @@ let W = 0;
 let H = 0;
 let DPR = 1;
 
+// Cached CanvasGradients (declared BEFORE initial resize() call to avoid TDZ ReferenceError)
+let cachedGradRadius = -1;
+let cachedHaloGrad = null;
+let cachedCoreGrad = null;
+
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 1.5);
   W = window.innerWidth;
@@ -559,10 +564,6 @@ const SPIN_SPEED = 0.0026; // positive rotY spins Earth West -> East (left -> ri
 let zoomScale = 1.0;
 let targetZoom = 1.0;
 
-// Cached CanvasGradients (rebuilt only when globe radius or hover changes meaningfully)
-let cachedGradRadius = -1;
-let cachedHaloGrad = null;
-let cachedCoreGrad = null;
 function ensureGlobeGradients(cx, cy, r) {
   if (Math.abs(r - cachedGradRadius) < 0.8 && cachedHaloGrad && cachedCoreGrad) return;
   cachedGradRadius = r;
