@@ -925,11 +925,18 @@ export default function MapLibreGlobe({
         const c = map.getCenter();
         const zoom = map.getZoom();
         const altitude = 2.2 / Math.max(0.5, zoom);
+        const rawW = b.getWest();
+        const rawE = b.getEast();
+        const spansSeam = rawE - rawW >= 360 || rawW < -180 || rawE > 180;
+        const safeW = spansSeam ? -180 : Math.max(-180, Math.min(180, rawW));
+        const safeE = spansSeam ? 180 : Math.max(-180, Math.min(180, rawE));
+        const safeS = Math.max(-90, Math.min(90, b.getSouth()));
+        const safeN = Math.max(-90, Math.min(90, b.getNorth()));
         onViewportChangeRef.current?.({
           lat: c.lat,
           lng: c.lng,
           altitude,
-          bbox: [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()],
+          bbox: [safeS, safeW, safeN, safeE],
         });
       }, 500);
     };
