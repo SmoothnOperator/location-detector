@@ -434,6 +434,7 @@ const CONNECT_SRC_ORIGINS = [
   "https://api.data.gov.sg",
   "https://static.data.gov.hk",
   "https://api.open-meteo.com",
+  "https://gibs.earthdata.nasa.gov",
   "https://api.worldbank.org",
   "https://earthquake.usgs.gov",
   "https://eonet.gsfc.nasa.gov",

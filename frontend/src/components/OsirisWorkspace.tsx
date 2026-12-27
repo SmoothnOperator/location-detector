@@ -43,6 +43,7 @@ import CctvWallModal from "@/components/CctvWallModal";
 import IntroSplash from "@/components/IntroSplash";
 import RightLayersDeck from "@/components/RightLayersDeck";
 import SpaceBackdrop from "@/components/SpaceBackdrop";
+import type { ThermalSource } from "@/lib/thermalLayer";
 import {
   fetchAssistantCommand,
   fetchCountryBorder,
@@ -249,11 +250,16 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [showRightDeck, setShowRightDeck] = useState(true);
   const [globeSkin, setGlobeSkin] = useState<"day" | "night">("night");
   const [theme, setTheme] = useState<GlobeTheme>("obsidian");
+  const [thermalSource, setThermalSource] = useState<ThermalSource>("open-meteo");
   const [mapMode, setMapMode] = useState<"3d" | "2d">("3d");
 
   const handleSelectTheme = (next: GlobeTheme) => {
     setTheme(next);
     setGlobeSkin(next === "earth" ? "day" : "night");
+    // Always default to live Open-Meteo data when entering Thermal mode
+    if (next === "thermal") {
+      setThermalSource("open-meteo");
+    }
   };
   const [clock, setClock] = useState(() => formatUtc(new Date()));
 
@@ -1391,6 +1397,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             selectedRank={selectedRank}
             globeSkin={globeSkin}
             theme={theme}
+            thermalSource={thermalSource}
+            onChangeThermalSource={setThermalSource}
             mapMode={mapMode}
             loading={loading}
             earthquakes={activeLayers.earthquakes ? layerData.earthquakes : []}

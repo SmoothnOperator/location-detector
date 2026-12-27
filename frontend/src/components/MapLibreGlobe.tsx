@@ -26,6 +26,15 @@ import type {
   WildfireItem,
 } from "@/types/osint";
 import { safeHttpUrl, sanitizeText } from "@/lib/security";
+import {
+  NASA_GIBS_LST_TILE_URL,
+  THERMAL_LEGENDS,
+  ensureThermalProtocol,
+  fetchOpenMeteoThermalGrid,
+  thermalOpenMeteoTileUrl,
+  type ThermalMeta,
+  type ThermalSource,
+} from "@/lib/thermalLayer";
 
 function buildGeofencePolygon(
   lat: number,
@@ -98,6 +107,8 @@ interface MapLibreGlobeProps {
   selectedRank: number | null;
   globeSkin?: "day" | "night";
   theme?: GlobeTheme;
+  thermalSource?: ThermalSource;
+  onChangeThermalSource?: (src: ThermalSource) => void;
   mapMode?: "3d" | "2d";
   loading?: boolean;
   earthquakes?: EarthquakeItem[];
@@ -139,6 +150,8 @@ export default function MapLibreGlobe({
   selectedRank,
   globeSkin = "night",
   theme,
+  thermalSource = "open-meteo",
+  onChangeThermalSource,
   mapMode = "3d",
   loading = false,
   earthquakes = [],
@@ -190,6 +203,14 @@ export default function MapLibreGlobe({
   const [isTilted, setIsTilted] = useState(false);
   const [previewCards, setPreviewCards] = useState<{ cam: CctvFeed; x: number; y: number }[]>([]);
   const [previewNonce, setPreviewNonce] = useState(() => Math.floor(Date.now() / 15000));
+  const [localThermalSource, setLocalThermalSource] = useState<ThermalSource>(thermalSource);
+  const [thermalStatus, setThermalStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [thermalMeta, setThermalMeta] = useState<ThermalMeta | null>(null);
+  const [thermalRetryTick, setThermalRetryTick] = useState(0);
+  const thermalLastRetryRef = useRef(0);
+
+  const activeThermalSource = onChangeThermalSource ? thermalSource : localThermalSource;
+  const setThermalSource = onChangeThermalSource ?? setLocalThermalSource;
 
   useEffect(() => {
     cctvRef.current = cctv;
@@ -1115,8 +1136,9 @@ export default function MapLibreGlobe({
         map.setPaintProperty("theme-tint-layer", "fill-color", "#10b981");
         map.setPaintProperty("theme-tint-layer", "fill-opacity", 0.24);
       } else if (isThermal) {
+        // Keep tint very subtle so real Open-Meteo / NASA LST temperature colors shine through cleanly
         map.setPaintProperty("theme-tint-layer", "fill-color", "#ea580c");
-        map.setPaintProperty("theme-tint-layer", "fill-opacity", 0.26);
+        map.setPaintProperty("theme-tint-layer", "fill-opacity", 0.05);
       }
     }
 
@@ -1267,6 +1289,111 @@ export default function MapLibreGlobe({
       );
     }
   }, [rainFrame, styleTick]);
+
+  // Live Thermal Overlay (Open-Meteo 2m temp grid OR NASA GIBS VIIRS NOAA-20 Land Surface Temp)
+  // Uses raster tiles so it drapes seamlessly in BOTH 3D Globe and 2D Mercator (including 360° wrap).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const srcId = "thermal-overlay-src";
+    const layerId = "thermal-overlay-layer";
+    const removeThermal = () => {
+      try {
+        if (map.getLayer(layerId)) map.removeLayer(layerId);
+        if (map.getSource(srcId)) map.removeSource(srcId);
+      } catch {
+        // Ignore transient style teardown
+      }
+    };
+
+    if (resolvedTheme !== "thermal") {
+      removeThermal();
+      setThermalStatus("idle");
+      return;
+    }
+
+    let cancelled = false;
+    const beforeLayer = map.getLayer("base-esri-dark-labels")
+      ? "base-esri-dark-labels"
+      : map.getLayer("country-borders-layer")
+        ? "country-borders-layer"
+        : undefined;
+
+    if (activeThermalSource === "nasa") {
+      removeThermal();
+      try {
+        map.addSource(srcId, {
+          type: "raster",
+          tiles: [NASA_GIBS_LST_TILE_URL],
+          tileSize: 256,
+          maxzoom: 7,
+          attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 LST)",
+        });
+        map.addLayer(
+          {
+            id: layerId,
+            type: "raster",
+            source: srcId,
+            paint: {
+              "raster-opacity": 0.86,
+              "raster-fade-duration": 180,
+              "raster-resampling": "linear",
+            },
+          },
+          beforeLayer
+        );
+        setThermalMeta(null);
+        setThermalStatus("ready");
+      } catch {
+        setThermalStatus("error");
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Default: Open-Meteo live global temperature gradient via custom gd-thermal:// raster protocol
+    ensureThermalProtocol();
+    setThermalStatus("loading");
+    const forceRefresh = thermalRetryTick !== thermalLastRetryRef.current;
+    thermalLastRetryRef.current = thermalRetryTick;
+    fetchOpenMeteoThermalGrid(forceRefresh)
+      .then(({ meta, version }) => {
+        if (cancelled || !mapRef.current || !readyRef.current) return;
+        removeThermal();
+        map.addSource(srcId, {
+          type: "raster",
+          tiles: [thermalOpenMeteoTileUrl(version)],
+          tileSize: 256,
+          maxzoom: 6,
+          attribution: "Open-Meteo",
+        });
+        map.addLayer(
+          {
+            id: layerId,
+            type: "raster",
+            source: srcId,
+            paint: {
+              "raster-opacity": 0.72,
+              "raster-fade-duration": 220,
+              "raster-resampling": "linear",
+            },
+          },
+          beforeLayer
+        );
+        setThermalMeta(meta);
+        setThermalStatus("ready");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        removeThermal();
+        setThermalStatus("error");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedTheme, activeThermalSource, styleTick, thermalRetryTick]);
 
   // Highlighted country border & sweep geofence
   useEffect(() => {
@@ -1856,6 +1983,100 @@ export default function MapLibreGlobe({
           })}
         </div>
       )}
+
+      {/* Bottom-left Thermal temperature gradient legend + Open-Meteo / NASA LST switcher */}
+      {resolvedTheme === "thermal" && (() => {
+        const legend = THERMAL_LEGENDS[activeThermalSource];
+        return (
+          <div
+            style={{ left: dockLeftOffset + 10 }}
+            className="pointer-events-none fixed bottom-14 z-[1001] flex max-w-[calc(100vw-84px)] flex-wrap items-end gap-2 transition-[left] duration-300"
+          >
+            {/* Temperature gradient & °C range box */}
+            <div className="pointer-events-auto flex min-w-[188px] flex-col gap-1.5 rounded-lg border border-amber-500/35 bg-zinc-950/95 px-2.5 py-1.5 font-mono shadow-xl backdrop-blur-md">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-1.5 text-[9px] font-semibold tracking-wider text-amber-200">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      thermalStatus === "loading"
+                        ? "animate-pulse bg-amber-400"
+                        : thermalStatus === "error"
+                          ? "bg-red-400"
+                          : "bg-emerald-400"
+                    }`}
+                  />
+                  {legend.title}
+                </span>
+                {thermalStatus === "loading" ? (
+                  <span className="text-[8.5px] text-zinc-400">LOADING…</span>
+                ) : thermalStatus === "error" ? (
+                  <button
+                    type="button"
+                    onClick={() => setThermalRetryTick((t) => t + 1)}
+                    className="rounded border border-red-400/40 px-1.5 py-0.5 text-[8.5px] text-red-300 transition hover:bg-red-500/15"
+                  >
+                    RETRY
+                  </button>
+                ) : (
+                  <span className="text-[8.5px] tabular-nums text-zinc-400">
+                    {activeThermalSource === "open-meteo" && thermalMeta
+                      ? `${thermalMeta.minC}° / ${thermalMeta.maxC}°C`
+                      : legend.note}
+                  </span>
+                )}
+              </div>
+
+              <div
+                className="h-2.5 w-full rounded-full border border-white/15"
+                style={{ background: legend.gradientCss }}
+              />
+
+              <div className="flex items-center justify-between text-[9px] tabular-nums text-zinc-300">
+                {legend.ticks.map((t, idx) => (
+                  <span key={`${activeThermalSource}-${idx}`}>
+                    {t}
+                    {idx === legend.ticks.length - 1 ? "C" : ""}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Source toggle right beside the gradient box */}
+            <div
+              role="group"
+              aria-label="Thermal data source"
+              className="pointer-events-auto flex items-center overflow-hidden rounded-lg border border-amber-500/35 bg-zinc-950/95 p-0.5 font-mono text-[9.5px] shadow-xl backdrop-blur-md"
+            >
+              <button
+                type="button"
+                onClick={() => setThermalSource("open-meteo")}
+                aria-pressed={activeThermalSource === "open-meteo"}
+                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 font-semibold transition ${
+                  activeThermalSource === "open-meteo"
+                    ? "bg-amber-500/25 text-amber-200 shadow-inner"
+                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+                }`}
+                title="Live Open-Meteo global 2m air temperature"
+              >
+                Open-Meteo
+              </button>
+              <button
+                type="button"
+                onClick={() => setThermalSource("nasa")}
+                aria-pressed={activeThermalSource === "nasa"}
+                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 font-semibold transition ${
+                  activeThermalSource === "nasa"
+                    ? "bg-amber-500/25 text-amber-200 shadow-inner"
+                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+                }`}
+                title="NASA GIBS VIIRS NOAA-20 satellite land surface temperature"
+              >
+                NASA LST
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Live zero-lag orbital cursor telemetry HUD (hides cleanly when drawer is open on narrow screens so it never collides with zoom/RAIN bars) */}
       <div
