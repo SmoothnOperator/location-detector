@@ -29,6 +29,7 @@ import {
   radiusForProfile,
 } from "@/lib/traveller/osmLoader";
 import { buildDistrictScene, type BuiltDistrictScene } from "@/lib/traveller/sceneBuilder";
+import { createLiveTrafficSystem, type LiveTrafficSystem } from "@/lib/traveller/liveTraffic";
 import { TerrainSampler } from "@/lib/traveller/terrain";
 import {
   TRAVELLER_DESTINATIONS,
@@ -222,6 +223,7 @@ export default function Traveller3D({
   const controllerRef = useRef<TravellerController | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const builtRef = useRef<BuiltDistrictScene | null>(null);
+  const trafficRef = useRef<LiveTrafficSystem | null>(null);
   const terrainRef = useRef<TerrainSampler | null>(null);
   const chunkRef = useRef<DistrictChunkData | null>(null);
   const styleRef = useRef<TravellerVisualStyle>(visualStyle);
@@ -262,6 +264,7 @@ export default function Traveller3D({
   useEffect(() => {
     if (!builtRef.current || !sceneRef.current) return;
     applyVisualStyleToScene(builtRef.current, visualStyle, sceneRef.current);
+    trafficRef.current?.setVisualStyle(visualStyle);
   }, [visualStyle]);
 
   // Sync mode changes into controller
@@ -329,10 +332,23 @@ export default function Traveller3D({
         builtRef.current.dispose();
         builtRef.current = null;
       }
+      if (trafficRef.current) {
+        scene.remove(trafficRef.current.group);
+        trafficRef.current.dispose();
+        trafficRef.current = null;
+      }
       const built = buildDistrictScene(chunk, terrain);
       applyVisualStyleToScene(built, styleRef.current, scene);
       scene.add(built.group);
       builtRef.current = built;
+
+      const maxVeh = resolvedProfile === "low" ? 60 : resolvedProfile === "high" ? 150 : 105;
+      const maxCrowd = resolvedProfile === "low" ? 120 : resolvedProfile === "high" ? 360 : 240;
+      const traffic = createLiveTrafficSystem(chunk, terrain, maxVeh, maxCrowd);
+      traffic.setVisualStyle(styleRef.current);
+      scene.add(traffic.group);
+      trafficRef.current = traffic;
+
       chunkRef.current = chunk;
       controller.setWorldData(chunk.buildings, chunk.rails);
     };
@@ -381,6 +397,7 @@ export default function Traveller3D({
     let rafId = 0;
     let lastTime = performance.now();
     let hudTimer = 0;
+    let elapsedSec = 0;
     let frames = 0;
     let fpsAccum = 0;
     let smoothFps = 60;
@@ -389,8 +406,10 @@ export default function Traveller3D({
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
+      elapsedSec += dt;
 
       controller.update(dt, camera);
+      trafficRef.current?.update(dt, elapsedSec);
       renderer.render(scene, camera);
 
       frames++;
@@ -457,6 +476,10 @@ export default function Traveller3D({
       if (builtRef.current) {
         builtRef.current.dispose();
         builtRef.current = null;
+      }
+      if (trafficRef.current) {
+        trafficRef.current.dispose();
+        trafficRef.current = null;
       }
       terrain.dispose();
       terrainRef.current = null;
