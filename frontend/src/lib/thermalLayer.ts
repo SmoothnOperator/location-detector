@@ -17,7 +17,7 @@ export interface ThermalLegendSpec {
 }
 
 export const NASA_GIBS_LST_TILE_URL =
-  "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_Land_Surface_Temp_Day/default/default/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png";
+  "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_L3_Land_Surface_Temp_8Day_Day/default/default/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png";
 
 // Open-Meteo live air temperature (2m) color ramp: -40°C -> +45°C
 const OPEN_METEO_STOPS: { temp: number; rgb: [number, number, number] }[] = [
@@ -46,7 +46,7 @@ export const THERMAL_LEGENDS: Record<ThermalSource, ThermalLegendSpec> = {
     gradientCss:
       "linear-gradient(90deg, rgb(201,0,255) 0%, rgb(37,0,255) 16%, rgb(0,173,255) 33%, rgb(98,255,26) 50%, rgb(255,255,0) 67%, rgb(255,127,0) 83%, rgb(255,1,0) 100%)",
     ticks: ["-73°", "-24°", "1°", "27°", "77°"],
-    note: "VIIRS NOAA-20 · Day",
+    note: "VIIRS NOAA-20 · 8-Day",
   },
 };
 
