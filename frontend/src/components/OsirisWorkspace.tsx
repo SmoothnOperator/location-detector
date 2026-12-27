@@ -326,12 +326,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [activeLayers, setActiveLayers] = useState<ActiveLayersMap>({
     earthquakes: false,
     satellites: false,
-    flights: false,
-    private: false,
-    jets: false,
-    military: false,
-    cargo: false,
-    helicopters: false,
+    flights: true,
+    private: true,
+    jets: true,
+    military: true,
+    cargo: true,
+    helicopters: true,
     wildfires: false,
     news: false,
     cctv: false,
@@ -565,6 +565,25 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           }
         });
       }
+    } else {
+      // Auto-load all 6 global aviation layers on startup so live aircraft render immediately
+      setLayerLoading((prev) => ({ ...prev, flights: true }));
+      fetchLayerLive("flights")
+        .then(({ items, source, flightMeta }) => {
+          setLayerData((prev) => ({ ...prev, flights: items }));
+          if (flightMeta?.updatedAt) {
+            setFlightsUpdatedAt(flightMeta.updatedAt);
+          }
+          pushLog(
+            `Live aviation online: ${items.length.toLocaleString()} aircraft across ${flightMeta?.countriesActive || 0} countries (${source})`
+          );
+        })
+        .catch(() => {
+          pushLog("Warning: could not auto-load live flights");
+        })
+        .finally(() => {
+          setLayerLoading((prev) => ({ ...prev, flights: false }));
+        });
     }
     setUrlHydrated(true);
   }, []);
@@ -574,7 +593,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     if (!urlHydrated) return;
     const url = new URL(window.location.href);
     const activeIds = VALID_URL_LAYERS.filter((id) => activeLayers[id]);
-    const isDefaultOnly = activeIds.length === 1 && activeIds[0] === "confidenceArcs";
+    const defaultSet = new Set<LayerKey>(["confidenceArcs", ...AVIATION_LAYER_KEYS]);
+    const isDefaultOnly =
+      activeIds.length === defaultSet.size && activeIds.every((id) => defaultSet.has(id));
     if (activeIds.length === 0 || isDefaultOnly) {
       url.searchParams.delete("layers");
     } else {
