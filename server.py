@@ -33,12 +33,17 @@ from typing import AsyncIterator, Dict, List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from assistant_utils import run_map_assistant
+from audit_logger import (
+    get_bot_protection_status,
+    log_security_event,
+    verify_turnstile_token,
+)
 from image_security import (
     ImageDedupeCache,
     compute_ahash,
@@ -257,15 +262,62 @@ def check_rate_limit(client_ip: str) -> None:
         _RATE_BUCKETS[client_ip] = hits
 
 
+_AUDIT_STATUS_EVENTS: Dict[int, str] = {
+    401: "auth_failure",
+    403: "access_denied",
+    413: "payload_too_large",
+    429: "rate_limit_hit",
+}
+
+
+def _get_request_id(request: Request) -> Optional[str]:
+    return getattr(request.state, "request_id", None) or request.headers.get("x-request-id")
+
+
+async def _enforce_turnstile(
+    request: Request,
+    form_token: Optional[str] = None,
+) -> None:
+    """Verify Cloudflare Turnstile token when `TURNSTILE_SECRET_KEY` is configured."""
+    token = (
+        request.headers.get("x-turnstile-token", "").strip()
+        or (form_token or "").strip()
+        or None
+    )
+    client_ip = get_client_ip(request)
+    try:
+        await verify_turnstile_token(token, client_ip=client_ip)
+    except HTTPException as exc:
+        log_security_event(
+            "bot_check_failed",
+            request_id=_get_request_id(request),
+            client_ip=client_ip,
+            endpoint=request.url.path,
+            method=request.method,
+            status_code=exc.status_code,
+            outcome="blocked",
+            reason=sanitize_error_detail(exc.detail, "Bot verification failed"),
+        )
+        raise
+
+
 def validate_public_image_url(raw_url: str) -> str:
     """Block non-HTTP(S) schemes, credentials, internal hosts, and forbidden IPs (SSRF guard)."""
     try:
         cleaned, _ips = validate_public_url(raw_url)
         return cleaned
     except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Invalid or forbidden image URL")
+        log_security_event(
+            "ssrf_blocked",
+            endpoint="validate_public_image_url",
+            status_code=400,
+            outcome="blocked",
+            reason=reason,
+        )
         raise HTTPException(
             status_code=400,
-            detail=sanitize_error_detail(exc, "Invalid or forbidden image URL"),
+            detail=reason,
         ) from exc
 
 
@@ -382,6 +434,7 @@ def health():
         "version": "2.0.0",
         "env": load_security_config().env,
         "db_encryption": get_db_encryption_status(),
+        "bot_protection": get_bot_protection_status(),
         "device": "cuda" if cuda_ok else "cpu",
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
@@ -492,8 +545,9 @@ def get_layer(
         Depends(require_role("viewer")),
     ],
 )
-async def map_assistant(body: AssistantRequest):
+async def map_assistant(request: Request, body: AssistantRequest):
     """Natural-language map command endpoint (OSIRIS OI Assist style)."""
+    await _enforce_turnstile(request)
     result = await heavy_guard.run_bounded(
         run_map_assistant,
         body.query,
@@ -659,18 +713,38 @@ def point_intel(lat: float, lon: float):
         Depends(require_role("viewer")),
     ],
 )
-async def cyber_recon(target: str):
+async def cyber_recon(request: Request, target: str):
     """Cyber-OSINT reconnaissance endpoint (DNS, WHOIS, IP/ASN geolocation, URLhaus).
 
     Strictly rejects private, loopback, link-local, and reserved IP addresses (SSRF guard).
     """
+    await _enforce_turnstile(request)
     try:
         cleaned_target = validate_domain_or_ip(target)
         sanitize_recon_target(cleaned_target)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=400, detail=sanitize_error_detail(exc, "Invalid recon target")
-        ) from exc
+        reason = sanitize_error_detail(exc, "Invalid recon target")
+        log_security_event(
+            "ssrf_blocked",
+            request_id=_get_request_id(request),
+            client_ip=get_client_ip(request),
+            endpoint=request.url.path,
+            method=request.method,
+            status_code=400,
+            outcome="blocked",
+            reason=reason,
+        )
+        raise HTTPException(status_code=400, detail=reason) from exc
+    log_security_event(
+        "recon_request",
+        request_id=_get_request_id(request),
+        client_ip=get_client_ip(request),
+        endpoint=request.url.path,
+        method=request.method,
+        status_code=200,
+        outcome="allowed",
+        details={"target": cleaned_target},
+    )
     return await heavy_guard.run_bounded(
         run_recon,
         cleaned_target,
@@ -871,16 +945,33 @@ async def _prepare_uploaded_image(
     *,
     strip_exif: Optional[bool] = None,
     client_ip: Optional[str] = None,
+    request_id: Optional[str] = None,
+    endpoint: Optional[str] = None,
+    method: Optional[str] = None,
 ) -> Tuple[Path, str, dict]:
     """Read/download, scan, sanitize/re-encode, dedupe-check, and sandbox an image."""
+    def _audit_reject(status_code: int, reason: str) -> None:
+        log_security_event(
+            "upload_rejected",
+            request_id=request_id,
+            client_ip=client_ip,
+            endpoint=endpoint,
+            method=method,
+            status_code=status_code,
+            outcome="blocked",
+            reason=reason,
+        )
+
     if file is None and not image_url:
         raise HTTPException(status_code=400, detail="Provide an image file or image_url")
 
     if file is not None:
         content = await file.read(MAX_UPLOAD_BYTES + 1)
         if not content:
+            _audit_reject(400, "Uploaded file is empty")
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
         if len(content) > MAX_UPLOAD_BYTES:
+            _audit_reject(413, "Image exceeds 10 MB upload limit")
             raise HTTPException(
                 status_code=413, detail="Image exceeds 10 MB upload limit"
             )
@@ -889,11 +980,13 @@ async def _prepare_uploaded_image(
         try:
             validate_image_bytes(content, content_type=ct_to_check)
         except ValueError as exc:
+            reason = sanitize_error_detail(
+                exc, "Uploaded file must be a valid JPEG, PNG, or WEBP image"
+            )
+            _audit_reject(400, reason)
             raise HTTPException(
                 status_code=400,
-                detail=sanitize_error_detail(
-                    exc, "Uploaded file must be a valid JPEG, PNG, or WEBP image"
-                ),
+                detail=reason,
             ) from exc
         source_name = file.filename or "upload"
     else:
@@ -912,9 +1005,11 @@ async def _prepare_uploaded_image(
     try:
         await request_guard.run_bounded(scan_bytes_for_malware, content)
     except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Image rejected by security scan")
+        _audit_reject(400, reason)
         raise HTTPException(
             status_code=400,
-            detail=sanitize_error_detail(exc, "Image rejected by security scan"),
+            detail=reason,
         ) from exc
 
     # Items 18-20: decompression-bomb cap, Pillow re-encode sanitization, EXIF GPS handling
@@ -926,9 +1021,11 @@ async def _prepare_uploaded_image(
             scrub_exif=scrub_exif,
         )
     except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Uploaded image failed safety validation")
+        _audit_reject(400, reason)
         raise HTTPException(
             status_code=400,
-            detail=sanitize_error_detail(exc, "Uploaded image failed safety validation"),
+            detail=reason,
         ) from exc
 
     # Item 26: per-IP SHA-256 + perceptual ahash spam/adversarial dedupe throttle
@@ -948,6 +1045,7 @@ async def _prepare_uploaded_image(
         validate_image_file(tmp_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)
+        _audit_reject(400, "Uploaded file is not a valid image")
         raise
 
     return tmp_path, source_name, sanitized
@@ -1053,8 +1151,11 @@ async def predict_location(
     true_lat: Optional[float] = Form(None),
     true_lon: Optional[float] = Form(None),
     strip_exif: Optional[bool] = Form(None),
+    cf_turnstile_token: Optional[str] = Form(None),
 ):
     global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
+
+    await _enforce_turnstile(request, cf_turnstile_token)
 
     try:
         region = validate_region(region)
@@ -1071,6 +1172,9 @@ async def predict_location(
             image_url,
             strip_exif=strip_exif,
             client_ip=get_client_ip(request),
+            request_id=_get_request_id(request),
+            endpoint=request.url.path,
+            method=request.method,
         )
 
         def _run_inference() -> Tuple[LocationPredictor, list]:
@@ -1165,8 +1269,11 @@ async def predict_location_stream(
     true_lat: Optional[float] = Form(None),
     true_lon: Optional[float] = Form(None),
     strip_exif: Optional[bool] = Form(None),
+    cf_turnstile_token: Optional[str] = Form(None),
 ):
     """Streaming prediction pipeline using Server-Sent Events (SSE)."""
+    await _enforce_turnstile(request, cf_turnstile_token)
+
     try:
         region = validate_region(region)
         top_k = validate_top_k(top_k)
@@ -1179,6 +1286,9 @@ async def predict_location_stream(
         image_url,
         strip_exif=strip_exif,
         client_ip=get_client_ip(request),
+        request_id=_get_request_id(request),
+        endpoint=request.url.path,
+        method=request.method,
     )
 
     async def event_generator() -> AsyncIterator[str]:
@@ -1478,6 +1588,29 @@ def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
     )
     application.add_middleware(BodySizeLimitMiddleware)
     install_error_handlers(application)
+
+    async def _http_exception_audit_handler(
+        request: Request, exc: HTTPException
+    ) -> JSONResponse:
+        event_type = _AUDIT_STATUS_EVENTS.get(exc.status_code)
+        if event_type is not None:
+            log_security_event(
+                event_type,
+                request_id=_get_request_id(request),
+                client_ip=get_client_ip(request),
+                endpoint=request.url.path,
+                method=request.method,
+                status_code=exc.status_code,
+                outcome="blocked",
+                reason=sanitize_error_detail(exc.detail, event_type),
+            )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail},
+            headers=exc.headers,
+        )
+
+    application.add_exception_handler(HTTPException, _http_exception_audit_handler)
 
     application.include_router(api_router)
     if _DIST_DIR.exists():
