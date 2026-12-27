@@ -231,12 +231,15 @@ def sanitize_recon_target(
 
 def _open_outbound_url(req: urllib.request.Request, timeout: float = 5.0):
     """Open an outbound HTTP/HTTPS request, honoring optional OUTBOUND_PROXY_URL."""
+    parsed = urllib.parse.urlparse(req.full_url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Disallowed outbound URL scheme: {parsed.scheme!r}")
     proxy_url = os.getenv("OUTBOUND_PROXY_URL", "").strip()
     if proxy_url:
         handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
         opener = urllib.request.build_opener(handler)
         return opener.open(req, timeout=timeout)
-    return urllib.request.urlopen(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 — scheme validated above
 
 
 def _read_bounded_json(

@@ -26,6 +26,26 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+
+
+def _safe_urlopen(req: urllib.request.Request, timeout: float = 12.0):
+    """Open an outbound HTTP/HTTPS request after enforcing scheme allowlist."""
+    if urllib.parse.urlparse(req.full_url).scheme not in ("http", "https"):
+        raise ValueError("Disallowed outbound URL scheme")
+    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 — scheme validated above
+
+
+def _safe_parse_xml(raw_xml: bytes) -> ET.Element:
+    """Parse XML safely via defusedxml when available, rejecting DTD/entities otherwise."""
+    try:
+        import defusedxml.ElementTree as defused_et  # type: ignore
+
+        return defused_et.fromstring(raw_xml)
+    except ImportError:
+        head = raw_xml[:4096].upper()
+        if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+            raise ValueError("XML DTD/entity declarations are forbidden")
+        return ET.fromstring(raw_xml)  # nosec B314 — DTD/entities rejected above
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -871,7 +891,7 @@ def _fetch_tfl_jamcams(limit: int = 1000) -> List[Dict[str, Any]]:
             "https://api.tfl.gov.uk/Place/Type/JamCam",
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             rows = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for item in (rows or [])[:limit]:
@@ -912,7 +932,7 @@ def _fetch_caltrans_cameras(
             f"https://cwwp2.dot.ca.gov/data/{district}/cctv/{filename}",
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for entry in (payload.get("data") or [])[:limit]:
@@ -952,7 +972,7 @@ def _fetch_austin_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
             "https://data.austintexas.gov/resource/b4k4-adkb.json",
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _safe_urlopen(req, timeout=15) as resp:
             rows = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for r in (rows or [])[:limit]:
@@ -983,7 +1003,7 @@ def _fetch_calgary_cameras(limit: int = 400) -> List[Dict[str, Any]]:
             "https://data.calgary.ca/resource/k7p9-kppz.json",
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _safe_urlopen(req, timeout=15) as resp:
             rows = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for idx, r in enumerate((rows or [])[:limit]):
@@ -1019,7 +1039,7 @@ def _fetch_finland_cameras(limit: int = 1000) -> List[Dict[str, Any]]:
                 "Accept-Encoding": "gzip",
             },
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _safe_urlopen(req, timeout=15) as resp:
             raw = resp.read()
             if resp.headers.get("Content-Encoding") == "gzip":
                 raw = gzip.decompress(raw)
@@ -1058,7 +1078,7 @@ def _fetch_singapore_cameras(limit: int = 200) -> List[Dict[str, Any]]:
             "https://api.data.gov.sg/v1/transport/traffic-images",
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         items = payload.get("items") or []
         cams = (items[0].get("cameras") if items else None) or []
@@ -1094,9 +1114,9 @@ def _fetch_hongkong_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
             "https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml",
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             raw_xml = resp.read()
-        root = ET.fromstring(raw_xml)
+        root = _safe_parse_xml(raw_xml)
         out: List[Dict[str, Any]] = []
         for node in root.findall(".//image")[:limit]:
             key = (node.findtext("key") or "").strip()
@@ -1134,7 +1154,7 @@ def _fetch_windy_webcams(limit: int = 40) -> List[Dict[str, Any]]:
             url,
             headers={"User-Agent": "LocationDetectorHUD/2.0", "x-windy-api-key": key},
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _safe_urlopen(req, timeout=8) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for wc in payload.get("webcams") or []:
@@ -1168,7 +1188,7 @@ def _fetch_ottawa_cameras(limit: int = 600) -> List[Dict[str, Any]]:
             "https://traffic.ottawa.ca/map/service/camera",
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _safe_urlopen(req, timeout=15) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         out: List[Dict[str, Any]] = []
         for c in (payload.get("cameras") or [])[:limit]:
@@ -1418,7 +1438,7 @@ def get_weather_grid() -> List[Dict[str, Any]]:
     )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/1.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _safe_urlopen(req, timeout=8) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw if isinstance(raw, list) else [raw]
         items: List[Dict[str, Any]] = []
@@ -1604,7 +1624,7 @@ def _strip_html(raw: str) -> str:
 
 def _parse_rss_items(xml_bytes: bytes, source_label: str, limit: int = 12) -> List[Dict[str, Any]]:
     """Parse RSS 2.0 XML into normalized geocoded headline dicts."""
-    root = ET.fromstring(xml_bytes)
+    root = _safe_parse_xml(xml_bytes)
     items: List[Dict[str, Any]] = []
     for node in root.findall(".//item")[:limit]:
         title = _strip_html(node.findtext("title") or "")
@@ -1645,7 +1665,7 @@ def get_live_news(limit: int = 24) -> List[Dict[str, Any]]:
     for source_label, feed_url in _NEWS_RSS_FEEDS:
         try:
             req = urllib.request.Request(feed_url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-            with urllib.request.urlopen(req, timeout=6) as resp:
+            with _safe_urlopen(req, timeout=6) as resp:
                 collected.extend(_parse_rss_items(resp.read(), source_label, limit=12))
         except Exception:
             continue
@@ -1690,7 +1710,7 @@ def _fetch_wb_bulk_population() -> Dict[str, int]:
     """Fetch latest population per ISO3 code in a single World Bank API request."""
     try:
         req = urllib.request.Request(_WB_BULK_POP_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _safe_urlopen(req, timeout=10) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         pops: Dict[str, int] = {}
@@ -1711,7 +1731,7 @@ def _fetch_wb_indicator(iso3: str, indicator: str) -> Tuple[Optional[float], Opt
     url = f"https://api.worldbank.org/v2/country/{urllib.parse.quote(iso3)}/indicator/{indicator}?format=json&mrnev=1"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with _safe_urlopen(req, timeout=6) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         if rows and rows[0].get("value") is not None:
@@ -1738,7 +1758,7 @@ def sync_countries(force: bool = False) -> int:
 
     try:
         req = urllib.request.Request(_COUNTRIES_JSON_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             raw_list = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return count

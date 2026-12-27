@@ -24,9 +24,28 @@ from __future__ import annotations
 import concurrent.futures
 import gzip
 import json
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+
+
+def _safe_urlopen(req: urllib.request.Request, timeout: int = 20):
+    if urllib.parse.urlparse(req.full_url).scheme not in ("http", "https"):
+        raise ValueError("Disallowed outbound URL scheme")
+    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 — scheme validated above
+
+
+def _safe_parse_xml(raw_xml: bytes) -> ET.Element:
+    try:
+        import defusedxml.ElementTree as defused_et  # type: ignore
+
+        return defused_et.fromstring(raw_xml)
+    except ImportError:
+        head = raw_xml[:4096].upper()
+        if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+            raise ValueError("XML DTD/entity declarations are forbidden")
+        return ET.fromstring(raw_xml)  # nosec B314 — DTD/entities rejected above
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -56,7 +75,7 @@ def _get_json(url: str, timeout: int = 20, referer: str | None = None) -> Any:
     if referer:
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _safe_urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
         if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
             raw = gzip.decompress(raw)
@@ -102,9 +121,9 @@ def fetch_spain_catalonia() -> Tuple[str, List[List[Any]]]:
             "https://www.gencat.cat/transit/opendata/cameres.xml",
             headers={"User-Agent": "Mozilla/5.0"},
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _safe_urlopen(req, timeout=20) as resp:
             raw = resp.read()
-        root = ET.fromstring(raw)
+        root = _safe_parse_xml(raw)
         rows: List[List[Any]] = []
         idx = 0
         for elem in root.iter():

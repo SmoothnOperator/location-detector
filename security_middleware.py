@@ -237,7 +237,7 @@ BLOCKED_EXACT_HOSTS: FrozenSet[str] = frozenset(
     {
         "localhost",
         "localhost.localdomain",
-        "0.0.0.0",
+        "0.0.0.0",  # nosec B104 — blocklist entry, not a socket bind
         "metadata.google.internal",
         "metadata.goog",
         "instance-data",

@@ -362,11 +362,12 @@ def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
         query = urllib.parse.urlencode(
             {"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "json", "zoom": 10}
         )
+        url = f"https://nominatim.openstreetmap.org/reverse?{query}"
         req = urllib.request.Request(
-            f"https://nominatim.openstreetmap.org/reverse?{query}",
+            url,
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=4) as resp:
+        with urllib.request.urlopen(req, timeout=4) as resp:  # nosec B310 — hardcoded https:// Nominatim endpoint
             data = json.loads(resp.read().decode("utf-8"))
         addr = data.get("address", {})
         parts = [

@@ -31,11 +31,14 @@ def _set_cached(key: str, ttl_seconds: float, data: Any) -> Any:
 
 
 def _fetch_json(url: str, timeout: int = 8) -> Any:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Disallowed URL scheme: {parsed.scheme!r}")
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "LocationDetectorHUD/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 — scheme validated above
         return json.loads(resp.read().decode("utf-8"))
 
 
