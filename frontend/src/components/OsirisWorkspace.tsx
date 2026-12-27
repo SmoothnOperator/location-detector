@@ -1972,21 +1972,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           <div className="group relative">
             <button
               type="button"
-              onClick={() => setShowIntro(true)}
-              aria-label="Replay intro"
-              title="Replay intro"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-zinc-400 transition hover:bg-white/10 hover:text-emerald-400"
-            >
-              <Play className="h-4 w-4" />
-            </button>
-            <span className="pointer-events-none absolute left-11 top-1/2 flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-zinc-950/90 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-              Replay Intro
-            </span>
-          </div>
-
-          <div className="group relative">
-            <button
-              type="button"
               onClick={() => setDrawerOpen((v) => !v)}
               aria-label={drawerOpen ? "Collapse drawer" : "Expand drawer"}
               title={drawerOpen ? "Collapse drawer" : "Expand drawer"}
