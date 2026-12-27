@@ -482,3 +482,66 @@
   animation: slow-spin 110s linear infinite;
   will-change: transform;
 }
+
+/* Multi-theme CSS design tokens (Obsidian / Earth / Tactical / Thermal) */
+[data-theme="obsidian"] {
+  --gd-accent: #e4e4e7;
+  --gd-accent-dot: #38bdf8;
+  --gd-rim: rgba(255, 255, 255, 0.14);
+  --gd-glow: rgba(148, 163, 184, 0.16);
+}
+
+[data-theme="earth"] {
+  --gd-accent: #7dd3fc;
+  --gd-accent-dot: #38bdf8;
+  --gd-rim: rgba(56, 189, 248, 0.28);
+  --gd-glow: rgba(56, 189, 248, 0.2);
+}
+
+[data-theme="tactical"] {
+  --gd-accent: #6ee7b7;
+  --gd-accent-dot: #10b981;
+  --gd-rim: rgba(16, 185, 129, 0.30);
+  --gd-glow: rgba(16, 185, 129, 0.22);
+}
+
+[data-theme="thermal"] {
+  --gd-accent: #fcd34d;
+  --gd-accent-dot: #f59e0b;
+  --gd-rim: rgba(245, 158, 11, 0.30);
+  --gd-glow: rgba(245, 158, 11, 0.22);
+}
+
+.gd-accent-dot {
+  background-color: var(--gd-accent-dot, #38bdf8);
+  box-shadow: 0 0 8px var(--gd-accent-dot, #38bdf8);
+  animation: gd-beacon 2.4s ease-in-out infinite;
+}
+
+.gd-glass-rail {
+  border-color: var(--gd-rim, rgba(255, 255, 255, 0.1));
+  box-shadow:
+    0 18px 40px -16px rgba(0, 0, 0, 0.85),
+    0 0 24px -8px var(--gd-glow, rgba(148, 163, 184, 0.14)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.gd-telemetry-pill {
+  border-color: var(--gd-rim, rgba(255, 255, 255, 0.1));
+  box-shadow:
+    0 10px 26px -10px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+@keyframes gd-beacon {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}

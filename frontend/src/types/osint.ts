@@ -143,9 +143,14 @@ export interface CctvFeed {
   id?: string;
   name: string;
   city?: string;
+  country?: string;
+  region?: string;
   lat: number;
   lon: number;
   url: string;
+  stream_url?: string | null;
+  preview_url?: string | null;
+  media_type?: "mp4" | "hls" | "mjpeg" | "jpg" | "link";
   source?: string;
   distance_km?: number;
 }
@@ -351,6 +356,8 @@ export interface PlaceSearchResult {
   lon: number;
 }
 
+export type GlobeTheme = "obsidian" | "earth" | "tactical" | "thermal";
+
 export type LayerKey =
   | "earthquakes"
   | "satellites"
@@ -358,6 +365,7 @@ export type LayerKey =
   | "wildfires"
   | "news"
   | "cctv"
+  | "cctv_previews"
   | "countries"
   | "maritime"
   | "cables"
@@ -365,6 +373,7 @@ export type LayerKey =
   | "capitals"
   | "weather_grid"
   | "rainRadar"
+  | "clouds"
   | "solarTerminator"
   | "heatmap"
   | "confidenceArcs";

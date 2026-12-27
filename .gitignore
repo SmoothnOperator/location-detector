@@ -21,6 +21,8 @@ env/
 
 # Local datasets & test outputs
 data/
+!frontend/public/data/
+!frontend/public/data/global_cameras.json
 datasets/
 outputs/
 *.csv

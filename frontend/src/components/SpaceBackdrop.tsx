@@ -236,22 +236,27 @@ export default function SpaceBackdrop() {
     resize();
     window.addEventListener("resize", resize);
 
+    let lastDraw = 0;
     const draw = (now: number) => {
       if (width < 2 || height < 2 || !staticLayer || staticLayer.width < 1 || staticLayer.height < 1) {
         resize();
         rafId = requestAnimationFrame(draw);
         return;
       }
-      const t = now * 0.001;
-      ctx.clearRect(0, 0, width, height);
-      ctx.drawImage(staticLayer, 0, 0, width, height);
+      // Throttle subtle star twinkling to ~12 FPS to keep GPU headroom free for the 3D globe
+      if (now - lastDraw >= 80) {
+        lastDraw = now;
+        const t = now * 0.001;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(staticLayer, 0, 0, width, height);
 
-      for (const s of twinklers) {
-        const a = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
-        ctx.fillStyle = `rgba(255, 255, 255, ${a.toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(s.nx * width, s.ny * height, s.r, 0, Math.PI * 2);
-        ctx.fill();
+        for (const s of twinklers) {
+          const a = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
+          ctx.fillStyle = `rgba(255, 255, 255, ${a.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(s.nx * width, s.ny * height, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
       rafId = requestAnimationFrame(draw);

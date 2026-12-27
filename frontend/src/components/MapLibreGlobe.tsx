@@ -2,14 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
-import { Plus, Minus, RotateCcw, Ruler } from "lucide-react";
-import {
-  createAtmosphereSolarLayer,
-  createGeodesicRadarLayer,
-  type AtmosphereShaderState,
-  type RadarShaderState,
-  type RadarTarget,
-} from "@/lib/globeShaders";
+import { Plus, Minus, RotateCcw, Ruler, Box } from "lucide-react";
 import type {
   ActualPoint,
   CableItem,
@@ -19,6 +12,7 @@ import type {
   EarthquakeItem,
   FlightItem,
   FlyTarget,
+  GlobeTheme,
   HubItem,
   MaritimeItem,
   NewsIncidentItem,
@@ -131,6 +125,7 @@ interface MapLibreGlobeProps {
   onMapClick?: (lat: number, lon: number) => void;
   selectedRank: number | null;
   globeSkin?: "day" | "night";
+  theme?: GlobeTheme;
   mapMode?: "3d" | "2d";
   loading?: boolean;
   earthquakes?: EarthquakeItem[];
@@ -145,6 +140,8 @@ interface MapLibreGlobeProps {
   onSelectCountry?: (iso2: string) => void;
   maritime?: MaritimeItem[];
   cctv?: CctvFeed[];
+  showCctvPreviews?: boolean;
+  selectedCctvIds?: string[];
   weatherGrid?: WeatherGridItem[];
   rainFrame?: RainFrame | null;
   onSelectCctv?: (cam: CctvFeed) => void;
@@ -170,6 +167,7 @@ export default function MapLibreGlobe({
   onMapClick,
   selectedRank,
   globeSkin = "night",
+  theme,
   mapMode = "3d",
   loading = false,
   earthquakes = [],
@@ -184,6 +182,8 @@ export default function MapLibreGlobe({
   onSelectCountry,
   maritime = [],
   cctv = [],
+  showCctvPreviews = false,
+  selectedCctvIds = [],
   weatherGrid = [],
   rainFrame = null,
   onSelectCctv,
@@ -201,7 +201,10 @@ export default function MapLibreGlobe({
   dockLeftOffset = 0,
   dockRightOffset = 0,
 }: MapLibreGlobeProps) {
+  const resolvedTheme: GlobeTheme =
+    theme ?? (globeSkin === "day" ? "earth" : "obsidian");
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const telemetryRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const readyRef = useRef(false);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -210,54 +213,26 @@ export default function MapLibreGlobe({
   const onSelectCountryRef = useRef(onSelectCountry);
   const onSelectCctvRef = useRef(onSelectCctv);
   const onViewportChangeRef = useRef(onViewportChange);
-  const atmoStateRef = useRef<AtmosphereShaderState>({
-    globeSkin,
-    showSolarTerminator,
-  });
-  const radarStateRef = useRef<RadarShaderState>({
-    targets: [],
-    reducedMotion: false,
-  });
+  const cctvRef = useRef<CctvFeed[]>(cctv);
+  const cctvByIdRef = useRef<Map<string, CctvFeed>>(new Map());
+  const showCctvPreviewsRef = useRef(showCctvPreviews);
   const [styleTick, setStyleTick] = useState(0);
+  const [isTilted, setIsTilted] = useState(false);
+  const [previewCards, setPreviewCards] = useState<{ cam: CctvFeed; x: number; y: number }[]>([]);
+  const [previewNonce, setPreviewNonce] = useState(() => Math.floor(Date.now() / 15000));
 
   useEffect(() => {
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    radarStateRef.current.reducedMotion = Boolean(reducedMotion);
-  }, []);
-
-  useEffect(() => {
-    atmoStateRef.current = { globeSkin, showSolarTerminator };
-    mapRef.current?.triggerRepaint();
-  }, [globeSkin, showSolarTerminator]);
-
-  useEffect(() => {
-    const targets: RadarTarget[] = [];
-    if (predictions.length > 0) {
-      const activePred =
-        (selectedRank ? predictions.find((p) => p.rank === selectedRank) : null) ??
-        predictions[0];
-      targets.push({
-        lat: activePred.lat,
-        lon: activePred.lon,
-        radiusKm: 180,
-        color: [0.22, 0.74, 0.97],
-        sweep: false,
-      });
+    cctvRef.current = cctv;
+    const mapById = new Map<string, CctvFeed>();
+    for (const cam of cctv) {
+      const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+      mapById.set(cid, cam);
     }
-    if (sweepCircle) {
-      targets.push({
-        lat: sweepCircle.lat,
-        lon: sweepCircle.lon,
-        radiusKm: sweepCircle.radiusKm || 50,
-        color: [0.06, 0.73, 0.51],
-        sweep: true,
-      });
-    }
-    radarStateRef.current.targets = targets;
-    mapRef.current?.triggerRepaint();
-  }, [predictions, selectedRank, sweepCircle]);
+    cctvByIdRef.current = mapById;
+  }, [cctv]);
+  useEffect(() => {
+    showCctvPreviewsRef.current = showCctvPreviews;
+  }, [showCctvPreviews]);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -282,12 +257,21 @@ export default function MapLibreGlobe({
       zoom: WORLD_ZOOM,
       minZoom: 0.9,
       maxZoom: 18,
+      maxPitch: 75,
       pitch: 0,
+      renderWorldCopies: false,
       canvasContextAttributes: { antialias: true, alpha: true },
       attributionControl: { compact: true },
       style: {
         version: 8,
         projection: { type: "globe" },
+        glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+        light: {
+          anchor: "viewport",
+          color: "#f8fafc",
+          intensity: 0.58,
+          position: [1.5, 90, 62],
+        },
         sky: {
           "sky-color": "transparent",
           "sky-horizon-blend": 0.45,
@@ -332,7 +316,14 @@ export default function MapLibreGlobe({
             tileSize: 256,
             maxzoom: 16,
           },
+          "openfreemap-src": {
+            type: "vector",
+            url: "https://tiles.openfreemap.org/planet",
+            maxzoom: 14,
+          },
           "solar-src": { type: "geojson", data: emptyFC() },
+          "country-borders-src": { type: "geojson", data: emptyFC() },
+          "country-names-src": { type: "geojson", data: emptyFC() },
           "highlight-src": { type: "geojson", data: emptyFC() },
           "sweep-src": { type: "geojson", data: emptyFC() },
           "recon-src": { type: "geojson", data: emptyFC() },
@@ -348,6 +339,8 @@ export default function MapLibreGlobe({
           "earthquakes-src": { type: "geojson", data: emptyFC() },
           "wildfires-src": { type: "geojson", data: emptyFC() },
           "news-src": { type: "geojson", data: emptyFC() },
+          "cctv-src": { type: "geojson", data: emptyFC() },
+          "cctv-selected-src": { type: "geojson", data: emptyFC() },
           "ruler-src": { type: "geojson", data: emptyFC() },
         },
         layers: [
@@ -373,10 +366,11 @@ export default function MapLibreGlobe({
             id: "base-esri-dark-labels",
             type: "raster",
             source: "esri-dark-labels",
+            minzoom: 5.0,
             layout: { visibility: "visible" },
             paint: {
               "raster-saturation": -1,
-              "raster-opacity": 0.9,
+              "raster-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0, 5.45, 0.9],
               "raster-brightness-max": 0.92,
             },
           },
@@ -384,8 +378,65 @@ export default function MapLibreGlobe({
             id: "base-esri-labels",
             type: "raster",
             source: "esri-labels",
+            minzoom: 5.0,
             layout: { visibility: "none" },
-            paint: { "raster-opacity": 0.9 },
+            paint: {
+              "raster-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0, 5.45, 0.9],
+            },
+          },
+          {
+            id: "3d-buildings-layer",
+            type: "fill-extrusion",
+            source: "openfreemap-src",
+            "source-layer": "building",
+            minzoom: 13.8,
+            filter: ["!=", ["get", "hide_3d"], true],
+            layout: { visibility: "visible" },
+            paint: {
+              "fill-extrusion-color": [
+                "interpolate",
+                ["linear"],
+                ["coalesce", ["get", "render_height"], 10],
+                0,
+                "#3f3f46",
+                30,
+                "#52525b",
+                120,
+                "#a1a1aa",
+              ],
+              "fill-extrusion-height": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                13.8,
+                0,
+                14.6,
+                ["coalesce", ["get", "render_height"], 10],
+              ],
+              "fill-extrusion-base": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                13.8,
+                0,
+                14.6,
+                ["coalesce", ["get", "render_min_height"], 0],
+              ],
+              "fill-extrusion-opacity": 0.88,
+              "fill-extrusion-vertical-gradient": true,
+            },
+          },
+          {
+            id: "country-borders-layer",
+            type: "line",
+            source: "country-borders-src",
+            maxzoom: 5.5,
+            layout: { visibility: "none" },
+            paint: {
+              "line-color": "rgba(255, 255, 255, 0.42)",
+              "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.65, 4.5, 1.0, 5.4, 1.0],
+              "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.9, 4.95, 0.8, 5.4, 0],
+            },
           },
           {
             id: "solar-fill",
@@ -597,6 +648,57 @@ export default function MapLibreGlobe({
             },
           },
           {
+            id: "cctv-layer",
+            type: "circle",
+            source: "cctv-src",
+            paint: {
+              "circle-radius": [
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                1.5,
+                2.5,
+                6,
+                3.4,
+                10,
+                4.6,
+                14,
+                6.2,
+              ],
+              "circle-color": "#10b981",
+              "circle-opacity": 0.9,
+              "circle-stroke-width": 1,
+              "circle-stroke-color": "#052e16",
+            },
+          },
+          {
+            id: "cctv-selected-layer",
+            type: "circle",
+            source: "cctv-selected-src",
+            paint: {
+              "circle-radius": 10,
+              "circle-color": "rgba(245, 158, 11, 0.2)",
+              "circle-stroke-width": 2.2,
+              "circle-stroke-color": "#f59e0b",
+            },
+          },
+          {
+            id: "cctv-selected-label",
+            type: "symbol",
+            source: "cctv-selected-src",
+            layout: {
+              "text-field": ["get", "slot"],
+              "text-font": ["Noto Sans Bold"],
+              "text-size": 10,
+              "text-allow-overlap": true,
+            },
+            paint: {
+              "text-color": "#fef3c7",
+              "text-halo-color": "#09090b",
+              "text-halo-width": 1.2,
+            },
+          },
+          {
             id: "ruler-layer",
             type: "circle",
             source: "ruler-src",
@@ -605,6 +707,28 @@ export default function MapLibreGlobe({
               "circle-color": "#f59e0b",
               "circle-stroke-width": 2,
               "circle-stroke-color": "#09090b",
+            },
+          },
+          {
+            id: "country-names-layer",
+            type: "symbol",
+            source: "country-names-src",
+            maxzoom: 5.0,
+            layout: {
+              visibility: "none",
+              "text-field": ["get", "name"],
+              "text-font": ["Noto Sans Bold"],
+              "text-size": ["interpolate", ["linear"], ["zoom"], 1, 9, 2.5, 11, 4.5, 13.5, 5.0, 14.5],
+              "text-letter-spacing": 0.14,
+              "text-max-width": 8,
+              "text-padding": 4,
+              "symbol-sort-key": ["coalesce", ["get", "rank"], 6],
+            },
+            paint: {
+              "text-color": "#f8fafc",
+              "text-halo-color": "rgba(2, 6, 23, 0.82)",
+              "text-halo-width": 1.3,
+              "text-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.88, 4.4, 0.95, 4.95, 0],
             },
           },
         ],
@@ -628,20 +752,54 @@ export default function MapLibreGlobe({
       "wildfires-layer",
       "news-layer",
       "cables-layer",
+      "cctv-layer",
     ];
+
+    let aborted = false;
 
     map.on("load", () => {
       readyRef.current = true;
-      try {
-        if (!map.getLayer("glsl-atmosphere-solar")) {
-          map.addLayer(createAtmosphereSolarLayer(() => atmoStateRef.current), "cables-layer");
-        }
-        if (!map.getLayer("glsl-geodesic-radar")) {
-          map.addLayer(createGeodesicRadarLayer(() => radarStateRef.current), "arcs-layer");
-        }
-      } catch (err) {
-        console.warn("[GeoDetector GLSL] Failed to register custom shader layers:", err);
-      }
+
+      // Load clean country polygons + label centroids so zoomed-out Earth (Satellite) mode
+      // shows ONLY country names first, then state/city labels fade in at zoom 5.0+.
+      fetch(
+        "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((geo) => {
+          if (aborted || !geo || !Array.isArray(geo.features)) return;
+          const borderSrc = map.getSource("country-borders-src") as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          if (borderSrc) borderSrc.setData(geo);
+
+          const labelFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+          for (const f of geo.features) {
+            const p = f?.properties;
+            const rawName = p?.NAME || p?.ADMIN;
+            const lx = Number(p?.LABEL_X);
+            const ly = Number(p?.LABEL_Y);
+            if (!rawName || !Number.isFinite(lx) || !Number.isFinite(ly)) continue;
+            labelFeatures.push({
+              type: "Feature",
+              properties: {
+                name: String(rawName).toUpperCase(),
+                rank: Number.isFinite(Number(p?.LABELRANK)) ? Number(p.LABELRANK) : 6,
+              },
+              geometry: { type: "Point", coordinates: [lx, ly] },
+            });
+          }
+          const nameSrc = map.getSource("country-names-src") as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          if (nameSrc) {
+            nameSrc.setData({ type: "FeatureCollection", features: labelFeatures });
+          }
+        })
+        .catch(() => {
+          // Graceful fallback: Esri labels still appear when zoomed in
+        });
+
       setStyleTick((v) => v + 1);
 
       for (const layerId of hoverLayers) {
@@ -674,8 +832,19 @@ export default function MapLibreGlobe({
         }
       });
 
+      map.on("click", "cctv-layer", (e) => {
+        const cid = e.features?.[0]?.properties?.id;
+        if (cid) {
+          e.preventDefault();
+          const cam = cctvByIdRef.current.get(String(cid));
+          if (cam) onSelectCctvRef.current?.(cam);
+        }
+      });
+
       map.on("click", (e) => {
-        const hits = map.queryRenderedFeatures(e.point, { layers: ["countries-layer"] });
+        const hits = map.queryRenderedFeatures(e.point, {
+          layers: ["countries-layer", "cctv-layer"],
+        });
         if (hits.length > 0) return;
         onMapClickRef.current?.(e.lngLat.lat, e.lngLat.lng);
       });
@@ -701,14 +870,44 @@ export default function MapLibreGlobe({
     };
     map.on("moveend", emitViewport);
 
+    // Zero-lag live cursor telemetry HUD (direct DOM text write = 0 React re-renders)
+    let hudLat = WORLD_CENTER[1];
+    let hudLon = WORLD_CENTER[0];
+    const writeHud = () => {
+      if (!telemetryRef.current) return;
+      const z = map.getZoom();
+      const altKm = Math.round(16000 / Math.pow(2, z - 1));
+      const altStr = altKm >= 1000 ? `${(altKm / 1000).toFixed(1)}k km` : `${Math.max(1, altKm)} km`;
+      const latDir = hudLat >= 0 ? "N" : "S";
+      const lonDir = hudLon >= 0 ? "E" : "W";
+      telemetryRef.current.textContent =
+        `${Math.abs(hudLat).toFixed(2)}°${latDir} · ${Math.abs(hudLon).toFixed(2)}°${lonDir} · Z${z.toFixed(1)} · ${altStr}`;
+    };
+    const onHudMove = (e: maplibregl.MapMouseEvent) => {
+      hudLat = e.lngLat.lat;
+      hudLon = e.lngLat.lng;
+      writeHud();
+    };
+    const onPitch = () => {
+      setIsTilted(map.getPitch() > 15);
+    };
+    map.on("mousemove", onHudMove);
+    map.on("zoom", writeHud);
+    map.on("pitch", onPitch);
+    map.on("load", writeHud);
+
     const onResize = () => map.resize();
     window.addEventListener("resize", onResize);
 
     mapRef.current = map;
 
     return () => {
+      aborted = true;
       if (vpTimer) clearTimeout(vpTimer);
       map.off("moveend", emitViewport);
+      map.off("mousemove", onHudMove);
+      map.off("zoom", writeHud);
+      map.off("pitch", onPitch);
       window.removeEventListener("resize", onResize);
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
@@ -726,8 +925,14 @@ export default function MapLibreGlobe({
     try {
       map.setProjection({ type: mapMode === "3d" ? "globe" : "mercator" });
       if (mapMode === "2d") {
+        if (map.getLayer("3d-buildings-layer")) {
+          map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
+        }
         map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.2, Math.min(map.getZoom(), 3.2)), duration: 450 });
       } else {
+        if (map.getLayer("3d-buildings-layer")) {
+          map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
+        }
         map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 450 });
       }
     } catch {
@@ -735,16 +940,118 @@ export default function MapLibreGlobe({
     }
   }, [mapMode, styleTick]);
 
-  // Switch Black & Grey Dark Canvas (night) vs Satellite (day)
+  // Apply 4 cinematic themes (Obsidian / Earth / Tactical / Thermal)
+  // via zero-cost GPU raster paint grading + live MapLibre sky atmosphere.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-    const isNight = globeSkin === "night";
-    map.setLayoutProperty("base-esri-sat", "visibility", isNight ? "none" : "visible");
-    map.setLayoutProperty("base-esri-labels", "visibility", isNight ? "none" : "visible");
-    map.setLayoutProperty("base-esri-dark", "visibility", isNight ? "visible" : "none");
-    map.setLayoutProperty("base-esri-dark-labels", "visibility", isNight ? "visible" : "none");
-  }, [globeSkin, styleTick]);
+    const isEarth = resolvedTheme === "earth";
+    const isTactical = resolvedTheme === "tactical";
+    const isThermal = resolvedTheme === "thermal";
+
+    map.setLayoutProperty("base-esri-sat", "visibility", isEarth ? "visible" : "none");
+    map.setLayoutProperty("base-esri-labels", "visibility", isEarth ? "visible" : "none");
+    map.setLayoutProperty("base-esri-dark", "visibility", isEarth ? "none" : "visible");
+    map.setLayoutProperty("base-esri-dark-labels", "visibility", isEarth ? "none" : "visible");
+
+    // World_Dark_Gray_Base already bakes country names + borders into its raster tiles.
+    // Only show Natural Earth country borders/names in Earth (Satellite) mode below zoom 5.0.
+    if (map.getLayer("country-borders-layer")) {
+      map.setLayoutProperty("country-borders-layer", "visibility", isEarth ? "visible" : "none");
+    }
+    if (map.getLayer("country-names-layer")) {
+      map.setLayoutProperty("country-names-layer", "visibility", isEarth ? "visible" : "none");
+    }
+
+    // Theme-tuned 3D buildings palette + opacity
+    if (map.getLayer("3d-buildings-layer")) {
+      if (isEarth) {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "case",
+          ["has", "colour"],
+          ["to-color", ["get", "colour"], "#cbd5e1"],
+          ["interpolate", ["linear"], ["coalesce", ["get", "render_height"], 10], 0, "#cbd5e1", 40, "#e2e8f0", 120, "#f8fafc"],
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.86);
+      } else if (isTactical) {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["get", "render_height"], 10],
+          0,
+          "#064e3b",
+          35,
+          "#10b981",
+          120,
+          "#6ee7b7",
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.88);
+      } else if (isThermal) {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["get", "render_height"], 10],
+          0,
+          "#451a03",
+          35,
+          "#d97706",
+          120,
+          "#fde68a",
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.88);
+      } else {
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-color", [
+          "interpolate",
+          ["linear"],
+          ["coalesce", ["get", "render_height"], 10],
+          0,
+          "#3f3f46",
+          35,
+          "#52525b",
+          120,
+          "#a1a1aa",
+        ]);
+        map.setPaintProperty("3d-buildings-layer", "fill-extrusion-opacity", 0.88);
+      }
+    }
+
+    // Theme-tuned Dark Gray Canvas paint grading (zero extra tile downloads!)
+    if (!isEarth) {
+      map.setPaintProperty("base-esri-dark", "raster-saturation", isTactical || isThermal ? -0.35 : -1);
+      map.setPaintProperty("base-esri-dark", "raster-hue-rotate", isTactical ? 135 : isThermal ? 28 : 0);
+      map.setPaintProperty("base-esri-dark", "raster-brightness-max", isTactical ? 0.56 : isThermal ? 0.62 : 0.58);
+      map.setPaintProperty("base-esri-dark", "raster-contrast", isTactical ? 0.42 : isThermal ? 0.38 : 0.32);
+    }
+
+    // Live 3D atmosphere horizon halo per theme
+    try {
+      const horizonColor = isEarth
+        ? "rgba(56, 189, 248, 0.52)"
+        : isTactical
+          ? "rgba(16, 185, 129, 0.42)"
+          : isThermal
+            ? "rgba(245, 158, 11, 0.42)"
+            : "rgba(148, 163, 184, 0.30)";
+      const fogColor = isEarth
+        ? "rgba(12, 34, 68, 0.32)"
+        : isTactical
+          ? "rgba(2, 24, 18, 0.32)"
+          : isThermal
+            ? "rgba(28, 16, 4, 0.32)"
+            : "rgba(9, 9, 11, 0.28)";
+      map.setSky({
+        "sky-color": "transparent",
+        "sky-horizon-blend": 0.48,
+        "horizon-color": horizonColor,
+        "horizon-fog-blend": 0.56,
+        "fog-color": fogColor,
+        "fog-ground-blend": 0.35,
+        "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.56, 5, 0.22, 8, 0],
+      });
+    } catch {
+      // Safe guard if sky API unavailable during transition
+    }
+  }, [resolvedTheme, styleTick]);
 
   // Native GPU RainViewer radar raster layer (low maxzoom to avoid HTTP 429 rate-limits)
   useEffect(() => {
@@ -790,11 +1097,13 @@ export default function MapLibreGlobe({
     if (!map || !readyRef.current) return;
 
     const syncSolar = () => {
-      // Handled smoothly in real-time by the GLSL glsl-atmosphere-solar shader;
-      // keep solar-src empty to avoid double-darkening the night hemisphere.
       const src = map.getSource("solar-src") as maplibregl.GeoJSONSource | undefined;
-      if (src) src.setData(emptyFC());
-      map.triggerRepaint();
+      if (!src) return;
+      src.setData(
+        showSolarTerminator
+          ? { type: "FeatureCollection", features: [buildNightPolygon(new Date())] }
+          : emptyFC()
+      );
     };
     syncSolar();
 
@@ -1071,7 +1380,59 @@ export default function MapLibreGlobe({
     styleTick,
   ]);
 
-  // Interactive HTML Markers (Predictions, Actual Pin, Satellites, CCTV)
+  // Dedicated GPU GeoJSON sync for 25k+ global CCTV dots (never re-runs on ruler/selection edits)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("cctv-src") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    src.setData({
+      type: "FeatureCollection",
+      features: cctv.map((cam) => {
+        const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+        const place = [cam.city, cam.country].filter(Boolean).join(", ");
+        const badge =
+          cam.media_type === "hls"
+            ? "HLS"
+            : cam.media_type === "mp4"
+              ? "MP4"
+              : cam.media_type === "mjpeg"
+                ? "MJPEG"
+                : cam.preview_url
+                  ? "LIVE"
+                  : "LINK";
+        return {
+          type: "Feature",
+          properties: {
+            id: cid,
+            label: `${cam.name}${place ? ` · ${place}` : ""} [${badge} · ${cam.source || "public"}]`,
+          },
+          geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
+        };
+      }),
+    });
+  }, [cctv, styleTick]);
+
+  // Dedicated highlight ring sync for open Camera Wall feeds (up to 8)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const src = map.getSource("cctv-selected-src") as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+    const selectedFeatures: GeoJSON.Feature[] = [];
+    selectedCctvIds.forEach((cid, idx) => {
+      const cam = cctvByIdRef.current.get(cid);
+      if (!cam) return;
+      selectedFeatures.push({
+        type: "Feature",
+        properties: { id: cid, slot: String(idx + 1) },
+        geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
+      });
+    });
+    src.setData({ type: "FeatureCollection", features: selectedFeatures });
+  }, [selectedCctvIds, cctv, styleTick]);
+
+  // Interactive HTML Markers (Predictions, Actual Pin, Satellites — 5k+ CCTV uses GPU GeoJSON)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
@@ -1109,23 +1470,67 @@ export default function MapLibreGlobe({
         new maplibregl.Marker({ element: el }).setLngLat([sat.lon, sat.lat]).addTo(map)
       );
     });
+  }, [predictions, actual, satellites, styleTick]);
 
-    cctv.forEach((cam) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = "CAM";
-      btn.title = `Live Cam: ${cam.name} (${cam.city || "Public"})`;
-      btn.style.cssText =
-        "padding:1px 5px;border-radius:4px;background:#052e16;border:1px solid #10b981;color:#6ee7b7;font-family:ui-monospace,monospace;font-size:8px;font-weight:700;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.6);";
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        onSelectCctvRef.current?.(cam);
-      });
-      markersRef.current.push(
-        new maplibregl.Marker({ element: btn }).setLngLat([cam.lon, cam.lat]).addTo(map)
-      );
-    });
-  }, [predictions, actual, satellites, cctv, styleTick]);
+  // OSIRIS-style floating live snapshot bubbles anchored to up to 6 visible cams at city zoom
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current || !showCctvPreviews || cctv.length === 0) {
+      setPreviewCards([]);
+      return;
+    }
+
+    let rafId = 0;
+    const recompute = () => {
+      rafId = 0;
+      if (!showCctvPreviewsRef.current || map.getZoom() < 11.2) {
+        setPreviewCards([]);
+        return;
+      }
+      const bounds = map.getBounds();
+      const canvas = map.getCanvas();
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      const placed: { cam: CctvFeed; x: number; y: number }[] = [];
+      for (const cam of cctvRef.current) {
+        const preview = cam.preview_url;
+        if (!preview || !(preview.startsWith("https://") || preview.startsWith("http://"))) {
+          continue;
+        }
+        if (!bounds.contains([cam.lon, cam.lat])) continue;
+        const pt = map.project([cam.lon, cam.lat]);
+        if (pt.x < 70 || pt.x > w - 70 || pt.y < 120 || pt.y > h - 80) continue;
+        const tooClose = placed.some(
+          (p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 145
+        );
+        if (tooClose) continue;
+        placed.push({ cam, x: Math.round(pt.x), y: Math.round(pt.y) });
+        if (placed.length >= 6) break;
+      }
+      setPreviewCards(placed);
+    };
+
+    const schedule = () => {
+      if (!rafId) rafId = requestAnimationFrame(recompute);
+    };
+
+    recompute();
+    map.on("move", schedule);
+    map.on("zoom", schedule);
+    map.on("moveend", schedule);
+
+    const refreshTimer = setInterval(() => {
+      if (!document.hidden) setPreviewNonce(Math.floor(Date.now() / 15000));
+    }, 15000);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      clearInterval(refreshTimer);
+      map.off("move", schedule);
+      map.off("zoom", schedule);
+      map.off("moveend", schedule);
+    };
+  }, [showCctvPreviews, cctv, styleTick]);
 
   // Smooth flyTo on Search, URL params, News clicks, or Country selection
   useEffect(() => {
@@ -1137,7 +1542,7 @@ export default function MapLibreGlobe({
         ? Math.max(2, Math.min(14, 2.2 / Math.max(0.16, flyTarget.altitude)))
         : 5);
     map.flyTo({ center: [flyTarget.lng, flyTarget.lat], zoom: z, speed: 1.25 });
-  }, [flyTarget]);
+  }, [flyTarget, styleTick]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1167,6 +1572,69 @@ export default function MapLibreGlobe({
     >
       <div ref={containerRef} className="h-full w-full" />
 
+      {/* OSIRIS-style city-zoom floating CCTV live preview bubbles (max 6 visible) */}
+      {showCctvPreviews && previewCards.length > 0 && (
+        <div className="pointer-events-none fixed inset-0 z-[950] overflow-hidden">
+          {previewCards.map(({ cam, x, y }) => {
+            const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+            const isMp4 = cam.media_type === "mp4" || Boolean(cam.stream_url?.toLowerCase().includes(".mp4"));
+            const isMjpeg = cam.media_type === "mjpeg";
+            const imgSrc = isMjpeg
+              ? cam.preview_url!
+              : `${cam.preview_url}${cam.preview_url!.includes("?") ? "&" : "?"}_t=${previewNonce}`;
+            return (
+              <button
+                key={cid}
+                type="button"
+                onClick={() => onSelectCctvRef.current?.(cam)}
+                style={{ left: x, top: y }}
+                title={`Open ${cam.name} in Camera Wall`}
+                className="pointer-events-auto group absolute w-[132px] -translate-x-1/2 -translate-y-[calc(100%+12px)] overflow-hidden rounded-lg border border-emerald-500/55 bg-zinc-950/95 text-left shadow-[0_8px_24px_rgba(0,0,0,0.75)] backdrop-blur-sm transition hover:z-20 hover:scale-105 hover:border-amber-400"
+              >
+                <div className="relative h-[74px] w-full overflow-hidden bg-black">
+                  <span className="pointer-events-none absolute left-1 top-1 z-10 h-2 w-2 border-l border-t border-emerald-400/80" />
+                  <span className="pointer-events-none absolute right-1 top-1 z-10 h-2 w-2 border-r border-t border-emerald-400/80" />
+                  <span className="pointer-events-none absolute bottom-1 left-1 z-10 h-2 w-2 border-b border-l border-emerald-400/80" />
+                  <span className="pointer-events-none absolute bottom-1 right-1 z-10 h-2 w-2 border-b border-r border-emerald-400/80" />
+                  <div
+                    className="pointer-events-none absolute inset-0 z-10 opacity-20"
+                    style={{
+                      backgroundImage:
+                        "repeating-linear-gradient(0deg, rgba(0,0,0,0.5) 0px, rgba(0,0,0,0.5) 1px, transparent 1px, transparent 3px)",
+                    }}
+                  />
+                  <span className="absolute left-1.5 top-1 z-20 flex items-center gap-1 rounded bg-black/75 px-1 py-[1px] font-mono text-[7px] font-bold uppercase tracking-wider text-zinc-100">
+                    <span className="h-1 w-1 animate-pulse rounded-full bg-red-500" />
+                    {isMp4 ? "MP4" : isMjpeg ? "MJPEG" : "LIVE"}
+                  </span>
+                  <img
+                    src={imgSrc}
+                    alt={cam.name}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="truncate border-t border-emerald-500/25 bg-zinc-950 px-1.5 py-0.5 font-mono text-[7.5px] uppercase tracking-wide text-emerald-200 group-hover:text-amber-200">
+                  {cam.name}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Live zero-lag orbital cursor telemetry HUD */}
+      <div
+        style={{ left: dockLeftOffset + 10 }}
+        className="gd-telemetry-pill pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left] duration-300 md:flex"
+      >
+        <span className="gd-accent-dot h-1.5 w-1.5 rounded-full" />
+        <span ref={telemetryRef} className="tabular-nums tracking-tight">
+          20.00°N · 20.00°E · Z1.8 · 9.2k km
+        </span>
+      </div>
+
       <div
         style={{ left: dockLeftOffset, right: dockRightOffset }}
         className="pointer-events-none fixed bottom-4 z-[1000] flex justify-center transition-[left,right] duration-300"
@@ -1188,6 +1656,28 @@ export default function MapLibreGlobe({
           >
             <Minus className="h-4 w-4" />
           </button>
+          {mapMode === "3d" && (
+            <button
+              type="button"
+              onClick={() => {
+                const map = mapRef.current;
+                if (!map) return;
+                map.easeTo({
+                  pitch: map.getPitch() > 15 ? 0 : 58,
+                  bearing: map.getPitch() > 15 ? 0 : map.getBearing() || -18,
+                  duration: 650,
+                });
+              }}
+              className={`flex h-9 w-9 items-center justify-center border-r border-zinc-800 transition ${
+                isTilted
+                  ? "bg-sky-500/20 text-sky-300"
+                  : "text-zinc-300 hover:bg-zinc-800 hover:text-white"
+              }`}
+              title={isTilted ? "Top-down view (0°)" : "3D tilted view (58° · or right-click drag)"}
+            >
+              <Box className="h-3.5 w-3.5" />
+            </button>
+          )}
           {onToggleRuler && (
             <button
               type="button"

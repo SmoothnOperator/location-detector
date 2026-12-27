@@ -127,15 +127,478 @@ export const WEATHER_STATIONS = [
 ];
 
 export const PUBLIC_CCTV_FEEDS: CctvFeed[] = [
-  { id: "nyc-times-sq", name: "Times Square Live (NYC)", city: "New York", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/", source: "public-directory" },
-  { id: "london-abbey", name: "Abbey Road Crossing (London)", city: "London", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/", source: "public-directory" },
-  { id: "tokyo-shibuya", name: "Shibuya Crossing (Tokyo)", city: "Tokyo", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", source: "public-directory" },
-  { id: "paris-eiffel", name: "Eiffel Tower Cam (Paris)", city: "Paris", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/", source: "public-directory" },
-  { id: "dubai-marina", name: "Dubai Marina Live", city: "Dubai", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", source: "public-directory" },
-  { id: "venice-canal", name: "Grand Canal (Venice)", city: "Venice", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", source: "public-directory" },
-  { id: "singapore-bay", name: "Marina Bay (Singapore)", city: "Singapore", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/", source: "public-directory" },
-  { id: "sydney-harbour", name: "Sydney Harbour Live", city: "Sydney", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/", source: "public-directory" },
+  // North America
+  { id: "nyc-times-sq", name: "Times Square Live (NYC)", city: "New York", country: "US", lat: 40.758, lon: -73.9855, url: "https://www.earthcam.com/usa/newyork/timessquare/", media_type: "link", source: "EarthCam" },
+  { id: "us-las-vegas", name: "Las Vegas Strip Live", city: "Las Vegas", country: "US", lat: 36.1147, lon: -115.1728, url: "https://www.earthcam.com/usa/nevada/lasvegas/thestrip/", media_type: "link", source: "EarthCam" },
+  { id: "us-chicago", name: "Chicago Skyline Live", city: "Chicago", country: "US", lat: 41.8827, lon: -87.6233, url: "https://www.earthcam.com/usa/illinois/chicago/", media_type: "link", source: "EarthCam" },
+  { id: "mx-cdmx-zocalo", name: "Zócalo Plaza (Mexico City)", city: "Mexico City", country: "MX", lat: 19.4326, lon: -99.1332, url: "https://www.skylinewebcams.com/en/webcam/mexico/distrito-federal/mexico-city/zocalo.html", media_type: "link", source: "SkylineWebcams" },
+  // South America
+  { id: "br-rio-copacabana", name: "Copacabana Beach (Rio)", city: "Rio de Janeiro", country: "BR", lat: -22.9711, lon: -43.1822, url: "https://www.skylinewebcams.com/en/webcam/brasil/rio-de-janeiro/rio-de-janeiro/copacabana.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "br-sp-paulista", name: "Av. Paulista (São Paulo)", city: "São Paulo", country: "BR", lat: -23.5614, lon: -46.6559, url: "https://www.skylinewebcams.com/en/webcam/brasil/sao-paulo/sao-paulo/avenida-paulista.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "ar-buenos-aires", name: "Obelisco (Buenos Aires)", city: "Buenos Aires", country: "AR", lat: -34.6037, lon: -58.3816, url: "https://www.skylinewebcams.com/en/webcam/argentina/buenos-aires/buenos-aires/obelisco.html", media_type: "link", source: "SkylineWebcams" },
+  // Europe
+  { id: "london-abbey", name: "Abbey Road Crossing (London)", city: "London", country: "UK", lat: 51.532, lon: -0.1773, url: "https://www.earthcam.com/world/england/london/abbeyroad/", media_type: "link", source: "EarthCam" },
+  { id: "paris-eiffel", name: "Eiffel Tower Cam (Paris)", city: "Paris", country: "FR", lat: 48.8584, lon: 2.2945, url: "https://www.earthcam.com/world/france/paris/", media_type: "link", source: "EarthCam" },
+  { id: "venice-canal", name: "Grand Canal (Venice)", city: "Venice", country: "IT", lat: 45.438, lon: 12.3359, url: "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "rome-trevi", name: "Trevi Fountain (Rome)", city: "Rome", country: "IT", lat: 41.9009, lon: 12.4833, url: "https://www.skylinewebcams.com/en/webcam/italia/lazio/roma/fontana-di-trevi.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "es-madrid-sol", name: "Puerta del Sol (Madrid)", city: "Madrid", country: "ES", lat: 40.4169, lon: -3.7035, url: "https://www.skylinewebcams.com/en/webcam/espana/comunidad-de-madrid/madrid/puerta-del-sol.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "nl-amsterdam-dam", name: "Dam Square (Amsterdam)", city: "Amsterdam", country: "NL", lat: 52.3731, lon: 4.8927, url: "https://www.skylinewebcams.com/en/webcam/netherlands/north-holland/amsterdam/dam-square.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "gr-athens-acropolis", name: "Acropolis (Athens)", city: "Athens", country: "GR", lat: 37.9715, lon: 23.7257, url: "https://www.skylinewebcams.com/en/webcam/ellada/atiki/athina/acropolis.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "is-reykjavik", name: "Hallgrímskirkja (Reykjavik)", city: "Reykjavik", country: "IS", lat: 64.1417, lon: -21.9266, url: "https://www.skylinewebcams.com/en/webcam/iceland/capital-region/reykjavik/reykjavik.html", media_type: "link", source: "SkylineWebcams" },
+  // Middle East & Africa
+  { id: "dubai-marina", name: "Dubai Marina Live", city: "Dubai", country: "AE", lat: 25.0805, lon: 55.1403, url: "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "tr-istanbul-galata", name: "Galata & Bosphorus (Istanbul)", city: "Istanbul", country: "TR", lat: 41.0256, lon: 28.9744, url: "https://www.skylinewebcams.com/en/webcam/turkey/marmara/istanbul/bosphorus.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "eg-giza-pyramids", name: "Great Pyramids (Giza)", city: "Cairo", country: "EG", lat: 29.9792, lon: 31.1342, url: "https://www.skylinewebcams.com/en/webcam/egypt/cairo/cairo/pyramids.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "ke-nairobi", name: "Kenya Live Wildlife & City", city: "Nairobi", country: "KE", lat: -1.2921, lon: 36.8219, url: "https://www.skylinewebcams.com/en/webcam/kenya.html", media_type: "link", source: "SkylineWebcams" },
+  // South, East & SE Asia + Oceania
+  { id: "in-delhi-live", name: "New Delhi Live Cams", city: "New Delhi", country: "IN", lat: 28.6139, lon: 77.209, url: "https://www.earthcam.com/world/india/", media_type: "link", source: "EarthCam" },
+  { id: "in-mumbai-marine", name: "Mumbai Skyline & Coast", city: "Mumbai", country: "IN", lat: 18.9438, lon: 72.8232, url: "https://www.skylinewebcams.com/en/webcam/india.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "tokyo-shibuya", name: "Shibuya Crossing (Tokyo)", city: "Tokyo", country: "JP", lat: 35.6595, lon: 139.7005, url: "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "kr-seoul-han", name: "Seoul Skyline Live", city: "Seoul", country: "KR", lat: 37.5665, lon: 126.978, url: "https://www.skylinewebcams.com/en/webcam/south-korea.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "th-bangkok-live", name: "Bangkok Live Cams", city: "Bangkok", country: "TH", lat: 13.7563, lon: 100.5018, url: "https://www.skylinewebcams.com/en/webcam/thailand.html", media_type: "link", source: "SkylineWebcams" },
+  { id: "singapore-bay", name: "Marina Bay (Singapore)", city: "Singapore", country: "SG", lat: 1.2834, lon: 103.8607, url: "https://www.earthcam.com/world/singapore/", media_type: "link", source: "EarthCam" },
+  { id: "sydney-harbour", name: "Sydney Harbour Live", city: "Sydney", country: "AU", lat: -33.8568, lon: 151.2153, url: "https://www.earthcam.com/world/australia/sydney/", media_type: "link", source: "EarthCam" },
 ];
+
+// Only include Live-Environment-Streams (CC-BY-4.0) source families verified live (HTTP 200 + ACAO=*)
+const VERIFIED_LES_FAMILIES = new Set([
+  "caltrans",
+  "vdot",
+  "mndot",
+  "mdsha",
+  "seattle_sdot",
+  "ladotd_511",
+  "vegvesen_video",
+  "cctv-jogjakota",
+  "atcs-cianjur",
+  "cctv-kebumen",
+  "atcs-tasikmalaya",
+  "tdx_city_cctv",
+  "hessen_mobil",
+]);
+
+let _cctvCache: { items: CctvFeed[]; source: string; ts: number } | null = null;
+const CCTV_CACHE_MS = 5 * 60 * 1000;
+
+function getStaticAssetPrefix(): string {
+  if (typeof window === "undefined") return "";
+  return window.location.pathname.startsWith("/location-detector")
+    ? "/location-detector"
+    : "";
+}
+
+/**
+ * Progressive global CCTV loader aggregating 25,000+ REAL, verified live public cameras:
+ *   1. Static verified open-gov snapshot bundle (`global_cameras.json`):
+ *      US (FL/GA/PA/ID) · Canada (ON/AB/SK/NS/NB) · South Africa (i-Traffic)
+ *      Norway (Statens vegvesen, NLOD) · New Zealand (NZTA, CC BY 4.0) · Spain (Catalonia)
+ *   2. Direct CORS-enabled (200 ACAO=*) live APIs:
+ *      UK (TfL JamCam MP4+JPG) · US CA (Caltrans D2/D3/D4/D9/D11) · US TX (Austin)
+ *      Canada (Ottawa, Calgary) · Finland (Digitraffic) · Hong Kong (TD) · Singapore (LTA)
+ *   3. CC-BY-4.0 Live-Environment-Streams (verified 200 ACAO=* HLS/MP4/MJPEG):
+ *      Germany (Hessen MP4) · Taiwan (Keelung MJPEG) · Norway (HLS)
+ *      Indonesia (Jogja/Cianjur/Kebumen/Tasikmalaya HLS) · US (CA/VA/MN/MD/WA/LA HLS)
+ */
+export async function fetchGlobalCctvLive(
+  onProgress?: (items: CctvFeed[], source: string) => void
+): Promise<{ items: CctvFeed[]; source: string }> {
+  if (_cctvCache && Date.now() - _cctvCache.ts < CCTV_CACHE_MS) {
+    onProgress?.(_cctvCache.items, _cctvCache.source);
+    return { items: _cctvCache.items, source: _cctvCache.source };
+  }
+
+  const seen = new Set<string>();
+  const merged: CctvFeed[] = [];
+  let liveNetworks = 0;
+
+  const ingestBatch = (batch: CctvFeed[], emit = true) => {
+    if (!batch.length) return;
+    liveNetworks += 1;
+    let added = 0;
+    for (const cam of batch) {
+      const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+      if (seen.has(cid)) continue;
+      seen.add(cid);
+      merged.push(cam);
+      added += 1;
+    }
+    if (emit && added > 0 && onProgress) {
+      onProgress([...merged], `global-${liveNetworks}-networks`);
+    }
+  };
+
+  // Seed landmark directory links immediately only if nothing loaded yet after bundle
+  const prefix = getStaticAssetPrefix();
+  const tasks: Promise<void>[] = [
+    // A. Pre-synced verified open-gov snapshot bundle (FL, GA, PA, ON, AB, ID, SK, NS, NB, ZA, NO, NZ, ES)
+    fetchJsonSafe(`${prefix}/data/global_cameras.json`, 12000)
+      .then((payload) => {
+        const rows = payload?.cams;
+        if (!Array.isArray(rows)) return;
+        const out: CctvFeed[] = [];
+        for (const r of rows) {
+          if (!Array.isArray(r) || r.length < 8) continue;
+          const lat = Number(r[2]);
+          const lon = Number(r[3]);
+          const img = typeof r[4] === "string" ? r[4] : null;
+          if (!Number.isFinite(lat) || !Number.isFinite(lon) || !img) continue;
+          out.push({
+            id: String(r[0]),
+            name: String(r[1] || "Live Cam"),
+            lat,
+            lon,
+            url: img,
+            preview_url: img,
+            city: String(r[5] || ""),
+            country: String(r[6] || ""),
+            source: String(r[7] || "Open Gov"),
+            media_type: r[8] === "mp4" || r[8] === "hls" || r[8] === "mjpeg" ? r[8] : "jpg",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // B. CC-BY-4.0 Live-Environment-Streams (verified 200 ACAO=* HLS/MP4/MJPEG live video)
+    fetchJsonSafe(
+      "https://raw.githubusercontent.com/william-ricchiuti/Live-Environment-Streams/main/streams.geojson",
+      15000
+    )
+      .then((fc) => {
+        const features = fc?.features;
+        if (!Array.isArray(features)) return;
+        const out: CctvFeed[] = [];
+        for (let i = 0; i < features.length; i++) {
+          const f = features[i];
+          const p = f?.properties;
+          const coords = f?.geometry?.coordinates;
+          if (!p || !Array.isArray(coords) || coords.length < 2) continue;
+          if (!VERIFIED_LES_FAMILIES.has(String(p.source_family || ""))) continue;
+          const url = typeof p.url === "string" ? p.url.trim() : "";
+          if (!(url.startsWith("https://") || url.startsWith("http://"))) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const rawType = String(p.url_type || "").toLowerCase();
+          const media_type: CctvFeed["media_type"] =
+            rawType === "hls" || url.includes(".m3u8")
+              ? "hls"
+              : rawType === "mp4" || url.includes(".mp4")
+                ? "mp4"
+                : rawType === "mjpeg"
+                  ? "mjpeg"
+                  : "link";
+          out.push({
+            id: `les-${p.source_family}-${i}`,
+            name: String(p.name || p.display_name || "Live Stream").slice(0, 90),
+            city: String(p.display_name || p.country_code || ""),
+            country: String(p.country_code || ""),
+            lat,
+            lon,
+            url,
+            stream_url: url,
+            preview_url: media_type === "mjpeg" ? url : null,
+            media_type,
+            source: String(p.attribution || p.source_family || "LES CC-BY-4.0"),
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // C. London TfL JamCams (~889 live MP4 + JPG)
+    fetchJsonSafe("https://api.tfl.gov.uk/Place/Type/JamCam", 8000)
+      .then((rows) => {
+        if (!Array.isArray(rows)) return;
+        const out: CctvFeed[] = [];
+        for (const item of rows) {
+          const lat = Number(item?.lat);
+          const lon = Number(item?.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const props: Record<string, string> = {};
+          for (const p of item?.additionalProperties || []) {
+            if (p?.key && typeof p.value === "string") props[p.key] = p.value;
+          }
+          const img = props.imageUrl || null;
+          const vid = props.videoUrl || null;
+          out.push({
+            id: `tfl-${item.id}`,
+            name: String(item.commonName || "TfL JamCam"),
+            city: "London",
+            country: "UK",
+            region: "uk-london",
+            lat,
+            lon,
+            url: vid || img || "https://tfl.gov.uk/traffic/status/",
+            stream_url: vid,
+            preview_url: img,
+            media_type: vid ? "mp4" : img ? "jpg" : "link",
+            source: "TfL JamCam",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // D–H. Caltrans California Districts (D2, D3, D4, D9, D11)
+    ...(
+      [
+        ["d4", "cctvStatusD04.json", "SF Bay Area", "Caltrans D4"],
+        ["d11", "cctvStatusD11.json", "San Diego", "Caltrans D11"],
+        ["d3", "cctvStatusD03.json", "Sacramento", "Caltrans D3"],
+        ["d2", "cctvStatusD02.json", "Redding CA", "Caltrans D2"],
+        ["d9", "cctvStatusD09.json", "Bishop CA", "Caltrans D9"],
+      ] as const
+    ).map(([dist, file, city, label]) =>
+      fetchJsonSafe(`https://cwwp2.dot.ca.gov/data/${dist}/cctv/${file}`, 9000)
+        .then((json) => {
+          const rows = json?.data;
+          if (!Array.isArray(rows)) return;
+          const out: CctvFeed[] = [];
+          for (let i = 0; i < rows.length; i++) {
+            const c = rows[i]?.cctv;
+            if (!c || String(c.inService).toLowerCase() === "false") continue;
+            const lat = Number(c?.location?.latitude);
+            const lon = Number(c?.location?.longitude);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) continue;
+            const img = c?.imageData?.static?.currentImageURL || null;
+            const stream = c?.imageData?.streamingVideoURL || null;
+            out.push({
+              id: `ct-${dist}-${c.index || i}`,
+              name: String(c?.location?.locationName || label),
+              city: String(c?.location?.nearbyPlace || city),
+              country: "US",
+              region: `us-ca-${dist}`,
+              lat,
+              lon,
+              url: stream || img || "https://cwwp2.dot.ca.gov/",
+              stream_url: stream,
+              preview_url: img,
+              media_type: stream && stream.includes(".m3u8") ? "hls" : img ? "jpg" : "link",
+              source: label,
+            });
+          }
+          ingestBatch(out);
+        })
+        .catch(() => {})
+    ),
+
+    // I. Austin, TX (~1,000 live DOT snapshots)
+    fetchJsonSafe("https://data.austintexas.gov/resource/b4k4-adkb.json", 8000)
+      .then((rows) => {
+        if (!Array.isArray(rows)) return;
+        const out: CctvFeed[] = [];
+        for (const r of rows) {
+          const coords = r?.location?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const img = r?.screenshot_address || null;
+          out.push({
+            id: `austin-${r.camera_id || r.id}`,
+            name: String(r.location_name || "Austin DOT Cam").trim(),
+            city: "Austin",
+            country: "US",
+            region: "us-tx",
+            lat,
+            lon,
+            url: img || "https://cctv.austinmobility.io/",
+            preview_url: img,
+            media_type: img ? "jpg" : "link",
+            source: "Austin DOT",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // J. Ottawa, Canada (432 live traffic cameras)
+    fetchJsonSafe("https://traffic.ottawa.ca/map/service/camera", 8000)
+      .then((json) => {
+        const rows = json?.cameras;
+        if (!Array.isArray(rows)) return;
+        const out: CctvFeed[] = [];
+        for (const c of rows) {
+          const lat = Number(c?.latitude);
+          const lon = Number(c?.longitude);
+          const num = c?.camera_number ?? c?.id;
+          if (!Number.isFinite(lat) || !Number.isFinite(lon) || num == null) continue;
+          const img = `https://traffic.ottawa.ca/map/camera?id=${encodeURIComponent(String(num))}`;
+          out.push({
+            id: `ottawa-${num}`,
+            name: String(c?.name || `Ottawa Cam ${num}`),
+            city: "Ottawa",
+            country: "CA",
+            region: "ca-on",
+            lat,
+            lon,
+            url: img,
+            preview_url: img,
+            media_type: "jpg",
+            source: "Ottawa Traffic",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // K. Calgary, Canada (~216 live traffic cams)
+    fetchJsonSafe("https://data.calgary.ca/resource/k7p9-kppz.json", 8000)
+      .then((rows) => {
+        if (!Array.isArray(rows)) return;
+        const out: CctvFeed[] = [];
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const coords = r?.point?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const img = r?.camera_url?.url || null;
+          out.push({
+            id: `calgary-${i}`,
+            name: String(r.camera_location || "Calgary Traffic Cam"),
+            city: "Calgary",
+            country: "CA",
+            region: "ca-ab",
+            lat,
+            lon,
+            url: img || "https://trafficcam.calgary.ca/",
+            preview_url: img,
+            media_type: img ? "jpg" : "link",
+            source: "Calgary Traffic",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // L. Finland Nationwide Digitraffic WeatherCams (~811 live stations)
+    fetchJsonSafe("https://tie.digitraffic.fi/api/weathercam/v1/stations", 8000)
+      .then((fc) => {
+        const features = fc?.features;
+        if (!Array.isArray(features)) return;
+        const out: CctvFeed[] = [];
+        for (const f of features) {
+          const coords = f?.geometry?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const lon = Number(coords[0]);
+          const lat = Number(coords[1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const preset = (f?.properties?.presets || []).find(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (p: any) => p?.id && p?.inCollection !== false
+          );
+          const img = preset?.id
+            ? `https://weathercam.digitraffic.fi/${preset.id}.jpg`
+            : null;
+          out.push({
+            id: `fi-${f.id || f?.properties?.id}`,
+            name: String(f?.properties?.name || "Finland WeatherCam").replace(/_/g, " "),
+            city: "Finland",
+            country: "FI",
+            region: "eu-fi",
+            lat,
+            lon,
+            url: img || "https://liikennetilanne.fintraffic.fi/",
+            preview_url: img,
+            media_type: img ? "jpg" : "link",
+            source: "Digitraffic FI",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // M. Singapore data.gov.sg Live 1080p Traffic Cameras
+    fetchJsonSafe("https://api.data.gov.sg/v1/transport/traffic-images", 8000)
+      .then((json) => {
+        const cams = json?.items?.[0]?.cameras;
+        if (!Array.isArray(cams)) return;
+        const out: CctvFeed[] = [];
+        for (const c of cams) {
+          const lat = Number(c?.location?.latitude);
+          const lon = Number(c?.location?.longitude);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const img = c?.image || null;
+          out.push({
+            id: `sg-${c.camera_id}`,
+            name: `Singapore Cam ${c.camera_id}`,
+            city: "Singapore",
+            country: "SG",
+            region: "asia-sg",
+            lat,
+            lon,
+            url: img || "https://data.gov.sg/",
+            preview_url: img,
+            media_type: img ? "jpg" : "link",
+            source: "Singapore LTA",
+          });
+        }
+        ingestBatch(out);
+      })
+      .catch(() => {}),
+
+    // N. Hong Kong Transport Dept Traffic Snapshots XML (~1,000 live cams)
+    (async () => {
+      const ctrl = new AbortController();
+      const id = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const res = await fetch(
+          "https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml",
+          { signal: ctrl.signal }
+        );
+        if (!res.ok) return;
+        const text = await res.text();
+        const doc = new DOMParser().parseFromString(text, "application/xml");
+        const nodes = Array.from(doc.querySelectorAll("image"));
+        const out: CctvFeed[] = [];
+        for (const node of nodes) {
+          const key = node.querySelector("key")?.textContent?.trim();
+          const lat = Number(node.querySelector("latitude")?.textContent);
+          const lon = Number(node.querySelector("longitude")?.textContent);
+          const img = node.querySelector("url")?.textContent?.trim() || null;
+          if (!key || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          out.push({
+            id: `hk-${key}`,
+            name: node.querySelector("description")?.textContent?.trim() || `HK Cam ${key}`,
+            city: node.querySelector("district")?.textContent?.trim() || "Hong Kong",
+            country: "HK",
+            region: "asia-hk",
+            lat,
+            lon,
+            url: img || "https://data.gov.hk/",
+            preview_url: img,
+            media_type: img ? "jpg" : "link",
+            source: "HK Transport Dept",
+          });
+        }
+        ingestBatch(out);
+      } catch {
+        // Skip silently
+      } finally {
+        clearTimeout(id);
+      }
+    })(),
+  ];
+
+  await Promise.allSettled(tasks);
+
+  for (const fallback of PUBLIC_CCTV_FEEDS) {
+    if (fallback.id && !seen.has(fallback.id)) {
+      seen.add(fallback.id);
+      merged.push(fallback);
+    }
+  }
+
+  const source = liveNetworks > 0 ? `global-${liveNetworks}-networks` : "public-directory";
+  if (liveNetworks > 0) {
+    _cctvCache = { items: merged, source, ts: Date.now() };
+  }
+  onProgress?.(merged, source);
+  return { items: merged, source };
+}
 
 const ORBITAL_CATALOG = [
   { id: "CSS-48274", name: "TIANGONG", periodMin: 91.5, inc: 41.5, phase: 1.1, altKm: 390 },
@@ -281,21 +744,27 @@ export async function fetchLayerLive(
   aisConfigured?: boolean;
 }> {
   const base = getApiBase();
+  const isStaticPages =
+    typeof window !== "undefined" &&
+    window.location.hostname.endsWith(".github.io") &&
+    !base;
   const bboxQuery =
     Array.isArray(bbox) && bbox.length === 4
       ? `?bbox=${bbox.map((v) => Number(v).toFixed(4)).join(",")}`
       : "";
-  try {
-    const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
-    if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
-      return {
-        items: data.items,
-        source: bboxQuery ? "backend-bbox" : "backend",
-        aisConfigured: Boolean(data.ais_configured),
-      };
+  if (!isStaticPages && layerId !== "cctv") {
+    try {
+      const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
+      if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
+        return {
+          items: data.items,
+          source: bboxQuery ? "backend-bbox" : "backend",
+          aisConfigured: Boolean(data.ais_configured),
+        };
+      }
+    } catch {
+      // Fall through to 24/7 direct browser APIs
     }
-  } catch {
-    // Fall through to 24/7 direct browser APIs
   }
 
   if (layerId === "hubs") return { items: MAJOR_HUBS, source: "builtin" };
@@ -303,7 +772,19 @@ export async function fetchLayerLive(
   if (layerId === "maritime") {
     return { items: MARITIME_CHOKEPOINTS, source: "curated-chokepoints", aisConfigured: false };
   }
-  if (layerId === "cctv") return { items: PUBLIC_CCTV_FEEDS, source: "public-directory" };
+  if (layerId === "cctv") {
+    if (!isStaticPages) {
+      try {
+        const data = await fetchJsonSafe(`${base}/api/layers/cctv${bboxQuery}`, 4500);
+        if (data && Array.isArray(data.items) && data.items.length > 100) {
+          return { items: data.items, source: bboxQuery ? "backend-bbox" : "backend" };
+        }
+      } catch {
+        // Fall through to direct browser global CCTV networks
+      }
+    }
+    return fetchGlobalCctvLive();
+  }
 
   if (layerId === "countries") {
     const raw = await fetchCountriesRaw();
@@ -500,67 +981,95 @@ export async function fetchLayerLive(
 
 export async function fetchPointIntelLive(lat: number, lon: number): Promise<PointIntel> {
   const base = getApiBase();
-  try {
-    const info = await fetchJsonSafe(
-      `${base}/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
-      4000
-    );
-    if (info && info.capital) return info as PointIntel;
-  } catch {
-    // Fallback
-  }
+  const isStaticPages =
+    typeof window !== "undefined" &&
+    window.location.hostname.endsWith(".github.io") &&
+    !base;
 
-  let best = WORLD_CAPITALS[0];
-  let bestDist = Infinity;
-  for (const c of WORLD_CAPITALS) {
-    const d = haversineKm(lat, lon, c.lat, c.lon);
-    if (d < bestDist) {
-      best = c;
-      bestDist = d;
+  if (!isStaticPages) {
+    try {
+      const info = await fetchJsonSafe(
+        `${base}/api/point-intel?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`,
+        4000
+      );
+      if (info && info.capital) return info as PointIntel;
+    } catch {
+      // Fallback to direct CORS-enabled APIs
     }
   }
-  const approxTz = Math.round(lon / 15);
-  const now = new Date();
-  const local = new Date(now.getTime() + approxTz * 3600 * 1000);
-  const hh = String(local.getUTCHours()).padStart(2, "0");
-  const mm = String(local.getUTCMinutes()).padStart(2, "0");
-  const sign = approxTz >= 0 ? "+" : "";
 
-  const [weather, placeName] = await Promise.all([
+  const [weatherData, geoData] = await Promise.all([
     fetchJsonSafe(
-      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,wind_speed_10m,precipitation`,
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,wind_speed_10m,precipitation&timezone=auto`,
       5000
-    )
-      .then((d) =>
-        d?.current
-          ? {
-              temp_c: d.current.temperature_2m,
-              wind_kmh: d.current.wind_speed_10m,
-              precip_mm: d.current.precipitation,
-            }
-          : null
-      )
-      .catch(() => null),
+    ).catch(() => null),
     fetchJsonSafe(
       `https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=json&zoom=10`,
       5000
-    )
-      .then((d) => {
-        const a = d?.address || {};
-        const parts = [a.city || a.town || a.village || a.county, a.state, a.country].filter(Boolean);
-        return parts.join(", ") || d?.display_name || null;
-      })
-      .catch(() => null),
+    ).catch(() => null),
   ]);
+
+  const weather = weatherData?.current
+    ? {
+        temp_c: weatherData.current.temperature_2m,
+        wind_kmh: weatherData.current.wind_speed_10m,
+        precip_mm: weatherData.current.precipitation,
+      }
+    : null;
+
+  const addr = geoData?.address || {};
+  const placeName =
+    [addr.city || addr.town || addr.village || addr.county, addr.state, addr.country]
+      .filter(Boolean)
+      .join(", ") ||
+    geoData?.display_name ||
+    null;
+
+  // Prefer the capital of the actual reverse-geocoded country (e.g., Bengaluru -> New Delhi, India),
+  // falling back to the nearest capital by geodesic distance when over oceans/unmapped areas.
+  const actualCountry = String(addr.country || "").trim().toLowerCase();
+  let best = actualCountry
+    ? WORLD_CAPITALS.find((c) => {
+        const cc = c.country.toLowerCase();
+        return cc === actualCountry || actualCountry.includes(cc) || cc.includes(actualCountry);
+      })
+    : undefined;
+  let bestDist = best ? haversineKm(lat, lon, best.lat, best.lon) : Infinity;
+
+  if (!best) {
+    best = WORLD_CAPITALS[0];
+    bestDist = Infinity;
+    for (const c of WORLD_CAPITALS) {
+      const d = haversineKm(lat, lon, c.lat, c.lon);
+      if (d < bestDist) {
+        best = c;
+        bestDist = d;
+      }
+    }
+  }
+
+  const offsetSeconds =
+    typeof weatherData?.utc_offset_seconds === "number"
+      ? weatherData.utc_offset_seconds
+      : Math.round(lon / 15) * 3600;
+  const now = new Date();
+  const local = new Date(now.getTime() + offsetSeconds * 1000);
+  const hh = String(local.getUTCHours()).padStart(2, "0");
+  const mm = String(local.getUTCMinutes()).padStart(2, "0");
+  const absOff = Math.abs(offsetSeconds);
+  const offH = Math.floor(absOff / 3600);
+  const offM = Math.floor((absOff % 3600) / 60);
+  const sign = offsetSeconds >= 0 ? "+" : "-";
+  const tzLabel = offM > 0 ? `UTC${sign}${offH}:${String(offM).padStart(2, "0")}` : `UTC${sign}${offH}`;
 
   return {
     lat: Number(lat.toFixed(5)),
     lon: Number(lon.toFixed(5)),
     capital: {
       nearest_capital: best.city,
-      country: best.country,
+      country: actualCountry ? String(addr.country) : best.country,
       distance_km: Number(bestDist.toFixed(1)),
-      approx_utc_offset: `UTC${sign}${approxTz}`,
+      approx_utc_offset: tzLabel,
       approx_local_time: `${hh}:${mm}`,
     },
     weather,
@@ -723,10 +1232,15 @@ export async function fetchRainRadarFrames(): Promise<{
   return { host, frames: [...past, ...nowcast] };
 }
 
-export function getNearestCctv(lat: number, lon: number): CctvFeed {
-  let best = PUBLIC_CCTV_FEEDS[0];
+export function getNearestCctv(
+  lat: number,
+  lon: number,
+  pool: CctvFeed[] = PUBLIC_CCTV_FEEDS
+): CctvFeed {
+  const list = pool.length > 0 ? pool : PUBLIC_CCTV_FEEDS;
+  let best = list[0];
   let bestDist = Infinity;
-  for (const cam of PUBLIC_CCTV_FEEDS) {
+  for (const cam of list) {
     const d = haversineKm(lat, lon, cam.lat, cam.lon);
     if (d < bestDist) {
       best = cam;
