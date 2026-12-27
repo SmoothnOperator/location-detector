@@ -70,7 +70,6 @@ keywords = ["admin_api_keys"]
 [allowlist]
 description = "Allowlist non-secret templates, test fixtures, and deployment placeholders"
 paths = [
-  '''^\.env\.example$''',
   '''^tests/.*''',
   '''^deploy/.*''',
   '''^frontend/package-lock\.json$''',
