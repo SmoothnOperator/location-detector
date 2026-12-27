@@ -31,11 +31,14 @@ import concurrent.futures
 import gzip
 import json
 import math
+import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -248,6 +251,72 @@ _CACHE_LOCK = threading.Lock()
 _CACHE: Dict[str, Tuple[float, Any]] = {}
 _LAST_GOOD_OPENSKY: List[Dict[str, Any]] = []
 _LAST_UPDATED_AT: str = ""
+_OPENSKY_BACKOFF_UNTIL: float = 0.0
+_OPENSKY_LAST_FETCH_TS: float = 0.0
+# OpenSky anonymous allows ~400 credits/day (global /states/all = 4 credits => ~100/day).
+# Polling OpenSky every 15 min keeps anonymous IP healthy 24/7 while adsb.lol + adsb.fi
+# refresh live every 30-120s and fill in seamlessly whenever OpenSky rate-limits (429).
+_OPENSKY_TTL_S: float = 900.0
+_OPENSKY_CACHE_PATH = Path(__file__).resolve().parent / "data" / "opensky_cache.json"
+
+_ADSB_FI_HUBS: Tuple[Tuple[str, float, float], ...] = (
+    # Fast 4-hub core (fetched first on cold fallback: ~4s -> 1,500+ live aircraft)
+    ("JFK", 40.64, -73.78),
+    ("LHR", 51.47, -0.45),
+    ("DXB", 25.25, 55.36),
+    ("DEL", 28.56, 77.10),
+    # Global expansion (all continents, 1.05s polite spacing in background thread)
+    ("ORD", 41.97, -87.91),
+    ("ATL", 33.64, -84.43),
+    ("DFW", 32.90, -97.04),
+    ("LAX", 33.94, -118.41),
+    ("MIA", 25.79, -80.29),
+    ("FRA", 50.04, 8.56),
+    ("MAD", 40.47, -3.57),
+    ("IST", 41.28, 28.75),
+    ("BOM", 19.09, 72.87),
+    ("SIN", 1.36, 103.99),
+    ("HND", 35.55, 139.78),
+    ("SYD", -33.94, 151.18),
+    ("GRU", -23.43, -46.47),
+    ("JNB", -26.14, 28.24),
+)
+_ADSB_FI_HUBS_TTL_S: float = 120.0
+_ADSB_FI_HUBS_ITEMS: List[Dict[str, Any]] = []
+_ADSB_FI_HUBS_TS: float = 0.0
+_ADSB_FI_BG_RUNNING: bool = False
+
+
+def _load_opensky_disk_cache() -> List[Dict[str, Any]]:
+    if os.environ.get("DISABLE_BG_WORKER") == "1":
+        return []
+    try:
+        if not _OPENSKY_CACHE_PATH.is_file():
+            return []
+        payload = json.loads(_OPENSKY_CACHE_PATH.read_text(encoding="utf-8"))
+        items = payload.get("items")
+        ts = float(payload.get("ts") or 0.0)
+        # Accept snapshots up to 24h old strictly as emergency fallback when OpenSky is 429
+        if isinstance(items, list) and items and (time.time() - ts) < 86400.0:
+            return items
+    except Exception:
+        return []
+    return []
+
+
+def _save_opensky_disk_cache(items: List[Dict[str, Any]]) -> None:
+    if os.environ.get("DISABLE_BG_WORKER") == "1" or len(items) < 500:
+        return
+    try:
+        _OPENSKY_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _OPENSKY_CACHE_PATH.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"ts": time.time(), "items": items}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        tmp.replace(_OPENSKY_CACHE_PATH)
+    except Exception:
+        return None
 
 
 def _cache_get(key: str) -> Any:
@@ -266,11 +335,17 @@ def _cache_set(key: str, ttl_s: float, value: Any) -> Any:
 
 
 def _clear_cache() -> None:
-    global _LAST_GOOD_OPENSKY, _LAST_UPDATED_AT
+    global _LAST_GOOD_OPENSKY, _LAST_UPDATED_AT, _OPENSKY_BACKOFF_UNTIL, _OPENSKY_LAST_FETCH_TS
+    global _ADSB_FI_HUBS_ITEMS, _ADSB_FI_HUBS_TS, _ADSB_FI_BG_RUNNING
     with _CACHE_LOCK:
         _CACHE.clear()
         _LAST_GOOD_OPENSKY = []
         _LAST_UPDATED_AT = ""
+        _OPENSKY_BACKOFF_UNTIL = 0.0
+        _OPENSKY_LAST_FETCH_TS = 0.0
+        _ADSB_FI_HUBS_ITEMS = []
+        _ADSB_FI_HUBS_TS = 0.0
+        _ADSB_FI_BG_RUNNING = False
 
 
 # ---------------------------------------------------------------------------
@@ -699,6 +774,15 @@ def _normalize_opensky_state(s: List[Any]) -> Optional[Dict[str, Any]]:
 
 
 def _fetch_opensky(bbox: Optional[Tuple[float, float, float, float]] = None) -> List[Dict[str, Any]]:
+    global _OPENSKY_BACKOFF_UNTIL, _OPENSKY_LAST_FETCH_TS
+    now = time.time()
+    if bbox is None:
+        with _CACHE_LOCK:
+            if now < _OPENSKY_BACKOFF_UNTIL:
+                return []
+            if _LAST_GOOD_OPENSKY and (now - _OPENSKY_LAST_FETCH_TS) < _OPENSKY_TTL_S:
+                return list(_LAST_GOOD_OPENSKY)
+
     if bbox is not None:
         min_lat, min_lon, max_lat, max_lon = bbox
         query = urllib.parse.urlencode(
@@ -720,9 +804,115 @@ def _fetch_opensky(bbox: Optional[Tuple[float, float, float, float]] = None) -> 
             item = _normalize_opensky_state(s)
             if item is not None:
                 out.append(item)
+        if bbox is None and out:
+            with _CACHE_LOCK:
+                _OPENSKY_LAST_FETCH_TS = time.time()
+        return out
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429 and bbox is None:
+            retry_raw = exc.headers.get("X-Rate-Limit-Retry-After-Seconds") if exc.headers else None
+            try:
+                retry_s = float(retry_raw) if retry_raw else 900.0
+            except (TypeError, ValueError):
+                retry_s = 900.0
+            with _CACHE_LOCK:
+                _OPENSKY_BACKOFF_UNTIL = time.time() + max(60.0, min(retry_s, 86400.0))
+        return []
+    except Exception:
+        return []
+
+
+def _fetch_adsb_fi_point(lat: float, lon: float, dist_nm: int = 250) -> List[Dict[str, Any]]:
+    url = f"https://opendata.adsb.fi/api/v2/lat/{lat:.2f}/lon/{lon:.2f}/dist/{int(dist_nm)}"
+    try:
+        raw = _safe_get_json(url, timeout=8.0)
+        # adsb.fi returns `aircraft` on /lat/../lon/../dist/.. and `ac` on /mil
+        ac_list = raw.get("aircraft") or raw.get("ac") or []
+        out: List[Dict[str, Any]] = []
+        for ac in ac_list:
+            if not isinstance(ac, dict):
+                continue
+            item = _normalize_adsb_record(
+                ac,
+                source="adsb.fi",
+                is_military_feed=bool(int(ac.get("dbFlags") or 0) & 1),
+            )
+            if item is not None:
+                out.append(item)
         return out
     except Exception:
         return []
+
+
+def _run_adsb_fi_hub_sweep(hubs: Tuple[Tuple[str, float, float], ...], *, merge_into_existing: bool = False) -> List[Dict[str, Any]]:
+    global _ADSB_FI_HUBS_ITEMS, _ADSB_FI_HUBS_TS, _ADSB_FI_BG_RUNNING
+    by_hex: Dict[str, Dict[str, Any]] = {}
+    if merge_into_existing:
+        with _CACHE_LOCK:
+            for it in _ADSB_FI_HUBS_ITEMS:
+                by_hex[it["id"]] = it
+    try:
+        for idx, (_code, lat, lon) in enumerate(hubs):
+            if idx > 0:
+                time.sleep(1.05)  # Respect adsb.fi 1 req/s rate limit politely
+            for it in _fetch_adsb_fi_point(lat, lon, 250):
+                by_hex[it["id"]] = it
+        result = list(by_hex.values())
+        if result:
+            with _CACHE_LOCK:
+                _ADSB_FI_HUBS_ITEMS = result
+                _ADSB_FI_HUBS_TS = time.time()
+                # Clear global cache so next poll immediately reflects expanded fleet
+                _CACHE.pop("aviation:global", None)
+        return result
+    finally:
+        if merge_into_existing:
+            with _CACHE_LOCK:
+                _ADSB_FI_BG_RUNNING = False
+
+
+def _fetch_adsb_fi_global_hubs() -> List[Dict[str, Any]]:
+    """Fallback global live commercial/GA/cargo coverage via opendata.adsb.fi hubs."""
+    global _ADSB_FI_BG_RUNNING
+    if os.environ.get("DISABLE_BG_WORKER") == "1":
+        return []
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = list(_ADSB_FI_HUBS_ITEMS)
+        age = now - _ADSB_FI_HUBS_TS
+        bg_busy = _ADSB_FI_BG_RUNNING
+
+    # Fresh cache: return immediately (~0ms)
+    if cached and age < _ADSB_FI_HUBS_TTL_S:
+        return cached
+
+    # Stale cache: return immediately while refreshing all 18 hubs in background
+    if cached and not bg_busy:
+        with _CACHE_LOCK:
+            _ADSB_FI_BG_RUNNING = True
+        threading.Thread(
+            target=_run_adsb_fi_hub_sweep,
+            args=(_ADSB_FI_HUBS,),
+            kwargs={"merge_into_existing": True},
+            daemon=True,
+        ).start()
+        return cached
+
+    # Cold start: fetch 4-hub core immediately (~4s -> 1,500+ live aircraft across US/EU/ME/IN),
+    # then expand to all 18 global hubs in background without blocking the request.
+    if not cached and not bg_busy:
+        core_items = _run_adsb_fi_hub_sweep(_ADSB_FI_HUBS[:4], merge_into_existing=False)
+        with _CACHE_LOCK:
+            _ADSB_FI_BG_RUNNING = True
+        threading.Thread(
+            target=_run_adsb_fi_hub_sweep,
+            args=(_ADSB_FI_HUBS[4:],),
+            kwargs={"merge_into_existing": True},
+            daemon=True,
+        ).start()
+        return core_items
+
+    return cached
 
 
 def _fetch_adsb_lol(
@@ -943,6 +1133,21 @@ def get_all_flights(
                 else:
                     osk_rows = list(_LAST_GOOD_OPENSKY)
 
+            if not osk_rows:
+                disk_osk = _load_opensky_disk_cache()
+                if disk_osk:
+                    with _CACHE_LOCK:
+                        _LAST_GOOD_OPENSKY = disk_osk
+                    osk_rows = disk_osk
+            else:
+                _save_opensky_disk_cache(osk_rows)
+
+            # Live global commercial/GA/cargo fallback via opendata.adsb.fi whenever OpenSky
+            # is rate-limited (429) or unreachable so commercial airliners never drop to 0.
+            adsb_fi_hub_rows: List[Dict[str, Any]] = []
+            if not osk_rows:
+                adsb_fi_hub_rows = _fetch_adsb_fi_global_hubs()
+
             emg_rows = f_7700.result() + f_7600.result() + f_7500.result()
             all_items = _merge_flights(
                 osk_rows,
@@ -950,6 +1155,7 @@ def get_all_flights(
                 f_ladd.result(),
                 f_pia.result(),
                 emg_rows,
+                adsb_regional=adsb_fi_hub_rows,
                 adsb_fi_mil=f_fimil.result(),
             )
         if all_items:

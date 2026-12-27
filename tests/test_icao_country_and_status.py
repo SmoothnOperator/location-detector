@@ -174,6 +174,58 @@ class TestGlobalFlightsCountryAndStatusApi(unittest.TestCase):
         bad = self.client.get("/api/flights?status=warpspeed")
         self.assertEqual(bad.status_code, 400)
 
+    def test_opensky_429_triggers_backoff_and_adsb_fi_hub_fallback(self):
+        import urllib.error
+        import email.message
+
+        hdrs = email.message.Message()
+        hdrs["X-Rate-Limit-Retry-After-Seconds"] = "3600"
+        err_429 = urllib.error.HTTPError(
+            "https://opensky-network.org/api/states/all",
+            429,
+            "Too Many Requests",
+            hdrs,
+            None,
+        )
+        with patch.object(flights_utils, "_safe_get_json", side_effect=err_429):
+            res = flights_utils._fetch_opensky(None)
+        self.assertEqual(res, [])
+        self.assertGreater(flights_utils._OPENSKY_BACKOFF_UNTIL, 0.0)
+
+        hub_commercial = [
+            {
+                "id": "400999",
+                "callsign": "BAW117",
+                "country": "United Kingdom",
+                "country_iso": "GB",
+                "lat": 51.47,
+                "lon": -0.45,
+                "altitude_m": 9500,
+                "velocity_ms": 235.0,
+                "vertical_rate_ms": 0.0,
+                "aircraft_type": "B77W",
+                "category": "commercial",
+                "status": "cruising",
+                "status_label": "CRUISING",
+                "on_ground": False,
+                "emergency": False,
+                "source": "adsb.fi",
+                "last_seen_ts": 2000.0,
+            }
+        ]
+        with (
+            patch.object(flights_utils, "_fetch_opensky", return_value=[]),
+            patch.object(flights_utils, "_load_opensky_disk_cache", return_value=[]),
+            patch.object(flights_utils, "_fetch_adsb_fi_global_hubs", return_value=hub_commercial) as mock_hubs,
+            patch.object(flights_utils, "_fetch_adsb_lol", return_value=[]),
+            patch.object(flights_utils, "_fetch_adsb_fi_mil", return_value=[]),
+        ):
+            payload = flights_utils.get_all_flights(force_refresh=True)
+        mock_hubs.assert_called_once()
+        self.assertEqual(payload["total_global"], 1)
+        self.assertEqual(payload["counts"]["commercial"], 1)
+        self.assertEqual(payload["items"][0]["callsign"], "BAW117")
+
 
 if __name__ == "__main__":
     unittest.main()

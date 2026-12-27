@@ -563,7 +563,7 @@ def get_layer(
             if not items and parsed_bbox is not None:
                 cached = get_latest_snapshot("flights")
                 items = filter_items_by_bbox(cached, parsed_bbox, cap=1000)
-            elif parsed_bbox is None and items:
+            elif parsed_bbox is None and len(items) >= 1000:
                 save_layer_snapshot("flights", items)
             extra_meta = {
                 "total_global": res["total_global"],
