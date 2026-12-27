@@ -780,12 +780,13 @@ def point_intel(lat: float, lon: float):
         try:
             cd = get_country_detail(country_code, include_indicators=False)
             if cd and cd.get("capital"):
-                capital["nearest_capital"] = cd["capital"]
-                capital["country"] = cd.get("name") or capital["country"]
-                capital["distance_km"] = round(
-                    haversine_km(params.lat, params.lon, float(cd["lat"]), float(cd["lon"])),
-                    1,
-                )
+                if str(capital.get("nearest_capital") or "").lower() != str(cd["capital"]).lower():
+                    capital["nearest_capital"] = cd["capital"]
+                    capital["country"] = cd.get("name") or capital["country"]
+                    capital["distance_km"] = round(
+                        haversine_km(params.lat, params.lon, float(cd["lat"]), float(cd["lon"])),
+                        1,
+                    )
         except Exception:
             pass
     return {
