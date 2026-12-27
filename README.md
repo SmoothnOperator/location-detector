@@ -308,6 +308,6 @@ python -m unittest discover -s tests -q
 
 - **[CONTRIBUTORS.md](./CONTRIBUTORS.md)** — Complete 100-commit contributor log & statistics
 - **[deploy/EGRESS_SECURITY.md](./deploy/EGRESS_SECURITY.md)** — Squid forward-proxy & iptables egress isolation
-- **[deploy/SECRETS_AND_DB_SECURITY.md](./deploy/SECRETS_AND_DB_SECURITY.md)** — Key lifecycle, SQLCipher/Fernet encryption & TTL policies
+- **[deploy/SECRETS_AND_DB_SECURITY.md](./deploy/SECRETS_AND_DB_SECURITY.md)** — Credential rotation, SQLCipher and Fernet encryption & TTL policies
 - **[deploy/BRANCH_PROTECTION_AND_BOT_WAF.md](./deploy/BRANCH_PROTECTION_AND_BOT_WAF.md)** — Cloudflare Turnstile, WAF & GitHub branch protection
 - **[.env.example](./.env.example)** — Full environment variable reference (never place real keys here)
