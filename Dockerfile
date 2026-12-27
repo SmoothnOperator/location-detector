@@ -60,6 +60,7 @@ COPY geo_utils.py \
      predictor.py \
      layers.py \
      flights_utils.py \
+     icao_country.py \
      backend_data.py \
      ocr_utils.py \
      vlm_utils.py \

@@ -4,11 +4,17 @@ Combines free, zero-auth open ADS-B networks (all server-side, scheme-validated,
 cached cleanly to respect upstream rate limits) so every aircraft category is covered:
   - OpenSky Network (`opensky-network.org/api/states/all`) — ~12,000+ global aircraft
   - ADS-B.lol Military (`api.adsb.lol/v2/mil`) — ODbL 1.0 military traffic
+  - ADS-B.fi Military (`opendata.adsb.fi/api/v2/mil`) — ODbL 1.0 military + richer `desc`
   - ADS-B.lol LADD (`api.adsb.lol/v2/ladd`) — restricted private / business jets
   - ADS-B.lol PIA (`api.adsb.lol/v2/pia`) — Privacy ICAO Address aircraft
-  - ADS-B.lol Emergency (`api.adsb.lol/v2/sqk/7700`) — active squawk 7700 emergencies
-  - ADS-B.lol Regional (`api.adsb.lol/v2/point/{lat}/{lon}/{dist}`) — high-density bbox enrichment
+  - ADS-B.lol Emergency (`api.adsb.lol/v2/sqk/{7500,7600,7700}`) — all 3 emergency squawks
+  - ADS-B.lol Regional (`api.adsb.lol/v2/point/{lat}/{lon}/{dist}`) — zoomed-in bbox enrichment
   - adsbdb (`api.adsbdb.com`) + adsb.lol/hex + adsb.fi/icao — on-click airframe & route enrichment
+
+Every aircraft is enriched with:
+  - Country name + ISO2 code (OpenSky `origin_country` normalized + ICAO Annex 10 hex backfill)
+  - Live running status (`emergency`, `takeoff`, `climbing`, `cruising`, `descending`, `approach`,
+    `holding`, `taxi`, `ground`) and `signal_age_s` / `last_seen_ts`
 
 Classifies every aircraft into one of 6 mutually exclusive groups:
   - commercial   (Cyan   #38bdf8) — passenger airlines & airliners
@@ -30,7 +36,11 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import Counter
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from icao_country import iso2_to_flag, lookup_icao_country, normalize_country_name
 
 FLIGHT_CATEGORIES: Tuple[str, ...] = (
     "commercial",
@@ -41,7 +51,32 @@ FLIGHT_CATEGORIES: Tuple[str, ...] = (
     "helicopters",
 )
 
+FLIGHT_STATUSES: Tuple[str, ...] = (
+    "emergency",
+    "takeoff",
+    "climbing",
+    "cruising",
+    "descending",
+    "approach",
+    "holding",
+    "taxi",
+    "ground",
+)
+
+STATUS_LABELS: Dict[str, str] = {
+    "emergency": "EMERGENCY",
+    "takeoff": "TAKEOFF",
+    "climbing": "CLIMBING",
+    "cruising": "CRUISING",
+    "descending": "DESCENDING",
+    "approach": "APPROACH",
+    "holding": "HOVERING",
+    "taxi": "TAXIING",
+    "ground": "ON GROUND",
+}
+
 EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
+GLOBAL_FLIGHT_CACHE_TTL_S = 30.0
 
 _HEX_RE = re.compile(r"^[0-9a-f]{6}$")
 _CALLSIGN_RE = re.compile(r"^[A-Z0-9\-]{1,12}$")
@@ -211,6 +246,8 @@ _KNOWN_AIRLINE_PREFIXES: Set[str] = {
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: Dict[str, Tuple[float, Any]] = {}
+_LAST_GOOD_OPENSKY: List[Dict[str, Any]] = []
+_LAST_UPDATED_AT: str = ""
 
 
 def _cache_get(key: str) -> Any:
@@ -229,8 +266,11 @@ def _cache_set(key: str, ttl_s: float, value: Any) -> Any:
 
 
 def _clear_cache() -> None:
+    global _LAST_GOOD_OPENSKY, _LAST_UPDATED_AT
     with _CACHE_LOCK:
         _CACHE.clear()
+        _LAST_GOOD_OPENSKY = []
+        _LAST_UPDATED_AT = ""
 
 
 # ---------------------------------------------------------------------------
@@ -294,6 +334,73 @@ def parse_flight_categories(raw: Optional[str]) -> Optional[Set[str]]:
             raise ValueError(f"Unknown flight category: {cat!r}")
         out.add(cat)
     return out or None
+
+
+def parse_flight_statuses(raw: Optional[str]) -> Optional[Set[str]]:
+    if not raw or not raw.strip():
+        return None
+    out: Set[str] = set()
+    for part in raw.split(","):
+        st = part.strip().lower()
+        if not st:
+            continue
+        if st == "all":
+            return set(FLIGHT_STATUSES)
+        if st not in FLIGHT_STATUSES:
+            raise ValueError(f"Unknown flight status: {st!r}")
+        out.add(st)
+    return out or None
+
+
+def parse_flight_countries(raw: Optional[str]) -> Optional[Set[str]]:
+    if not raw or not raw.strip():
+        return None
+    out: Set[str] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if len(token) > 80:
+            raise ValueError("country filter token too long")
+        out.add(token.lower())
+    return out or None
+
+
+def compute_flight_status(
+    *,
+    on_ground: bool = False,
+    altitude_m: float = 0.0,
+    velocity_ms: float = 0.0,
+    vertical_rate_ms: Optional[float] = None,
+    emergency: bool = False,
+    squawk: Optional[str] = None,
+    category: str = "commercial",
+) -> Tuple[str, str]:
+    """Derive live running flight phase/status from telemetry."""
+    if emergency or (squawk in EMERGENCY_SQUAWKS):
+        if squawk == "7500":
+            return ("emergency", "HIJACK 7500")
+        if squawk == "7600":
+            return ("emergency", "RADIO FAIL 7600")
+        if squawk == "7700":
+            return ("emergency", "EMERGENCY 7700")
+        return ("emergency", "EMERGENCY")
+    if on_ground:
+        if velocity_ms >= 2.0:
+            return ("taxi", "TAXIING")
+        return ("ground", "ON GROUND")
+    if category == "helicopters" and velocity_ms < 22.0:
+        return ("holding", "HOVERING")
+    if vertical_rate_ms is not None and math.isfinite(vertical_rate_ms):
+        if altitude_m < 900.0 and vertical_rate_ms >= 1.5:
+            return ("takeoff", "TAKEOFF")
+        if altitude_m < 1400.0 and vertical_rate_ms <= -1.2:
+            return ("approach", "APPROACH")
+        if vertical_rate_ms >= 1.5:
+            return ("climbing", "CLIMBING")
+        if vertical_rate_ms <= -1.5:
+            return ("descending", "DESCENDING")
+    return ("cruising", "CRUISING")
 
 
 # ---------------------------------------------------------------------------
@@ -464,11 +571,28 @@ def _normalize_adsb_record(
         altitude_m=alt_m,
         velocity_ms=vel_ms,
     )
+    country_name, country_iso = lookup_icao_country(hex_id)
+    now_ts = time.time()
+    seen_pos = ac.get("seen_pos")
+    if not isinstance(seen_pos, (int, float)) or not math.isfinite(seen_pos):
+        seen_pos = ac.get("seen")
+    age_s = max(0, round(float(seen_pos))) if isinstance(seen_pos, (int, float)) and math.isfinite(seen_pos) else 0
+    last_seen_ts = round(now_ts - age_s, 1)
+    status_code, status_label = compute_flight_status(
+        on_ground=on_ground,
+        altitude_m=alt_m,
+        velocity_ms=vel_ms,
+        vertical_rate_ms=vrate_ms,
+        emergency=emergency,
+        squawk=squawk,
+        category=category,
+    )
 
     return {
         "id": hex_id,
         "callsign": cs or reg or hex_id.upper(),
-        "country": "",
+        "country": country_name,
+        "country_iso": country_iso,
         "lat": round(flat, 4),
         "lon": round(flon, 4),
         "altitude_m": alt_m,
@@ -481,6 +605,10 @@ def _normalize_adsb_record(
         "aircraft_desc": desc,
         "adsb_category": adsb_cat,
         "category": category,
+        "status": status_code,
+        "status_label": status_label,
+        "signal_age_s": age_s,
+        "last_seen_ts": last_seen_ts,
         "privacy": privacy,
         "emergency": emergency,
         "on_ground": on_ground,
@@ -518,11 +646,30 @@ def _normalize_opensky_state(s: List[Any]) -> Optional[Dict[str, Any]]:
         altitude_m=alt_m,
         velocity_ms=vel_ms,
     )
+    country_norm, country_iso = normalize_country_name(country, hex_id)
+    now_ts = time.time()
+    raw_seen = s[4] if len(s) > 4 and s[4] is not None else (s[3] if len(s) > 3 else None)
+    if isinstance(raw_seen, (int, float)) and math.isfinite(raw_seen):
+        last_seen_ts = round(float(raw_seen), 1)
+        age_s = max(0, round(now_ts - last_seen_ts))
+    else:
+        last_seen_ts = round(now_ts, 1)
+        age_s = 0
+    status_code, status_label = compute_flight_status(
+        on_ground=on_ground,
+        altitude_m=alt_m,
+        velocity_ms=vel_ms,
+        vertical_rate_ms=vrate_ms,
+        emergency=emergency,
+        squawk=squawk,
+        category=category,
+    )
 
     return {
         "id": hex_id,
         "callsign": cs or hex_id.upper(),
-        "country": country,
+        "country": country_norm,
+        "country_iso": country_iso,
         "lat": round(flat, 4),
         "lon": round(flon, 4),
         "altitude_m": alt_m,
@@ -535,6 +682,10 @@ def _normalize_opensky_state(s: List[Any]) -> Optional[Dict[str, Any]]:
         "aircraft_desc": None,
         "adsb_category": None,
         "category": category,
+        "status": status_code,
+        "status_label": status_label,
+        "signal_age_s": age_s,
+        "last_seen_ts": last_seen_ts,
         "privacy": None,
         "emergency": emergency,
         "on_ground": on_ground,
@@ -602,6 +753,27 @@ def _fetch_adsb_lol(
         return []
 
 
+def _fetch_adsb_fi_mil() -> List[Dict[str, Any]]:
+    url = "https://opendata.adsb.fi/api/v2/mil"
+    try:
+        raw = _safe_get_json(url, timeout=9.0)
+        ac_list = raw.get("ac") or []
+        out: List[Dict[str, Any]] = []
+        for ac in ac_list:
+            if not isinstance(ac, dict):
+                continue
+            item = _normalize_adsb_record(
+                ac,
+                source="adsb.fi-mil",
+                is_military_feed=True,
+            )
+            if item is not None:
+                out.append(item)
+        return out
+    except Exception:
+        return []
+
+
 def _merge_flights(
     opensky_items: Iterable[Dict[str, Any]],
     adsb_mil: Iterable[Dict[str, Any]],
@@ -609,8 +781,9 @@ def _merge_flights(
     adsb_pia: Iterable[Dict[str, Any]],
     adsb_emerg: Iterable[Dict[str, Any]],
     adsb_regional: Iterable[Dict[str, Any]] = (),
+    adsb_fi_mil: Iterable[Dict[str, Any]] = (),
 ) -> List[Dict[str, Any]]:
-    """Deduplicate by ICAO24 hex, enriching OpenSky rows with richer ADS-B.lol metadata."""
+    """Deduplicate by ICAO24 hex, enriching OpenSky rows with richer ADS-B metadata."""
     by_hex: Dict[str, Dict[str, Any]] = {}
 
     # Seed base with global OpenSky (~12,300+ aircraft worldwide)
@@ -625,21 +798,30 @@ def _merge_flights(
                 item["category"] = force_cat
             by_hex[cid] = item
             return
-        # Keep country from OpenSky when ADS-B.lol lacks it; prefer fresher ADS-B.lol airframe fields
         country = prev.get("country") or item.get("country") or ""
+        country_iso = prev.get("country_iso") or item.get("country_iso") or ""
+        if not country:
+            country, fallback_iso = lookup_icao_country(cid)
+            country_iso = country_iso or fallback_iso
+        prev_ts = float(prev.get("last_seen_ts") or 0)
+        new_ts = float(item.get("last_seen_ts") or 0)
         merged = {
             **prev,
             **{k: v for k, v in item.items() if v not in (None, "", 0, False)},
         }
         merged["country"] = country
+        merged["country_iso"] = country_iso
         merged["emergency"] = bool(prev.get("emergency") or item.get("emergency"))
         merged["privacy"] = item.get("privacy") or prev.get("privacy")
         merged["on_ground"] = bool(item.get("on_ground") if item.get("source") != "opensky" else prev.get("on_ground"))
-        merged["source"] = f"{prev.get('source', 'opensky')}+{item.get('source', 'adsb')}" if prev.get("source") != item.get("source") else prev.get("source")
+        merged["last_seen_ts"] = max(prev_ts, new_ts)
+        merged["signal_age_s"] = item.get("signal_age_s", 0) if new_ts >= prev_ts else prev.get("signal_age_s", 0)
+        prev_src = str(prev.get("source") or "opensky")
+        item_src = str(item.get("source") or "adsb")
+        merged["source"] = prev_src if item_src in prev_src.split("+") else f"{prev_src}+{item_src}"
         if force_cat:
             merged["category"] = force_cat
         else:
-            # Re-classify now that we have aircraft_type, adsb_category, and privacy!
             merged["category"] = classify_aircraft(
                 icao24=cid,
                 callsign=merged.get("callsign") or "",
@@ -650,6 +832,17 @@ def _merge_flights(
                 altitude_m=float(merged.get("altitude_m") or 0),
                 velocity_ms=float(merged.get("velocity_ms") or 0),
             )
+        st_code, st_label = compute_flight_status(
+            on_ground=bool(merged.get("on_ground")),
+            altitude_m=float(merged.get("altitude_m") or 0),
+            velocity_ms=float(merged.get("velocity_ms") or 0),
+            vertical_rate_ms=merged.get("vertical_rate_ms"),
+            emergency=bool(merged.get("emergency")),
+            squawk=merged.get("squawk"),
+            category=str(merged.get("category") or "commercial"),
+        )
+        merged["status"] = st_code
+        merged["status_label"] = st_label
         by_hex[cid] = merged
 
     for it in adsb_regional:
@@ -661,8 +854,10 @@ def _merge_flights(
     for it in adsb_emerg:
         it["emergency"] = True
         _upsert(it)
-    # Military feed wins priority so zero military airframes are misclassified
+    # Military feeds win priority so zero military airframes are misclassified
     for it in adsb_mil:
+        _upsert(it, force_cat="military")
+    for it in adsb_fi_mil:
         _upsert(it, force_cat="military")
 
     return list(by_hex.values())
@@ -683,43 +878,88 @@ def get_flight_counts(items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     return counts
 
 
+def get_flight_status_counts(items: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+    counts: Dict[str, int] = {st: 0 for st in FLIGHT_STATUSES}
+    for it in items:
+        st = str(it.get("status") or "cruising")
+        if st in counts:
+            counts[st] += 1
+        else:
+            counts["cruising"] += 1
+    return counts
+
+
+def get_flight_country_stats(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    counts: Counter[Tuple[str, str]] = Counter()
+    for it in items:
+        name = str(it.get("country") or "").strip()
+        iso = str(it.get("country_iso") or "").strip().upper()
+        if not name:
+            name, fallback_iso = lookup_icao_country(str(it.get("id") or ""))
+            iso = iso or fallback_iso
+        if not name:
+            name = "Unknown"
+        counts[(name, iso)] += 1
+    return [
+        {"country": name, "iso2": iso, "flag": iso2_to_flag(iso), "count": cnt}
+        for (name, iso), cnt in counts.most_common()
+    ]
+
+
 def get_all_flights(
     *,
     bbox: Optional[Tuple[float, float, float, float]] = None,
     categories: Optional[Set[str]] = None,
+    countries: Optional[Set[str]] = None,
+    statuses: Optional[Set[str]] = None,
     limit: Optional[int] = None,
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
-    """Return ALL live global flights merged from OpenSky + ADS-B.lol (cached 45s).
+    """Return ALL live global flights merged from OpenSky + ADS-B.lol + ADS-B.fi (cached 30s).
 
     Covers commercial, private/GA, business jets, military, cargo, helicopters,
-    on-ground movements, LADD/PIA restricted airframes, and emergency squawks.
+    on-ground movements, LADD/PIA restricted airframes, all 3 emergency squawks
+    (7500/7600/7700), live running phase/status, and country attribution.
     """
+    global _LAST_GOOD_OPENSKY, _LAST_UPDATED_AT
     global_key = "aviation:global"
     all_items: Optional[List[Dict[str, Any]]] = None if force_refresh else _cache_get(global_key)
 
     if all_items is None:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
             f_osk = ex.submit(_fetch_opensky, None)
             f_mil = ex.submit(_fetch_adsb_lol, "mil", source="adsb.lol-mil", is_military_feed=True)
+            f_fimil = ex.submit(_fetch_adsb_fi_mil)
             f_ladd = ex.submit(_fetch_adsb_lol, "ladd", source="adsb.lol-ladd", privacy="ladd")
             f_pia = ex.submit(_fetch_adsb_lol, "pia", source="adsb.lol-pia", privacy="pia")
-            f_emg = ex.submit(_fetch_adsb_lol, "sqk/7700", source="adsb.lol-sqk")
+            f_7700 = ex.submit(_fetch_adsb_lol, "sqk/7700", source="adsb.lol-sqk")
+            f_7600 = ex.submit(_fetch_adsb_lol, "sqk/7600", source="adsb.lol-sqk")
+            f_7500 = ex.submit(_fetch_adsb_lol, "sqk/7500", source="adsb.lol-sqk")
+
+            osk_rows = f_osk.result()
+            with _CACHE_LOCK:
+                if osk_rows:
+                    _LAST_GOOD_OPENSKY = osk_rows
+                else:
+                    osk_rows = list(_LAST_GOOD_OPENSKY)
+
+            emg_rows = f_7700.result() + f_7600.result() + f_7500.result()
             all_items = _merge_flights(
-                f_osk.result(),
+                osk_rows,
                 f_mil.result(),
                 f_ladd.result(),
                 f_pia.result(),
-                f_emg.result(),
+                emg_rows,
+                adsb_fi_mil=f_fimil.result(),
             )
         if all_items:
-            _cache_set(global_key, 45.0, all_items)
+            _LAST_UPDATED_AT = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            _cache_set(global_key, GLOBAL_FLIGHT_CACHE_TTL_S, all_items)
 
     # Optional regional ADS-B.lol enrichment when user zooms into a <= 500 NM box
     items = all_items
     if bbox is not None:
         min_lat, min_lon, max_lat, max_lon = bbox
-        # Add regional ADS-B.lol point fetch if box is compact enough for crisp local aircraft types
         span_deg = max(abs(max_lat - min_lat), abs(max_lon - min_lon))
         if span_deg <= 18.0:
             clat = (min_lat + max_lat) / 2.0
@@ -737,11 +977,23 @@ def get_all_flights(
             if min_lat <= float(it["lat"]) <= max_lat and min_lon <= float(it["lon"]) <= max_lon
         ]
 
+    # Global stats computed before country/status/category filtering
+    country_stats = get_flight_country_stats(items)
+    status_counts = get_flight_status_counts(items)
     counts = get_flight_counts(items)
+
+    if countries is not None:
+        items = [
+            it
+            for it in items
+            if str(it.get("country") or "").lower() in countries
+            or str(it.get("country_iso") or "").lower() in countries
+        ]
+    if statuses is not None:
+        items = [it for it in items if str(it.get("status") or "cruising") in statuses]
     if categories is not None:
         items = [it for it in items if it.get("category") in categories]
     if limit is not None and limit > 0 and len(items) > limit:
-        # Prioritize military, emergency, helicopters, cargo, jets before sampling commercial
         priority = [it for it in items if it.get("emergency") or it.get("category") != "commercial"]
         comm = [it for it in items if not it.get("emergency") and it.get("category") == "commercial"]
         rem = max(0, limit - len(priority))
@@ -760,7 +1012,12 @@ def get_all_flights(
     return {
         "count": len(items),
         "total_global": len(all_items),
+        "updated_at": _LAST_UPDATED_AT or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "refresh_ttl_s": int(GLOBAL_FLIGHT_CACHE_TTL_S),
         "counts": counts,
+        "status_counts": status_counts,
+        "countries_active": sum(1 for c in country_stats if c["country"] != "Unknown"),
+        "countries": country_stats,
         "sources": sorted(sources_seen),
         "items": items,
     }

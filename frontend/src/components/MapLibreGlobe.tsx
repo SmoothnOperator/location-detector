@@ -26,7 +26,7 @@ import type {
   WeatherGridItem,
   WildfireItem,
 } from "@/types/osint";
-import { FLIGHT_CATEGORY_META } from "@/components/AircraftIntelModal";
+import { FLIGHT_CATEGORY_META, iso2ToFlag } from "@/components/AircraftIntelModal";
 import { safeHttpUrl, sanitizeText } from "@/lib/security";
 import {
   NASA_GIBS_LST_TILE_URL,
@@ -2336,7 +2336,16 @@ export default function MapLibreGlobe({
           const altFt = Math.round((Number(f.altitude_m) || 0) * 3.28084);
           const spdKt = Math.round((Number(f.velocity_ms) || 0) * 1.94384);
           const typeStr = f.aircraft_type ? ` · ${sanitizeText(f.aircraft_type, 12)}` : "";
-          const sqkStr = f.emergency && f.squawk ? ` · EMERGENCY SQK ${sanitizeText(f.squawk, 6)}` : "";
+          const flag = iso2ToFlag(f.country_iso);
+          const countryStr = f.country
+            ? ` · ${flag ? `${flag} ` : ""}${sanitizeText(f.country, 40)}`
+            : "";
+          const statusStr = f.status_label
+            ? ` · ${sanitizeText(f.status_label, 18)}`
+            : f.on_ground
+              ? " · ON GROUND"
+              : " · CRUISING";
+          const sqkStr = f.emergency && f.squawk ? ` · SQK ${sanitizeText(f.squawk, 6)}` : "";
           const altLabel = f.on_ground ? "GND" : `${altFt.toLocaleString()} ft`;
           return {
             type: "Feature",
@@ -2347,8 +2356,8 @@ export default function MapLibreGlobe({
               track,
               emergency: Boolean(f.emergency),
               label: sanitizeText(
-                `✈ ${sanitizeText(f.callsign || f.id || "FLIGHT", 28)} [${meta.label}${typeStr}] · ${altLabel} · ${spdKt} kt · ${Math.round(track)}°${sqkStr}`,
-                220
+                `✈ ${sanitizeText(f.callsign || f.id || "FLIGHT", 28)} [${meta.label}${typeStr}]${countryStr}${statusStr} · ${altLabel} · ${spdKt} kt · ${Math.round(track)}°${sqkStr}`,
+                240
               ),
             },
             geometry: { type: "Point", coordinates: [f.lon, f.lat] },

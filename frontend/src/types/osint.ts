@@ -76,10 +76,37 @@ export type FlightCategory =
   | "cargo"
   | "helicopters";
 
+export type FlightStatus =
+  | "emergency"
+  | "takeoff"
+  | "climbing"
+  | "cruising"
+  | "descending"
+  | "approach"
+  | "holding"
+  | "taxi"
+  | "ground";
+
+export interface FlightCountryStat {
+  country: string;
+  iso2: string;
+  flag: string;
+  count: number;
+}
+
+export interface FlightFeedMeta {
+  updatedAt: string | null;
+  countriesActive: number;
+  statusCounts: Partial<Record<FlightStatus, number>>;
+  countries: FlightCountryStat[];
+  sources: string[];
+}
+
 export interface FlightItem {
   id?: string;
   callsign: string;
   country?: string;
+  country_iso?: string;
   lat: number;
   lon: number;
   altitude_m: number;
@@ -92,6 +119,10 @@ export interface FlightItem {
   aircraft_desc?: string | null;
   adsb_category?: string | null;
   category?: FlightCategory;
+  status?: FlightStatus;
+  status_label?: string;
+  signal_age_s?: number;
+  last_seen_ts?: number;
   privacy?: "ladd" | "pia" | null;
   emergency?: boolean;
   on_ground?: boolean;

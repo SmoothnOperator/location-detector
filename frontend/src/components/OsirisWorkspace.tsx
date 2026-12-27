@@ -80,6 +80,7 @@ import type {
   ExifInfo,
   FlightCategory,
   FlightItem,
+  FlightStatus,
   FlyTarget,
   GlobeTheme,
   HistoryEntry,
@@ -363,6 +364,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [rainPlaying, setRainPlaying] = useState(false);
   const [cameraWall, setCameraWall] = useState<CctvFeed[]>([]);
   const [selectedFlight, setSelectedFlight] = useState<FlightItem | null>(null);
+  const [flightsUpdatedAt, setFlightsUpdatedAt] = useState<string | null>(null);
+  const [selectedFlightCountry, setSelectedFlightCountry] = useState<string | null>(null);
+  const [selectedFlightStatus, setSelectedFlightStatus] = useState<"all" | FlightStatus>("all");
   const [liveNewsSource, setLiveNewsSource] = useState("");
   const [liveNewsLoading, setLiveNewsLoading] = useState(false);
   const [urlHydrated, setUrlHydrated] = useState(false);
@@ -529,8 +533,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           } else if (!LOCAL_ONLY_LAYERS.has(id)) {
             setLayerLoading((prev) => ({ ...prev, [id]: true }));
             fetchLayerLive(id)
-              .then(({ items, aisConfigured: aisOk }) => {
+              .then(({ items, aisConfigured: aisOk, flightMeta }) => {
                 setLayerData((prev) => ({ ...prev, [id]: items }));
+                if (id === "flights" && flightMeta?.updatedAt) {
+                  setFlightsUpdatedAt(flightMeta.updatedAt);
+                }
                 if (id === "maritime" && typeof aisOk === "boolean") {
                   setAisConfigured(aisOk);
                 }
@@ -1272,9 +1279,10 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       if (AVIATION_LAYER_KEYS.includes(layerId) && layerData.flights.length === 0) {
         setLayerLoading((prev) => ({ ...prev, flights: true }));
         fetchLayerLive("flights")
-          .then(({ items, source }) => {
+          .then(({ items, source, flightMeta }) => {
             setLayerData((prev) => ({ ...prev, flights: items }));
-            pushLog(`Layer loaded: flights (${items.length.toLocaleString()} · ${source})`);
+            if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
+            pushLog(`Layer loaded: flights (${items.length.toLocaleString()} · ${flightMeta?.countriesActive || 0} countries · ${source})`);
           })
           .catch(() => pushLog("Warning: failed to load global flights"))
           .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
@@ -1297,6 +1305,22 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     }
   };
 
+  const handleRefreshFlights = useCallback(() => {
+    setLayerLoading((prev) => ({ ...prev, flights: true }));
+    fetchLayerLive("flights")
+      .then(({ items, source, flightMeta }) => {
+        if (items.length > 0) {
+          setLayerData((prev) => ({ ...prev, flights: items }));
+        }
+        if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
+        pushLog(
+          `Aviation live sync: ${items.length.toLocaleString()} aircraft across ${flightMeta?.countriesActive || 0} countries (${source})`
+        );
+      })
+      .catch(() => pushLog("Warning: live aviation refresh failed"))
+      .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
+  }, [pushLog]);
+
   const handleSetAviationLayers = useCallback(
     (enableAll: boolean) => {
       setActiveLayers((prev) => {
@@ -1306,17 +1330,10 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       });
       pushLog(enableAll ? "Enabled all 6 aviation categories" : "Hidden all aviation layers");
       if (enableAll && layerData.flights.length === 0) {
-        setLayerLoading((prev) => ({ ...prev, flights: true }));
-        fetchLayerLive("flights")
-          .then(({ items, source }) => {
-            setLayerData((prev) => ({ ...prev, flights: items }));
-            pushLog(`Layer loaded: flights (${items.length.toLocaleString()} · ${source})`);
-          })
-          .catch(() => pushLog("Warning: failed to load global flights"))
-          .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
+        handleRefreshFlights();
       }
     },
-    [layerData.flights.length, pushLog]
+    [handleRefreshFlights, layerData.flights.length, pushLog]
   );
 
   const handleApplyPreset = async (presetId: string) => {
@@ -1386,18 +1403,32 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     const refreshIds: LayerKey[] = (
       ["satellites", "earthquakes", "wildfires", "news", "weather_grid"] as LayerKey[]
     ).filter((id) => activeLayers[id]);
-    if (anyAviation) refreshIds.push("flights");
-    if (refreshIds.length === 0 && !activeLayers.rainRadar) return;
+    if (refreshIds.length === 0 && !anyAviation && !activeLayers.rainRadar) return;
 
-    const timer = setInterval(() => {
-      refreshIds.forEach((id) => {
-        fetchLayerLive(id)
-          .then(({ items }) => {
-            if (items.length > 0) setLayerData((prev) => ({ ...prev, [id]: items }));
-          })
-          .catch(() => {});
-      });
-    }, 60000);
+    const flightsTimer = anyAviation
+      ? setInterval(() => {
+          fetchLayerLive("flights")
+            .then(({ items, flightMeta }) => {
+              if (items.length > 0) {
+                setLayerData((prev) => ({ ...prev, flights: items }));
+              }
+              if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
+            })
+            .catch(() => {});
+        }, 30000)
+      : null;
+
+    const timer = refreshIds.length
+      ? setInterval(() => {
+          refreshIds.forEach((id) => {
+            fetchLayerLive(id)
+              .then(({ items }) => {
+                if (items.length > 0) setLayerData((prev) => ({ ...prev, [id]: items }));
+              })
+              .catch(() => {});
+          });
+        }, 60000)
+      : null;
 
     const radarTimer = activeLayers.rainRadar
       ? setInterval(() => {
@@ -1413,7 +1444,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       : null;
 
     return () => {
-      clearInterval(timer);
+      if (flightsTimer) clearInterval(flightsTimer);
+      if (timer) clearInterval(timer);
       if (radarTimer) clearInterval(radarTimer);
     };
   }, [activeLayers]);
@@ -1424,10 +1456,23 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       if (activeLayers[k]) enabled.add(LAYER_TO_FLIGHT_CATEGORY[k]);
     }
     if (enabled.size === 0) return [];
-    return layerData.flights.filter((f) =>
-      enabled.has((f.category || "commercial") as FlightCategory)
-    );
-  }, [activeLayers, layerData.flights]);
+    const countryKey = selectedFlightCountry?.toLowerCase() || "";
+    return layerData.flights.filter((f) => {
+      if (!enabled.has((f.category || "commercial") as FlightCategory)) return false;
+      if (countryKey) {
+        const cIso = (f.country_iso || "").toLowerCase();
+        const cName = (f.country || "").toLowerCase();
+        if (cIso !== countryKey && cName !== countryKey) return false;
+      }
+      if (selectedFlightStatus !== "all") {
+        const st = f.emergency
+          ? "emergency"
+          : f.status || (f.on_ground ? "ground" : "cruising");
+        if (st !== selectedFlightStatus) return false;
+      }
+      return true;
+    });
+  }, [activeLayers, layerData.flights, selectedFlightCountry, selectedFlightStatus]);
 
   const selectedFlightId = selectedFlight
     ? selectedFlight.id ||
@@ -2022,6 +2067,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               layerLoading={layerLoading}
               onToggleLayer={handleToggleLayer}
               onSetAviationLayers={handleSetAviationLayers}
+              onRefreshFlights={handleRefreshFlights}
+              flightsUpdatedAt={flightsUpdatedAt}
+              selectedFlightCountry={selectedFlightCountry}
+              onSelectFlightCountry={setSelectedFlightCountry}
+              selectedFlightStatus={selectedFlightStatus}
+              onSelectFlightStatus={setSelectedFlightStatus}
               onApplyPreset={handleApplyPreset}
               onCopyShareUrl={copyShareLayersUrl}
               shareCopied={shareCopied}

@@ -14,7 +14,9 @@ import type {
   CountryItem,
   EarthquakeItem,
   FlightCategory,
+  FlightFeedMeta,
   FlightItem,
+  FlightStatus,
   HubItem,
   LayerDataMap,
   LayerKey,
@@ -753,19 +755,39 @@ function sanitizeLayerItems(layerId: LayerKey | "live_news", items: any[]): any[
       "cargo",
       "helicopters",
     ]);
+    const validStatuses = new Set<FlightStatus>([
+      "emergency",
+      "takeoff",
+      "climbing",
+      "cruising",
+      "descending",
+      "approach",
+      "holding",
+      "taxi",
+      "ground",
+    ]);
     return items.map((it) => {
       const catRaw = String(it?.category || "commercial").toLowerCase() as FlightCategory;
       const category: FlightCategory = validCats.has(catRaw) ? catRaw : "commercial";
+      const stRaw = String(
+        it?.status || (it?.emergency ? "emergency" : it?.on_ground ? "ground" : "cruising")
+      ).toLowerCase() as FlightStatus;
+      const status: FlightStatus = validStatuses.has(stRaw) ? stRaw : "cruising";
       return {
         ...it,
         id: it?.id ? sanitizeText(it.id, 24) : undefined,
         callsign: sanitizeText(it?.callsign || "FLIGHT", 40),
         country: sanitizeText(it?.country || "", 80),
+        country_iso: it?.country_iso ? sanitizeText(String(it.country_iso).toUpperCase(), 4) : "",
         registration: it?.registration ? sanitizeText(it.registration, 24) : null,
         aircraft_type: it?.aircraft_type ? sanitizeText(it.aircraft_type, 20) : null,
         aircraft_desc: it?.aircraft_desc ? sanitizeText(it.aircraft_desc, 120) : null,
         squawk: it?.squawk ? sanitizeText(it.squawk, 8) : null,
         category,
+        status,
+        status_label: it?.status_label ? sanitizeText(it.status_label, 24) : status.toUpperCase(),
+        signal_age_s: Number.isFinite(Number(it?.signal_age_s)) ? Math.max(0, Math.round(Number(it.signal_age_s))) : 0,
+        last_seen_ts: Number.isFinite(Number(it?.last_seen_ts)) ? Number(it.last_seen_ts) : undefined,
         track: Number.isFinite(Number(it?.track)) ? Number(it.track) : 0,
         altitude_m: Number.isFinite(Number(it?.altitude_m)) ? Number(it.altitude_m) : 0,
         velocity_ms: Number.isFinite(Number(it?.velocity_ms)) ? Number(it.velocity_ms) : 0,
@@ -863,6 +885,7 @@ export async function fetchLayerLive(
   items: any[];
   source: string;
   aisConfigured?: boolean;
+  flightMeta?: FlightFeedMeta;
 }> {
   const base = getApiBase();
   const isStaticPages =
@@ -875,12 +898,24 @@ export async function fetchLayerLive(
       : "";
   if (!isStaticPages && layerId !== "cctv") {
     try {
-      const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
+      const timeoutMs = layerId === "flights" ? 12000 : 4500;
+      const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, timeoutMs);
       if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
+        const flightMeta: FlightFeedMeta | undefined =
+          layerId === "flights"
+            ? {
+                updatedAt: typeof data.updated_at === "string" ? data.updated_at : null,
+                countriesActive: Number(data.countries_active) || 0,
+                statusCounts: data.status_counts || {},
+                countries: Array.isArray(data.countries) ? data.countries : [],
+                sources: Array.isArray(data.sources) ? data.sources : [],
+              }
+            : undefined;
         return {
           items: sanitizeLayerItems(layerId, data.items),
           source: bboxQuery ? "backend-bbox" : "backend",
           aisConfigured: Boolean(data.ais_configured),
+          flightMeta,
         };
       }
     } catch {

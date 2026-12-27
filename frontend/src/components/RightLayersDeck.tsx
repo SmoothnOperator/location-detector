@@ -23,6 +23,7 @@ import {
   Plane,
   Radar,
   Radio,
+  RefreshCw,
   Satellite,
   Share2,
   Ship,
@@ -32,14 +33,29 @@ import {
   X,
 } from "lucide-react";
 import AnimatedList from "./reactbits/AnimatedList.jsx";
-import { FLIGHT_CATEGORY_META } from "./AircraftIntelModal";
+import { FLIGHT_CATEGORY_META, FLIGHT_STATUS_META, iso2ToFlag } from "./AircraftIntelModal";
 import type {
   ActiveLayersMap,
   FlightCategory,
+  FlightCountryStat,
+  FlightStatus,
   GlobeTheme,
   LayerDataMap,
   LayerKey,
 } from "@/types/osint";
+
+const STATUS_FILTER_PILLS: { id: "all" | FlightStatus; label: string }[] = [
+  { id: "all", label: "ALL" },
+  { id: "cruising", label: "CRUZ" },
+  { id: "climbing", label: "CLMB" },
+  { id: "takeoff", label: "TKOF" },
+  { id: "descending", label: "DESC" },
+  { id: "approach", label: "APPR" },
+  { id: "holding", label: "HOVR" },
+  { id: "taxi", label: "TAXI" },
+  { id: "ground", label: "GND" },
+  { id: "emergency", label: "EMRG" },
+];
 
 const AVIATION_ITEMS: { id: LayerKey; category: FlightCategory; title: string; description: string }[] = [
   { id: "flights", category: "commercial", title: "Commercial Airliners", description: "Airlines · OpenSky + ADS-B" },
@@ -74,6 +90,12 @@ interface RightLayersDeckProps {
   layerLoading: Partial<Record<LayerKey, boolean>>;
   onToggleLayer: (id: LayerKey) => void;
   onSetAviationLayers?: (enableAll: boolean) => void;
+  onRefreshFlights?: () => void;
+  flightsUpdatedAt?: string | null;
+  selectedFlightCountry?: string | null;
+  onSelectFlightCountry?: (countryIsoOrName: string | null) => void;
+  selectedFlightStatus?: "all" | FlightStatus;
+  onSelectFlightStatus?: (status: "all" | FlightStatus) => void;
   onApplyPreset?: (presetId: string) => void;
   onCopyShareUrl?: () => void;
   shareCopied?: boolean;
@@ -110,6 +132,12 @@ export default function RightLayersDeck({
   layerLoading,
   onToggleLayer,
   onSetAviationLayers,
+  onRefreshFlights,
+  flightsUpdatedAt = null,
+  selectedFlightCountry = null,
+  onSelectFlightCountry,
+  selectedFlightStatus = "all",
+  onSelectFlightStatus,
   onApplyPreset,
   onCopyShareUrl,
   shareCopied = false,
@@ -149,7 +177,13 @@ export default function RightLayersDeck({
   }, [openPanel]);
 
   const togglePanel = (key: PanelKey) => {
-    setOpenPanel((prev) => (prev === key ? null : key));
+    setOpenPanel((prev) => {
+      const next = prev === key ? null : key;
+      if (next === "aviation" && layerData.flights.length === 0 && !layerLoading.flights) {
+        onRefreshFlights?.();
+      }
+      return next;
+    });
   };
 
   const formatMeta = (id: LayerKey, count: number | string) => {
@@ -158,6 +192,18 @@ export default function RightLayersDeck({
   };
 
   const aviationStats = useMemo(() => {
+    const statusCounts: Record<FlightStatus, number> = {
+      emergency: 0,
+      takeoff: 0,
+      climbing: 0,
+      cruising: 0,
+      descending: 0,
+      approach: 0,
+      holding: 0,
+      taxi: 0,
+      ground: 0,
+    };
+    const countryMap = new Map<string, FlightCountryStat>();
     const counts: Record<FlightCategory, number> = {
       commercial: 0,
       private: 0,
@@ -167,14 +213,53 @@ export default function RightLayersDeck({
       helicopters: 0,
     };
     let emergency = 0;
+    const countryKey = selectedFlightCountry?.toLowerCase() || "";
+
     for (const f of layerData.flights) {
+      const st = (f.emergency ? "emergency" : f.status || (f.on_ground ? "ground" : "cruising")) as FlightStatus;
+      if (st in statusCounts) statusCounts[st] += 1;
+      else statusCounts.cruising += 1;
+      if (f.emergency) emergency += 1;
+
+      const cName = (f.country || "").trim();
+      const cIso = (f.country_iso || "").trim().toUpperCase();
+      if (cName) {
+        const key = cIso || cName;
+        const prev = countryMap.get(key);
+        if (prev) prev.count += 1;
+        else countryMap.set(key, { country: cName, iso2: cIso, flag: iso2ToFlag(cIso), count: 1 });
+      }
+
+      if (countryKey) {
+        const matchCountry =
+          cIso.toLowerCase() === countryKey || cName.toLowerCase() === countryKey;
+        if (!matchCountry) continue;
+      }
+      if (selectedFlightStatus !== "all" && st !== selectedFlightStatus) continue;
+
       const cat = (f.category || "commercial") as FlightCategory;
       if (cat in counts) counts[cat] += 1;
       else counts.commercial += 1;
-      if (f.emergency) emergency += 1;
     }
-    return { counts, emergency, total: layerData.flights.length };
-  }, [layerData.flights]);
+
+    const countries = Array.from(countryMap.values()).sort((a, b) => b.count - a.count);
+    const filteredTotal =
+      counts.commercial +
+      counts.private +
+      counts.jets +
+      counts.military +
+      counts.cargo +
+      counts.helicopters;
+    return {
+      counts,
+      statusCounts,
+      countries,
+      countriesActive: countries.length,
+      emergency,
+      filteredTotal,
+      total: layerData.flights.length,
+    };
+  }, [layerData.flights, selectedFlightCountry, selectedFlightStatus]);
 
   const groups: {
     key: Exclude<PanelKey, "presets">;
@@ -700,28 +785,123 @@ export default function RightLayersDeck({
             </div>
 
             {activeGroup.key === "aviation" && (
-              <div className="flex items-center justify-between border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-1.5 font-mono text-[10px]">
-                <span className="text-zinc-400">
-                  {layerLoading.flights
-                    ? "Syncing global airspace…"
-                    : `${aviationStats.total.toLocaleString()} live aircraft`}
-                </span>
-                {onSetAviationLayers && (
+              <div className="space-y-1.5 border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-2 font-mono text-[10px]">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-zinc-200">
+                      <span className={`h-1.5 w-1.5 rounded-full ${layerLoading.flights ? "animate-ping bg-amber-400" : "animate-pulse bg-emerald-400"}`} />
+                      <span className="truncate font-semibold">
+                        {layerLoading.flights
+                          ? "Syncing airspace…"
+                          : `${aviationStats.filteredTotal.toLocaleString()} / ${aviationStats.total.toLocaleString()}`}
+                      </span>
+                    </div>
+                    <div className="truncate text-[8.5px] text-zinc-500">
+                      {aviationStats.countriesActive} countries
+                      {flightsUpdatedAt
+                        ? ` · ${flightsUpdatedAt.slice(11, 19)} UTC`
+                        : " · live 30s"}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {onRefreshFlights && (
+                      <button
+                        type="button"
+                        onClick={onRefreshFlights}
+                        disabled={Boolean(layerLoading.flights)}
+                        className="rounded border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:border-sky-500/50 hover:text-sky-300 disabled:opacity-50"
+                        title="Refresh live aircraft feeds now"
+                      >
+                        <RefreshCw className={`h-2.5 w-2.5 ${layerLoading.flights ? "animate-spin" : ""}`} />
+                      </button>
+                    )}
+                    {onSetAviationLayers && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onSetAviationLayers(true)}
+                          className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300 hover:border-sky-500/50 hover:text-white"
+                        >
+                          ALL
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSetAviationLayers(false)}
+                          className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                        >
+                          NONE
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Country Filter */}
+                {onSelectFlightCountry && (
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => onSetAviationLayers(true)}
-                      className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300 hover:border-sky-500/50 hover:text-white"
+                    <select
+                      aria-label="Filter aircraft by country"
+                      value={selectedFlightCountry || ""}
+                      onChange={(e) => onSelectFlightCountry(e.target.value || null)}
+                      className="w-full rounded border border-zinc-800 bg-zinc-950/90 px-2 py-1 font-mono text-[9.5px] text-zinc-200 focus:border-sky-500/60 focus:outline-none"
                     >
-                      ALL
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSetAviationLayers(false)}
-                      className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[9px] font-semibold text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
-                    >
-                      NONE
-                    </button>
+                      <option value="">
+                        🌍 All Countries ({aviationStats.countriesActive})
+                      </option>
+                      {aviationStats.countries.map((c) => (
+                        <option key={c.iso2 || c.country} value={c.iso2 || c.country}>
+                          {c.flag ? `${c.flag} ` : ""}
+                          {c.country} ({c.count.toLocaleString()})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedFlightCountry && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectFlightCountry(null)}
+                        className="shrink-0 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[9px] text-zinc-400 hover:text-white"
+                        title="Clear country filter"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Live Running Status Filter Pills */}
+                {onSelectFlightStatus && (
+                  <div className="flex flex-wrap gap-1">
+                    {STATUS_FILTER_PILLS.map((pill) => {
+                      const active = selectedFlightStatus === pill.id;
+                      const cnt =
+                        pill.id === "all"
+                          ? aviationStats.total
+                          : aviationStats.statusCounts[pill.id] || 0;
+                      if (pill.id !== "all" && pill.id !== "emergency" && cnt === 0 && !active) {
+                        return null;
+                      }
+                      const meta =
+                        pill.id === "all" ? null : FLIGHT_STATUS_META[pill.id];
+                      return (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          onClick={() => onSelectFlightStatus(pill.id)}
+                          className={`rounded border px-1.5 py-0.5 text-[8.5px] font-semibold transition ${
+                            active
+                              ? meta
+                                ? meta.activeClass
+                                : "border-sky-400/70 bg-sky-500/20 text-sky-100"
+                              : "border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                          }`}
+                        >
+                          {pill.label}{" "}
+                          <span className="opacity-75">
+                            {cnt > 999 ? `${(cnt / 1000).toFixed(1)}k` : cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>

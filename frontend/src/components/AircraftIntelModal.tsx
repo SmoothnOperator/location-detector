@@ -11,7 +11,76 @@ import {
 } from "lucide-react";
 import { fetchAircraftIntelLive } from "@/lib/liveFeeds";
 import { safeHttpUrl, sanitizeText } from "@/lib/security";
-import type { AircraftIntel, FlightCategory, FlightItem } from "@/types/osint";
+import type { AircraftIntel, FlightCategory, FlightItem, FlightStatus } from "@/types/osint";
+
+export const FLIGHT_STATUS_META: Record<
+  FlightStatus,
+  { label: string; short: string; pillClass: string; activeClass: string }
+> = {
+  emergency: {
+    label: "EMERGENCY",
+    short: "EMRG",
+    pillClass: "border-red-500 bg-red-600/30 text-red-100",
+    activeClass: "border-red-400 bg-red-500/25 text-red-100",
+  },
+  takeoff: {
+    label: "TAKEOFF",
+    short: "TKOF",
+    pillClass: "border-lime-500/40 bg-lime-500/15 text-lime-200",
+    activeClass: "border-lime-400/70 bg-lime-500/25 text-lime-100",
+  },
+  climbing: {
+    label: "CLIMBING",
+    short: "CLMB",
+    pillClass: "border-emerald-500/40 bg-emerald-500/15 text-emerald-200",
+    activeClass: "border-emerald-400/70 bg-emerald-500/25 text-emerald-100",
+  },
+  cruising: {
+    label: "CRUISING",
+    short: "CRUZ",
+    pillClass: "border-sky-500/40 bg-sky-500/15 text-sky-200",
+    activeClass: "border-sky-400/70 bg-sky-500/25 text-sky-100",
+  },
+  descending: {
+    label: "DESCENDING",
+    short: "DESC",
+    pillClass: "border-amber-500/40 bg-amber-500/15 text-amber-200",
+    activeClass: "border-amber-400/70 bg-amber-500/25 text-amber-100",
+  },
+  approach: {
+    label: "APPROACH",
+    short: "APPR",
+    pillClass: "border-orange-500/40 bg-orange-500/15 text-orange-200",
+    activeClass: "border-orange-400/70 bg-orange-500/25 text-orange-100",
+  },
+  holding: {
+    label: "HOVERING",
+    short: "HOVR",
+    pillClass: "border-teal-500/40 bg-teal-500/15 text-teal-200",
+    activeClass: "border-teal-400/70 bg-teal-500/25 text-teal-100",
+  },
+  taxi: {
+    label: "TAXIING",
+    short: "TAXI",
+    pillClass: "border-zinc-500/40 bg-zinc-500/20 text-zinc-200",
+    activeClass: "border-zinc-400/70 bg-zinc-600/35 text-zinc-100",
+  },
+  ground: {
+    label: "ON GROUND",
+    short: "GND",
+    pillClass: "border-zinc-700 bg-zinc-800/80 text-zinc-300",
+    activeClass: "border-zinc-400 bg-zinc-700 text-zinc-100",
+  },
+};
+
+export function iso2ToFlag(iso2?: string | null): string {
+  const code = (iso2 || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return "";
+  return String.fromCodePoint(
+    0x1f1e6 + code.charCodeAt(0) - 65,
+    0x1f1e6 + code.charCodeAt(1) - 65
+  );
+}
 
 export const FLIGHT_CATEGORY_META: Record<
   FlightCategory,
@@ -139,6 +208,23 @@ export default function AircraftIntelModal({
   const cat: FlightCategory = (live.category || flight.category || "commercial") as FlightCategory;
   const meta = FLIGHT_CATEGORY_META[cat] || FLIGHT_CATEGORY_META.commercial;
   const isEmergency = Boolean(live.emergency || flight.emergency);
+  const statusKey: FlightStatus = isEmergency
+    ? "emergency"
+    : ((live.status || flight.status || (live.on_ground ? "ground" : "cruising")) as FlightStatus);
+  const statusMeta = FLIGHT_STATUS_META[statusKey] || FLIGHT_STATUS_META.cruising;
+  const statusLabel = sanitizeText(live.status_label || flight.status_label || statusMeta.label, 24);
+  const countryName = sanitizeText(
+    intel?.aircraft?.country || flight.country || live.country || "",
+    80
+  );
+  const countryIso = sanitizeText(
+    intel?.aircraft?.country_iso || flight.country_iso || live.country_iso || "",
+    4
+  );
+  const countryFlag = iso2ToFlag(countryIso);
+  const signalAge = Number.isFinite(Number(flight.signal_age_s))
+    ? Math.max(0, Math.round(Number(flight.signal_age_s)))
+    : null;
   const altM = Math.round(Number(live.altitude_m ?? flight.altitude_m ?? 0));
   const altFt = Math.round(altM * 3.28084);
   const velMs = Number(live.velocity_ms ?? flight.velocity_ms ?? 0);
@@ -212,6 +298,9 @@ export default function AircraftIntelModal({
             <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${meta.badgeClass}`}>
               {meta.label}
             </span>
+            <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${statusMeta.pillClass}`}>
+              {statusLabel}
+            </span>
             {flight.privacy && (
               <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] uppercase text-amber-200">
                 {flight.privacy}
@@ -224,13 +313,28 @@ export default function AircraftIntelModal({
               </span>
             )}
           </div>
-          <div className="mt-1 truncate text-[11px] text-zinc-300">
-            {loading && !modelLine
-              ? "Identifying airframe…"
-              : [modelLine || icaoType !== "—" ? modelLine || icaoType : "Unknown Airframe", ownerLine]
-                  .filter(Boolean)
-                  .join(" · ")}
+          <div className="mt-1 flex items-center gap-1.5 truncate text-[11px] text-zinc-300">
+            <span className="truncate">
+              {loading && !modelLine
+                ? "Identifying airframe…"
+                : [modelLine || icaoType !== "—" ? modelLine || icaoType : "Unknown Airframe", ownerLine]
+                    .filter(Boolean)
+                    .join(" · ")}
+            </span>
           </div>
+          {(countryName || signalAge !== null) && (
+            <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[9px] text-zinc-400">
+              <span className="truncate">
+                {countryFlag ? `${countryFlag} ` : ""}
+                {countryName || "International"}
+              </span>
+              {signalAge !== null && (
+                <span className="shrink-0 text-emerald-400/90">
+                  {signalAge === 0 ? "live now" : `${signalAge}s ago`}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <button
           type="button"

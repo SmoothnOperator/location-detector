@@ -136,6 +136,8 @@ from flights_utils import (
     get_aircraft_intel,
     get_all_flights,
     parse_flight_categories,
+    parse_flight_countries,
+    parse_flight_statuses,
     validate_callsign,
     validate_icao24,
 )
@@ -565,7 +567,12 @@ def get_layer(
                 save_layer_snapshot("flights", items)
             extra_meta = {
                 "total_global": res["total_global"],
+                "updated_at": res.get("updated_at"),
+                "refresh_ttl_s": res.get("refresh_ttl_s", 30),
                 "counts": res["counts"],
+                "status_counts": res.get("status_counts", {}),
+                "countries_active": res.get("countries_active", 0),
+                "countries": res.get("countries", []),
                 "sources": res["sources"],
             }
         else:
@@ -607,26 +614,42 @@ def get_layer(
 def api_flights(
     bbox: Optional[str] = None,
     categories: Optional[str] = None,
+    country: Optional[str] = None,
+    status: Optional[str] = None,
     limit: Optional[int] = None,
 ):
-    """Return ALL live global aircraft across OpenSky + ADS-B.lol with category counts.
+    """Return ALL live global aircraft across OpenSky + ADS-B.lol + ADS-B.fi.
 
-    Supports filtering by `?categories=commercial,private,jets,military,cargo,helicopters`,
+    Supports filtering by `?categories=`, `?country=` (ISO2 or country name),
+    `?status=` (`emergency,takeoff,climbing,cruising,descending,approach,holding,taxi,ground`),
     `?bbox=minLat,minLon,maxLat,maxLon`, and optional `?limit=`.
     """
     parsed_bbox = _parse_bbox_param(bbox)
     try:
         parsed_cats = parse_flight_categories(categories)
+        parsed_countries = parse_flight_countries(country)
+        parsed_statuses = parse_flight_statuses(status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if limit is not None and (limit < 1 or limit > 30000):
         raise HTTPException(status_code=400, detail="limit must be between 1 and 30000")
-    res = get_all_flights(bbox=parsed_bbox, categories=parsed_cats, limit=limit)
+    res = get_all_flights(
+        bbox=parsed_bbox,
+        categories=parsed_cats,
+        countries=parsed_countries,
+        statuses=parsed_statuses,
+        limit=limit,
+    )
     return {
         "layer": "flights",
         "count": res["count"],
         "total_global": res["total_global"],
+        "updated_at": res.get("updated_at"),
+        "refresh_ttl_s": res.get("refresh_ttl_s", 30),
         "counts": res["counts"],
+        "status_counts": res.get("status_counts", {}),
+        "countries_active": res.get("countries_active", 0),
+        "countries": res.get("countries", []),
         "sources": res["sources"],
         "items": res["items"],
     }
