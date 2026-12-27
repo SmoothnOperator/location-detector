@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir \
 COPY requirements-server.txt /tmp/requirements-server.txt
 RUN grep -vE '^(torch|torchvision)==' /tmp/requirements-server.txt > /tmp/requirements-rest.txt \
     && pip install --no-cache-dir -r /tmp/requirements-rest.txt \
+    && pip install --no-cache-dir --upgrade setuptools==84.2.1 wheel==0.48.0 jaraco.context==6.1.2 \
     && rm -f /tmp/requirements-server.txt /tmp/requirements-rest.txt
 
 # ------------------------------------------------------------------------------
