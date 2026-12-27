@@ -266,20 +266,20 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [placeName, setPlaceName] = useState("");
   const [landmarks, setLandmarks] = useState<LandmarkItem[]>([]);
   const [activeLayers, setActiveLayers] = useState<ActiveLayersMap>({
-    earthquakes: true,
-    satellites: true,
-    flights: true,
-    wildfires: true,
-    news: true,
-    cctv: true,
-    cctv_previews: true,
-    countries: true,
-    maritime: true,
-    cables: true,
-    hubs: true,
-    capitals: true,
-    weather_grid: true,
-    rainRadar: true,
+    earthquakes: false,
+    satellites: false,
+    flights: false,
+    wildfires: false,
+    news: false,
+    cctv: false,
+    cctv_previews: false,
+    countries: false,
+    maritime: false,
+    cables: false,
+    hubs: false,
+    capitals: false,
+    weather_grid: false,
+    rainRadar: false,
     clouds: false,
     heatmap: false,
     confidenceArcs: true,
@@ -428,63 +428,56 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         .catch(() => {});
     }
 
-    const requestedToFetch: LayerKey[] =
-      safeParams.layers !== null
-        ? [...safeParams.layers]
-        : [...PRESET_MAP.full];
-
     if (safeParams.layers !== null) {
-      if (requestedToFetch.includes("cctv_previews") && !requestedToFetch.includes("cctv")) {
-        requestedToFetch.push("cctv");
+      const requested = [...safeParams.layers];
+      if (requested.includes("cctv_previews") && !requested.includes("cctv")) {
+        requested.push("cctv");
       }
-      if (requestedToFetch.length > 0) {
+      if (requested.length > 0) {
         setShowIntro(false);
         setActiveLayers((prev) => {
           const next = { ...prev };
           for (const id of VALID_URL_LAYERS) {
-            next[id] = requestedToFetch.includes(id);
+            next[id] = requested.includes(id);
           }
           return next;
         });
+        requested.forEach((id) => {
+          if (id === "rainRadar") {
+            fetchRainRadarFrames()
+              .then(({ frames }) => {
+                setRainFrames(frames);
+                setRainIndex(Math.max(0, frames.length - 1));
+              })
+              .catch(() => {});
+          } else if (id === "cctv") {
+            setLayerLoading((prev) => ({ ...prev, cctv: true }));
+            fetchGlobalCctvLive((partial) => {
+              setLayerData((prev) => ({ ...prev, cctv: partial }));
+            })
+              .then(({ items }) => {
+                setLayerData((prev) => ({ ...prev, cctv: items }));
+              })
+              .catch(() => {})
+              .finally(() => {
+                setLayerLoading((prev) => ({ ...prev, cctv: false }));
+              });
+          } else if (!LOCAL_ONLY_LAYERS.has(id)) {
+            setLayerLoading((prev) => ({ ...prev, [id]: true }));
+            fetchLayerLive(id)
+              .then(({ items, aisConfigured: aisOk }) => {
+                setLayerData((prev) => ({ ...prev, [id]: items }));
+                if (id === "maritime" && typeof aisOk === "boolean") {
+                  setAisConfigured(aisOk);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                setLayerLoading((prev) => ({ ...prev, [id]: false }));
+              });
+          }
+        });
       }
-    }
-
-    if (requestedToFetch.length > 0) {
-      requestedToFetch.forEach((id) => {
-        if (id === "rainRadar") {
-          fetchRainRadarFrames()
-            .then(({ frames }) => {
-              setRainFrames(frames);
-              setRainIndex(Math.max(0, frames.length - 1));
-            })
-            .catch(() => {});
-        } else if (id === "cctv") {
-          setLayerLoading((prev) => ({ ...prev, cctv: true }));
-          fetchGlobalCctvLive((partial) => {
-            setLayerData((prev) => ({ ...prev, cctv: partial }));
-          })
-            .then(({ items }) => {
-              setLayerData((prev) => ({ ...prev, cctv: items }));
-            })
-            .catch(() => {})
-            .finally(() => {
-              setLayerLoading((prev) => ({ ...prev, cctv: false }));
-            });
-        } else if (!LOCAL_ONLY_LAYERS.has(id)) {
-          setLayerLoading((prev) => ({ ...prev, [id]: true }));
-          fetchLayerLive(id)
-            .then(({ items, aisConfigured: aisOk }) => {
-              setLayerData((prev) => ({ ...prev, [id]: items }));
-              if (id === "maritime" && typeof aisOk === "boolean") {
-                setAisConfigured(aisOk);
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              setLayerLoading((prev) => ({ ...prev, [id]: false }));
-            });
-        }
-      });
     }
     setUrlHydrated(true);
   }, []);
@@ -494,11 +487,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     if (!urlHydrated) return;
     const url = new URL(window.location.href);
     const activeIds = VALID_URL_LAYERS.filter((id) => activeLayers[id]);
-    const defaultSet = PRESET_MAP.full;
-    const isDefaultFull =
-      activeIds.length === defaultSet.length &&
-      defaultSet.every((id) => activeLayers[id]);
-    if (activeIds.length === 0 || isDefaultFull) {
+    const isDefaultOnly = activeIds.length === 1 && activeIds[0] === "confidenceArcs";
+    if (activeIds.length === 0 || isDefaultOnly) {
       url.searchParams.delete("layers");
     } else {
       url.searchParams.set("layers", activeIds.join(","));
