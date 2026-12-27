@@ -877,6 +877,9 @@ async function fetchWbIndicator(
   return { value: null, year: null };
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let _inflightFlightsPromise: Promise<{ items: any[]; source: string; aisConfigured?: boolean; flightMeta?: FlightFeedMeta }> | null = null;
+
 export async function fetchLayerLive(
   layerId: LayerKey | "live_news",
   bbox: [number, number, number, number] | null = null
@@ -892,35 +895,98 @@ export async function fetchLayerLive(
     typeof window !== "undefined" &&
     window.location.hostname.endsWith(".github.io") &&
     !base;
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost");
   const bboxQuery =
     Array.isArray(bbox) && bbox.length === 4
       ? `?bbox=${bbox.map((v) => Number(v).toFixed(4)).join(",")}`
       : "";
-  if (!isStaticPages && layerId !== "cctv") {
-    try {
-      const timeoutMs = layerId === "flights" ? 12000 : 4500;
-      const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, timeoutMs);
-      if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
-        const flightMeta: FlightFeedMeta | undefined =
-          layerId === "flights"
-            ? {
-                updatedAt: typeof data.updated_at === "string" ? data.updated_at : null,
-                countriesActive: Number(data.countries_active) || 0,
-                statusCounts: data.status_counts || {},
-                countries: Array.isArray(data.countries) ? data.countries : [],
-                sources: Array.isArray(data.sources) ? data.sources : [],
-              }
-            : undefined;
-        return {
-          items: sanitizeLayerItems(layerId, data.items),
-          source: bboxQuery ? "backend-bbox" : "backend",
-          aisConfigured: Boolean(data.ais_configured),
-          flightMeta,
-        };
-      }
-    } catch {
-      // Fall through to 24/7 direct browser APIs
+
+  const loadFromBackend = async (origin: string) => {
+    const timeoutMs = layerId === "flights" ? 20000 : 4500;
+    const data = await fetchJsonSafe(`${origin}/api/layers/${layerId}${bboxQuery}`, timeoutMs);
+    if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
+      const flightMeta: FlightFeedMeta | undefined =
+        layerId === "flights"
+          ? {
+              updatedAt: typeof data.updated_at === "string" ? data.updated_at : null,
+              countriesActive: Number(data.countries_active) || 0,
+              statusCounts: data.status_counts || {},
+              countries: Array.isArray(data.countries) ? data.countries : [],
+              sources: Array.isArray(data.sources) ? data.sources : [],
+            }
+          : undefined;
+      return {
+        items: sanitizeLayerItems(layerId, data.items),
+        source: bboxQuery ? "backend-bbox" : origin === "" && base ? "backend-local" : "backend",
+        aisConfigured: Boolean(data.ais_configured),
+        flightMeta,
+      };
     }
+    return null;
+  };
+
+  if (!isStaticPages && layerId !== "cctv") {
+    if (layerId === "flights" && !bboxQuery && _inflightFlightsPromise) {
+      return _inflightFlightsPromise;
+    }
+    const run = async () => {
+      try {
+        const primary = await loadFromBackend(base);
+        if (primary) return primary;
+      } catch {
+        // On localhost, recover automatically if a stale Cloud URL is saved in Settings
+        if (isLocalHost && base) {
+          try {
+            const local = await loadFromBackend("");
+            if (local) return local;
+          } catch {
+            // Fall through below
+          }
+        }
+      }
+      return null;
+    };
+
+    if (layerId === "flights" && !bboxQuery) {
+      const p = run()
+        .then(async (res) => {
+          if (res) return res;
+          // Final fallback to direct OpenSky if backend unreachable
+          const raw = await fetchJsonSafe("https://opensky-network.org/api/states/all", 9000);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const valid = (raw.states || []).filter((s: any[]) => s.length >= 8 && s[5] !== null && s[6] !== null);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const items: FlightItem[] = valid.map((s: any[]) => ({
+            id: sanitizeText(s[0], 40),
+            callsign: sanitizeText(s[1] || s[0] || "FLIGHT", 40),
+            country: sanitizeText(s[2] || "", 80),
+            lon: Number(s[5]),
+            lat: Number(s[6]),
+            altitude_m: Math.round(Number(s[7] || 0)),
+            velocity_ms: s[9] != null ? Math.round(Number(s[9]) * 10) / 10 : 0,
+            track: s[10] != null ? Math.round(Number(s[10]) * 10) / 10 : 0,
+            vertical_rate_ms: s[11] != null ? Number(s[11]) : null,
+            squawk: s[14] != null ? sanitizeText(s[14], 8) : null,
+            category: "commercial" as FlightCategory,
+            status: Boolean(s[8]) ? "ground" : "cruising",
+            status_label: Boolean(s[8]) ? "ON GROUND" : "CRUISING",
+            on_ground: Boolean(s[8]),
+            emergency: s[14] === "7500" || s[14] === "7600" || s[14] === "7700",
+            source: "opensky-direct",
+          }));
+          return { items, source: "opensky-direct" };
+        })
+        .finally(() => {
+          _inflightFlightsPromise = null;
+        });
+      _inflightFlightsPromise = p;
+      return p;
+    }
+
+    const res = await run();
+    if (res) return res;
   }
 
   if (layerId === "hubs") return { items: MAJOR_HUBS, source: "builtin" };

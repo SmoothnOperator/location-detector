@@ -93,6 +93,7 @@ interface RightLayersDeckProps {
   onSetAviationLayers?: (enableAll: boolean) => void;
   onRefreshFlights?: () => void;
   flightsUpdatedAt?: string | null;
+  flightsError?: string | null;
   selectedFlightCountry?: string | null;
   onSelectFlightCountry?: (countryIsoOrName: string | null) => void;
   selectedFlightStatus?: "all" | FlightStatus;
@@ -136,6 +137,7 @@ export default function RightLayersDeck({
   onSetAviationLayers,
   onRefreshFlights,
   flightsUpdatedAt = null,
+  flightsError = null,
   selectedFlightCountry = null,
   onSelectFlightCountry,
   selectedFlightStatus = "all",
@@ -807,18 +809,29 @@ export default function RightLayersDeck({
                 <div className="flex items-center justify-between gap-1">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-zinc-200">
-                      <span className={`h-1.5 w-1.5 rounded-full ${layerLoading.flights ? "animate-ping bg-amber-400" : "animate-pulse bg-emerald-400"}`} />
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          layerLoading.flights
+                            ? "animate-ping bg-amber-400"
+                            : aviationStats.total === 0
+                              ? "animate-pulse bg-amber-400"
+                              : "animate-pulse bg-emerald-400"
+                        }`}
+                      />
                       <span className="truncate font-semibold">
                         {layerLoading.flights
                           ? "Syncing airspace…"
                           : `${aviationStats.filteredTotal.toLocaleString()} / ${aviationStats.total.toLocaleString()}`}
                       </span>
                     </div>
-                    <div className="truncate text-[8.5px] text-zinc-500">
-                      {aviationStats.countriesActive} countries
-                      {flightsUpdatedAt
-                        ? ` · ${flightsUpdatedAt.slice(11, 19)} UTC`
-                        : " · live 30s"}
+                    <div className={`truncate text-[8.5px] ${flightsError && aviationStats.total === 0 ? "text-amber-300" : "text-zinc-500"}`}>
+                      {flightsError && aviationStats.total === 0
+                        ? flightsError
+                        : `${aviationStats.countriesActive} countries${
+                            flightsUpdatedAt
+                              ? ` · ${flightsUpdatedAt.slice(11, 19)} UTC`
+                              : " · live 30s"
+                          }`}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">

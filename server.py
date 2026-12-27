@@ -1894,7 +1894,14 @@ def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
 
     application.include_router(api_router)
     if _DIST_DIR.exists():
-        application.mount("/", StaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")
+        class _FreshHtmlStaticFiles(StaticFiles):
+            def file_response(self, full_path, stat_result, scope, status_code=200):
+                resp = super().file_response(full_path, stat_result, scope, status_code)
+                if str(full_path).lower().endswith(".html"):
+                    resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+                return resp
+
+        application.mount("/", _FreshHtmlStaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")
     return application
 
 

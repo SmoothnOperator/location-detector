@@ -137,6 +137,7 @@ HTTP_CONTENT_SECURITY_POLICY: str = "; ".join(
         "https://tiles.openfreemap.org "
         "https://*.rainviewer.com "
         "https://raw.githubusercontent.com "
+        "https://api.adsbdb.com "
         "https://api.data.gov.sg "
         "https://api.open-meteo.com "
         "https://api.tfl.gov.uk "

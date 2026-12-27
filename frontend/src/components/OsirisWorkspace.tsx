@@ -370,6 +370,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [cameraWall, setCameraWall] = useState<CctvFeed[]>([]);
   const [selectedFlight, setSelectedFlight] = useState<FlightItem | null>(null);
   const [flightsUpdatedAt, setFlightsUpdatedAt] = useState<string | null>(null);
+  const [flightsError, setFlightsError] = useState<string | null>(null);
   const [selectedFlightCountry, setSelectedFlightCountry] = useState<string | null>(null);
   const [selectedFlightStatus, setSelectedFlightStatus] = useState<"all" | FlightStatus>("all");
   const [liveNewsSource, setLiveNewsSource] = useState("");
@@ -550,15 +551,26 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             setLayerLoading((prev) => ({ ...prev, [id]: true }));
             fetchLayerLive(id)
               .then(({ items, aisConfigured: aisOk, flightMeta }) => {
-                setLayerData((prev) => ({ ...prev, [id]: items }));
-                if (id === "flights" && flightMeta?.updatedAt) {
-                  setFlightsUpdatedAt(flightMeta.updatedAt);
+                if (id === "flights") {
+                  if (items.length > 0) {
+                    setLayerData((prev) => ({ ...prev, flights: items }));
+                    setFlightsError(null);
+                  }
+                  if (flightMeta?.updatedAt) {
+                    setFlightsUpdatedAt(flightMeta.updatedAt);
+                  }
+                } else {
+                  setLayerData((prev) => ({ ...prev, [id]: items }));
                 }
                 if (id === "maritime" && typeof aisOk === "boolean") {
                   setAisConfigured(aisOk);
                 }
               })
-              .catch(() => {})
+              .catch(() => {
+                if (id === "flights") {
+                  setFlightsError("Retrying live feed…");
+                }
+              })
               .finally(() => {
                 setLayerLoading((prev) => ({ ...prev, [id]: false }));
               });
@@ -570,7 +582,10 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       setLayerLoading((prev) => ({ ...prev, flights: true }));
       fetchLayerLive("flights")
         .then(({ items, source, flightMeta }) => {
-          setLayerData((prev) => ({ ...prev, flights: items }));
+          if (items.length > 0) {
+            setLayerData((prev) => ({ ...prev, flights: items }));
+            setFlightsError(null);
+          }
           if (flightMeta?.updatedAt) {
             setFlightsUpdatedAt(flightMeta.updatedAt);
           }
@@ -579,6 +594,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           );
         })
         .catch(() => {
+          setFlightsError("Retrying live feed…");
           pushLog("Warning: could not auto-load live flights");
         })
         .finally(() => {
@@ -1344,13 +1360,22 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     }
     setLayerLoading((prev) => ({ ...prev, [layerId]: true }));
     try {
-      const { items, source, aisConfigured: aisOk } = await fetchLayerLive(layerId);
-      setLayerData((prev) => ({ ...prev, [layerId]: items }));
+      const { items, source, aisConfigured: aisOk, flightMeta } = await fetchLayerLive(layerId);
+      if (layerId === "flights") {
+        if (items.length > 0) {
+          setLayerData((prev) => ({ ...prev, flights: items }));
+          setFlightsError(null);
+        }
+        if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
+      } else {
+        setLayerData((prev) => ({ ...prev, [layerId]: items }));
+      }
       if (layerId === "maritime" && typeof aisOk === "boolean") {
         setAisConfigured(aisOk);
       }
       pushLog(`Layer loaded: ${layerId} (${items.length} · ${source})`);
     } catch {
+      if (layerId === "flights") setFlightsError("Retrying live feed…");
       pushLog(`Warning: failed to load ${layerId}`);
     } finally {
       setLayerLoading((prev) => ({ ...prev, [layerId]: false }));
@@ -1363,13 +1388,19 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       .then(({ items, source, flightMeta }) => {
         if (items.length > 0) {
           setLayerData((prev) => ({ ...prev, flights: items }));
+          setFlightsError(null);
+        } else {
+          setFlightsError("No aircraft returned — retrying…");
         }
         if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
         pushLog(
           `Aviation live sync: ${items.length.toLocaleString()} aircraft across ${flightMeta?.countriesActive || 0} countries (${source})`
         );
       })
-      .catch(() => pushLog("Warning: live aviation refresh failed"))
+      .catch(() => {
+        setFlightsError("Backend unreachable — check Settings URL");
+        pushLog("Warning: live aviation refresh failed");
+      })
       .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
   }, [pushLog]);
 
@@ -1428,13 +1459,23 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       } else if (!LOCAL_ONLY_LAYERS.has(id)) {
         setLayerLoading((prev) => ({ ...prev, [id]: true }));
         fetchLayerLive(id)
-          .then(({ items, aisConfigured: aisOk }) => {
-            setLayerData((prev) => ({ ...prev, [id]: items }));
+          .then(({ items, aisConfigured: aisOk, flightMeta }) => {
+            if (id === "flights") {
+              if (items.length > 0) {
+                setLayerData((prev) => ({ ...prev, flights: items }));
+                setFlightsError(null);
+              }
+              if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
+            } else {
+              setLayerData((prev) => ({ ...prev, [id]: items }));
+            }
             if (id === "maritime" && typeof aisOk === "boolean") {
               setAisConfigured(aisOk);
             }
           })
-          .catch(() => {})
+          .catch(() => {
+            if (id === "flights") setFlightsError("Retrying live feed…");
+          })
           .finally(() => {
             setLayerLoading((prev) => ({ ...prev, [id]: false }));
           });
@@ -1450,6 +1491,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     return () => clearInterval(id);
   }, [activeLayers.rainRadar, rainPlaying, rainFrames.length]);
 
+  const flightsEmpty = layerData.flights.length === 0;
+
   useEffect(() => {
     const anyAviation = AVIATION_LAYER_KEYS.some((k) => activeLayers[k]);
     const refreshIds: LayerKey[] = (
@@ -1463,11 +1506,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             .then(({ items, flightMeta }) => {
               if (items.length > 0) {
                 setLayerData((prev) => ({ ...prev, flights: items }));
+                setFlightsError(null);
               }
               if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
             })
-            .catch(() => {});
-        }, 30000)
+            .catch(() => {
+              setFlightsError("Retrying live feed…");
+            });
+        }, flightsEmpty ? 4000 : 30000)
       : null;
 
     const timer = refreshIds.length
@@ -1500,7 +1546,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       if (timer) clearInterval(timer);
       if (radarTimer) clearInterval(radarTimer);
     };
-  }, [activeLayers]);
+  }, [activeLayers, flightsEmpty]);
 
   const visibleFlights = useMemo(() => {
     const enabled = new Set<FlightCategory>();
@@ -2121,6 +2167,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               onSetAviationLayers={handleSetAviationLayers}
               onRefreshFlights={handleRefreshFlights}
               flightsUpdatedAt={flightsUpdatedAt}
+              flightsError={flightsError}
               selectedFlightCountry={selectedFlightCountry}
               onSelectFlightCountry={setSelectedFlightCountry}
               selectedFlightStatus={selectedFlightStatus}
