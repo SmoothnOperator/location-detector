@@ -304,7 +304,7 @@ export default function MapLibreGlobe({
                   properties: {},
                   geometry: {
                     type: "Polygon" as const,
-                    coordinates: [[[w, -89.9], [e, -89.9], [e, 0], [w, 0], [w, -89.9]]],
+                    coordinates: [[[w, -85.05], [e, -85.05], [e, 0], [w, 0], [w, -85.05]]],
                   },
                 },
                 {
@@ -312,7 +312,7 @@ export default function MapLibreGlobe({
                   properties: {},
                   geometry: {
                     type: "Polygon" as const,
-                    coordinates: [[[w, 0], [e, 0], [e, 89.9], [w, 89.9], [w, 0]]],
+                    coordinates: [[[w, 0], [e, 0], [e, 85.05], [w, 85.05], [w, 0]]],
                   },
                 },
               ]),
@@ -997,29 +997,43 @@ export default function MapLibreGlobe({
     if (!map || !readyRef.current) return;
     try {
       const is2d = mapMode === "2d";
+      const curCenter = map.getCenter();
+      const curZoom = map.getZoom();
+      const safeLat = Number.isFinite(curCenter.lat)
+        ? Math.max(-80, Math.min(80, curCenter.lat))
+        : WORLD_CENTER[1];
+      const safeLng = Number.isFinite(curCenter.lng)
+        ? curCenter.lng
+        : WORLD_CENTER[0];
+      const safeZoom = Number.isFinite(curZoom) ? curZoom : WORLD_ZOOM;
+
+      // Always clear maxBounds before switching projections (MapLibre 5 _constrain bug)
+      map.setMaxBounds(null);
       map.setProjection({ type: is2d ? "mercator" : "globe" });
       if (is2d) {
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
         }
-        // True north-up flat 2D Mercator: preserve current zoom/center, lock tilt & pan bounds
         map.setMaxPitch(0);
         map.dragRotate.disable();
         map.touchPitch.disable();
-        map.setMaxBounds([
-          [-180, -85],
-          [180, 85],
-        ]);
-        map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.0, map.getZoom()), duration: 350 });
+        map.jumpTo({
+          center: [safeLng, safeLat],
+          zoom: Math.max(1.0, safeZoom),
+          pitch: 0,
+          bearing: 0,
+        });
       } else {
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
         }
-        map.setMaxBounds(null);
         map.setMaxPitch(75);
         map.dragRotate.enable();
         map.touchPitch.enable();
-        map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 350 });
+        map.jumpTo({
+          center: [safeLng, safeLat],
+          zoom: Math.max(1.5, safeZoom),
+        });
       }
     } catch {
       // Safe guard during teardown
@@ -1815,11 +1829,11 @@ export default function MapLibreGlobe({
         </div>
       )}
 
-      {/* Live zero-lag orbital cursor telemetry HUD (stacks above zoom bar when drawer is open on narrow screens) */}
+      {/* Live zero-lag orbital cursor telemetry HUD (hides cleanly when drawer is open on narrow screens so it never collides with zoom/RAIN bars) */}
       <div
         style={{ left: dockLeftOffset + 10 }}
-        className={`gd-telemetry-pill pointer-events-none fixed z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left,bottom] duration-300 md:flex ${
-          dockLeftOffset > 100 ? "bottom-16 xl:bottom-4" : "bottom-4"
+        className={`gd-telemetry-pill pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left] duration-300 ${
+          dockLeftOffset > 100 ? "2xl:flex" : "md:flex"
         }`}
       >
         <span className="gd-accent-dot h-1.5 w-1.5 rounded-full" />
