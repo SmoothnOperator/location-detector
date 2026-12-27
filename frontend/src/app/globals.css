@@ -534,64 +534,37 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
-/* Refractive liquid-glass surface for bottom-left thermal HUD & telemetry pill */
+/* Soft frosted-glass surface for bottom-left thermal HUD & telemetry pill */
 .gd-liquid-glass {
   overflow: hidden;
   background:
     linear-gradient(
-      135deg,
-      rgba(255, 255, 255, 0.15) 0%,
-      rgba(255, 255, 255, 0.03) 44%,
-      rgba(255, 255, 255, 0.08) 100%
+      145deg,
+      rgba(255, 255, 255, 0.06) 0%,
+      rgba(255, 255, 255, 0.015) 100%
     ),
-    rgba(14, 14, 18, 0.34);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  backdrop-filter: blur(22px) saturate(185%) brightness(1.06);
-  -webkit-backdrop-filter: blur(22px) saturate(185%) brightness(1.06);
+    rgba(20, 20, 24, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(14px) saturate(120%);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 0 20px rgba(255, 255, 255, 0.05),
-    0 14px 36px -8px rgba(0, 0, 0, 0.62);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 12px 30px -10px rgba(0, 0, 0, 0.58);
   transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
-.gd-liquid-glass::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 54% 0;
-  pointer-events: none;
-  border-radius: inherit;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.18) 0%,
-    rgba(255, 255, 255, 0.04) 55%,
-    rgba(255, 255, 255, 0) 100%
-  );
-}
-
 .gd-liquid-glass-active {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.24) 0%,
-    rgba(245, 158, 11, 0.2) 55%,
-    rgba(255, 255, 255, 0.08) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  color: #fde68a;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.52),
-    inset 0 -1px 0 rgba(245, 158, 11, 0.18),
-    0 4px 14px rgba(0, 0, 0, 0.32),
-    0 0 16px -4px rgba(245, 158, 11, 0.35);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 2px 8px rgba(0, 0, 0, 0.24);
 }
 
 .gd-liquid-bar {
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.48),
-    inset 0 -1px 2px rgba(0, 0, 0, 0.34),
-    0 0 12px rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
 }
 
 @keyframes gd-beacon {
