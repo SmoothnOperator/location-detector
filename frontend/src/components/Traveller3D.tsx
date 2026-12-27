@@ -30,6 +30,7 @@ import {
 } from "@/lib/traveller/osmLoader";
 import { buildDistrictScene, type BuiltDistrictScene } from "@/lib/traveller/sceneBuilder";
 import { createLiveTrafficSystem, type LiveTrafficSystem } from "@/lib/traveller/liveTraffic";
+import { ProgressiveTiles3DLayer, getEnvGoogle3DTilesUrl } from "@/lib/traveller/tiles3dLoader";
 import { TerrainSampler } from "@/lib/traveller/terrain";
 import TravellerHudOverlay from "@/components/TravellerHudOverlay";
 import {
@@ -194,6 +195,10 @@ export default function Traveller3D({
   const [visualStyle, setVisualStyle] = useState<TravellerVisualStyle>("scan");
   const [bandwidthProfile, setBandwidthProfile] = useState<BandwidthProfile>("auto");
   const [showDestinations, setShowDestinations] = useState(false);
+  const [showTilesPanel, setShowTilesPanel] = useState(false);
+  const [tilesUrlInput, setTilesUrlInput] = useState<string>(() => getEnvGoogle3DTilesUrl() || "");
+  const [activeTiles3dCount, setActiveTiles3dCount] = useState(0);
+  const [tiles3dStatus, setTiles3dStatus] = useState("");
   const [isPointerLocked, setIsPointerLocked] = useState(false);
   const [candidates, setCandidates] = useState<TravellerPresetCandidate[]>(() =>
     TRAVELLER_DESTINATIONS.slice(0, 4).map((d, idx) => ({
@@ -236,6 +241,8 @@ export default function Traveller3D({
   const sceneRef = useRef<THREE.Scene | null>(null);
   const builtRef = useRef<BuiltDistrictScene | null>(null);
   const trafficRef = useRef<LiveTrafficSystem | null>(null);
+  const tiles3dRef = useRef<ProgressiveTiles3DLayer | null>(null);
+  const tiles3dAbortRef = useRef<AbortController | null>(null);
   const terrainRef = useRef<TerrainSampler | null>(null);
   const chunkRef = useRef<DistrictChunkData | null>(null);
   const styleRef = useRef<TravellerVisualStyle>(visualStyle);
@@ -283,6 +290,46 @@ export default function Traveller3D({
   useEffect(() => {
     controllerRef.current?.setMode(mode);
   }, [mode]);
+
+  const handleLoadTiles3d = useCallback(() => {
+    const scene = sceneRef.current;
+    if (!scene || !tilesUrlInput.trim()) return;
+    tiles3dAbortRef.current?.abort();
+    if (tiles3dRef.current) {
+      scene.remove(tiles3dRef.current.group);
+      tiles3dRef.current.dispose();
+      tiles3dRef.current = null;
+    }
+    const ctrl = new AbortController();
+    tiles3dAbortRef.current = ctrl;
+    const layer = new ProgressiveTiles3DLayer();
+    scene.add(layer.group);
+    tiles3dRef.current = layer;
+    setActiveTiles3dCount(0);
+    setTiles3dStatus("Streaming...");
+    void layer.load({
+      tilesetUrl: tilesUrlInput.trim(),
+      profile: resolvedProfile,
+      bandwidth: bandwidthRef.current,
+      signal: ctrl.signal,
+      onTileLoaded: (count) => {
+        setActiveTiles3dCount(count);
+        setTiles3dStatus(`${count} tiles loaded`);
+      },
+      onError: (msg) => setTiles3dStatus(msg),
+    });
+  }, [tilesUrlInput, resolvedProfile]);
+
+  const handleClearTiles3d = useCallback(() => {
+    tiles3dAbortRef.current?.abort();
+    if (tiles3dRef.current && sceneRef.current) {
+      sceneRef.current.remove(tiles3dRef.current.group);
+      tiles3dRef.current.dispose();
+      tiles3dRef.current = null;
+    }
+    setActiveTiles3dCount(0);
+    setTiles3dStatus("");
+  }, []);
 
   const handleSelectDestination = useCallback((dest: TravellerDestination) => {
     setOrigin({ lat: dest.lat, lon: dest.lon });
@@ -497,7 +544,7 @@ export default function Traveller3D({
           buildingCount: chunk?.buildings.length ?? 0,
           roadCount: chunk?.roads.length ?? 0,
           railCount: chunk?.rails.length ?? 0,
-          activeTiles3d: 0,
+          activeTiles3d: tiles3dRef.current?.getActiveTileCount() ?? 0,
           linkState,
         });
       }
@@ -516,6 +563,11 @@ export default function Traveller3D({
       if (trafficRef.current) {
         trafficRef.current.dispose();
         trafficRef.current = null;
+      }
+      tiles3dAbortRef.current?.abort();
+      if (tiles3dRef.current) {
+        tiles3dRef.current.dispose();
+        tiles3dRef.current = null;
       }
       terrain.dispose();
       terrainRef.current = null;
@@ -588,6 +640,18 @@ export default function Traveller3D({
           >
             <MapPin className="h-3 w-3" />
             Jump
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTilesPanel((v) => !v)}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition ${
+              activeTiles3dCount > 0 || showTilesPanel
+                ? "border-amber-400/40 bg-amber-500/15 text-amber-200"
+                : "border-white/10 bg-white/5 text-zinc-300 hover:border-amber-400/40 hover:text-amber-200"
+            }`}
+          >
+            <Layers className="h-3 w-3" />
+            Tiles{activeTiles3dCount > 0 ? ` ${activeTiles3dCount}` : ""}
           </button>
         </div>
 
@@ -675,6 +739,52 @@ export default function Traveller3D({
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Optional Progressive 3D Tiles Streamer Popover (PLATEAU / Custom / Env-Gated Google) */}
+      {showTilesPanel && (
+        <div className="fixed left-3 top-[68px] z-[2021] w-80 rounded-xl border border-amber-400/25 bg-zinc-950/95 p-3 shadow-2xl backdrop-blur-md">
+          <div className="mb-1.5 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-amber-300">
+            <span>3D Tiles Streamer</span>
+            <button
+              type="button"
+              onClick={() => setShowTilesPanel(false)}
+              className="text-zinc-400 hover:text-zinc-100"
+              aria-label="Close 3D Tiles panel"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <p className="mb-2 text-[10px] leading-relaxed text-zinc-400">
+            Stream an optional OGC 3D Tiles root (<code className="text-zinc-200">tileset.json</code>) such as Japan PLATEAU or your own Google Maps Tiles endpoint. Concurrency is capped for smooth 5–15 Mbps playback.
+          </p>
+          <input
+            type="url"
+            value={tilesUrlInput}
+            onChange={(e) => setTilesUrlInput(e.target.value)}
+            placeholder="https://.../tileset.json"
+            className="mb-2 w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-[10px] text-zinc-100 placeholder:text-zinc-600 focus:border-amber-400/50 focus:outline-none"
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleLoadTiles3d}
+              className="flex-1 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-200 transition hover:bg-amber-500/30"
+            >
+              Stream Tiles
+            </button>
+            <button
+              type="button"
+              onClick={handleClearTiles3d}
+              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-300 hover:bg-white/10"
+            >
+              Clear
+            </button>
+          </div>
+          {tiles3dStatus && (
+            <div className="mt-2 font-mono text-[9px] text-zinc-300">{tiles3dStatus}</div>
+          )}
         </div>
       )}
 
