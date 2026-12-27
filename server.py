@@ -609,6 +609,96 @@ def layer_cctv_windy(countries: Optional[str] = None, limit: Optional[int] = Non
     }
 
 
+_ADSB_CACHE: Dict[str, Tuple[float, dict]] = {}
+_ADSB_TTL_S = 20.0
+
+
+@api_router.get(
+    "/api/tactical/aircraft",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def tactical_aircraft(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    radius_nm: int = 250,
+):
+    """Server-side proxy for adsb.lol military/unfiltered aircraft (adds CORS for browser)."""
+    import json
+    import time
+    import urllib.request
+
+    if lat is not None and lon is not None:
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise HTTPException(status_code=400, detail="lat/lon out of range")
+        r_nm = max(25, min(250, int(radius_nm)))
+        cache_key = f"pt:{lat:.1f}:{lon:.1f}:{r_nm}"
+        target_url = f"https://api.adsb.lol/v2/point/{lat:.3f}/{lon:.3f}/{r_nm}"
+        mode = "point"
+    else:
+        cache_key = "mil"
+        target_url = "https://api.adsb.lol/v2/mil"
+        mode = "mil"
+
+    now = time.time()
+    cached = _ADSB_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _ADSB_TTL_S:
+        return cached[1]
+
+    try:
+        req = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": "GeoDetector/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw = json.loads(resp.read().decode("utf-8", "ignore"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=sanitize_error_detail(exc, "adsb.lol upstream unavailable"),
+        ) from exc
+
+    items = []
+    for ac in (raw.get("ac") or [])[:300]:
+        a_lat = ac.get("lat")
+        a_lon = ac.get("lon")
+        if a_lat is None or a_lon is None:
+            continue
+        db_flags = ac.get("dbFlags") or 0
+        alt_raw = ac.get("alt_baro")
+        alt_ft = int(alt_raw) if isinstance(alt_raw, (int, float)) else None
+        gs_raw = ac.get("gs")
+        gs_kt = round(float(gs_raw)) if isinstance(gs_raw, (int, float)) else None
+        trk_raw = ac.get("track")
+        trk_deg = round(float(trk_raw)) if isinstance(trk_raw, (int, float)) else None
+        items.append(
+            {
+                "hex": str(ac.get("hex") or "").upper()[:12],
+                "callsign": str(ac.get("flight") or "").strip()[:16],
+                "reg": str(ac.get("r") or "").strip()[:16],
+                "type": str(ac.get("t") or "").strip()[:12],
+                "isMil": bool(mode == "mil" or (isinstance(db_flags, int) and (db_flags & 1))),
+                "lat": float(a_lat),
+                "lon": float(a_lon),
+                "altFt": alt_ft,
+                "gsKt": gs_kt,
+                "trackDeg": trk_deg,
+            }
+        )
+
+    payload = {
+        "source": "adsb.lol",
+        "mode": mode,
+        "count": len(items),
+        "cache_ttl_s": int(_ADSB_TTL_S),
+        "items": items,
+    }
+    _ADSB_CACHE[cache_key] = (now, payload)
+    return payload
+
+
 @api_router.post(
     "/api/assistant",
     dependencies=[

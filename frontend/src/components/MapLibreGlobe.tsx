@@ -35,6 +35,13 @@ import {
   type ThermalMeta,
   type ThermalSource,
 } from "@/lib/thermalLayer";
+import {
+  NASA_BLACK_MARBLE_TILE_URL,
+  buildTacticalSatGeoJson,
+  fetchCelesTrakCatalog,
+  fetchTacticalAircraft,
+  type TacticalSatElement,
+} from "@/lib/tacticalLayers";
 
 function buildGeofencePolygon(
   lat: number,
@@ -208,6 +215,14 @@ export default function MapLibreGlobe({
   const [thermalMeta, setThermalMeta] = useState<ThermalMeta | null>(null);
   const [thermalRetryTick, setThermalRetryTick] = useState(0);
   const thermalLastRetryRef = useRef(0);
+  const [tacticalNight, setTacticalNight] = useState(true);
+  const [tacticalOrbits, setTacticalOrbits] = useState(true);
+  const [tacticalMilAir, setTacticalMilAir] = useState(false);
+  const [tacticalSatStatus, setTacticalSatStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [tacticalSatCounts, setTacticalSatCounts] = useState<{ total: number; stations: number }>({ total: 0, stations: 0 });
+  const [tacticalAirStatus, setTacticalAirStatus] = useState<"idle" | "loading" | "ready" | "backend_required" | "error">("idle");
+  const [tacticalAirCount, setTacticalAirCount] = useState(0);
+  const tacticalSatsRef = useRef<TacticalSatElement[]>([]);
 
   const activeThermalSource = onChangeThermalSource ? thermalSource : localThermalSource;
   const setThermalSource = onChangeThermalSource ?? setLocalThermalSource;
@@ -1134,7 +1149,7 @@ export default function MapLibreGlobe({
       );
       if (isTactical) {
         map.setPaintProperty("theme-tint-layer", "fill-color", "#10b981");
-        map.setPaintProperty("theme-tint-layer", "fill-opacity", 0.24);
+        map.setPaintProperty("theme-tint-layer", "fill-opacity", tacticalNight ? 0.16 : 0.24);
       } else if (isThermal) {
         // Keep tint very subtle so real Open-Meteo / NASA LST temperature colors shine through cleanly
         map.setPaintProperty("theme-tint-layer", "fill-color", "#ea580c");
@@ -1250,7 +1265,7 @@ export default function MapLibreGlobe({
     } catch {
       // Safe guard if sky API unavailable during transition
     }
-  }, [resolvedTheme, mapMode, styleTick]);
+  }, [resolvedTheme, tacticalNight, mapMode, styleTick]);
 
   // Native GPU RainViewer radar raster layer (low maxzoom to avoid HTTP 429 rate-limits)
   useEffect(() => {
@@ -1394,6 +1409,374 @@ export default function MapLibreGlobe({
       cancelled = true;
     };
   }, [resolvedTheme, activeThermalSource, styleTick, thermalRetryTick]);
+
+  // Tactical Mode: NASA VIIRS Black Marble Nighttime Lights (emerald-graded, CORS=*)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const srcId = "tactical-night-src";
+    const layerId = "tactical-night-layer";
+    const removeNight = () => {
+      try {
+        if (map.getLayer(layerId)) map.removeLayer(layerId);
+        if (map.getSource(srcId)) map.removeSource(srcId);
+      } catch {
+        // Safe teardown guard
+      }
+    };
+
+    if (resolvedTheme !== "tactical" || !tacticalNight) {
+      removeNight();
+      return;
+    }
+
+    const beforeLayer = map.getLayer("theme-tint-layer")
+      ? "theme-tint-layer"
+      : map.getLayer("base-esri-dark-labels")
+        ? "base-esri-dark-labels"
+        : undefined;
+
+    if (!map.getSource(srcId)) {
+      try {
+        map.addSource(srcId, {
+          type: "raster",
+          tiles: [NASA_BLACK_MARBLE_TILE_URL],
+          tileSize: 256,
+          maxzoom: 8,
+          attribution: "NASA EOSDIS GIBS (VIIRS Black Marble)",
+        });
+        map.addLayer(
+          {
+            id: layerId,
+            type: "raster",
+            source: srcId,
+            paint: {
+              "raster-opacity": 0.92,
+              "raster-hue-rotate": 96,
+              "raster-saturation": 0.85,
+              "raster-contrast": 0.42,
+              "raster-brightness-min": 0,
+              "raster-brightness-max": 0.96,
+              "raster-fade-duration": 200,
+            },
+          },
+          beforeLayer
+        );
+      } catch {
+        // Ignore transient style state
+      }
+    }
+
+    return () => {
+      removeNight();
+    };
+  }, [resolvedTheme, tacticalNight, styleTick]);
+
+  // Tactical Mode: Live CelesTrak satellites + real Keplerian orbit ground tracks (CORS=*)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const satSrcId = "tactical-sats-src";
+    const trackSrcId = "tactical-tracks-src";
+    const layerIds = ["tactical-sats-label", "tactical-sats-core", "tactical-sats-glow", "tactical-orbits-line"];
+
+    const cleanup = () => {
+      try {
+        for (const id of layerIds) {
+          if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(satSrcId)) map.removeSource(satSrcId);
+        if (map.getSource(trackSrcId)) map.removeSource(trackSrcId);
+      } catch {
+        // Safe teardown guard
+      }
+    };
+
+    if (resolvedTheme !== "tactical" || !tacticalOrbits) {
+      cleanup();
+      if (resolvedTheme !== "tactical") setTacticalSatStatus("idle");
+      return;
+    }
+
+    let cancelled = false;
+    let intervalId: number | null = null;
+
+    const onSatClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const f = e.features?.[0];
+      if (!f || f.geometry.type !== "Point") return;
+      const p = f.properties || {};
+      const coords = f.geometry.coordinates as [number, number];
+      const name = sanitizeText(String(p.name || "Satellite"), 80);
+      const group = p.group === "stations" ? "SPACE STATION" : "GPS CONSTELLATION";
+      const html = `
+        <div style="font-family:ui-monospace,monospace;font-size:11px;line-height:1.45;color:#ecfdf5;min-width:170px">
+          <div style="font-weight:700;color:#6ee7b7;margin-bottom:2px">${name}</div>
+          <div style="font-size:9px;color:#a7f3d0;letter-spacing:0.08em;margin-bottom:4px">${group} · NORAD ${Number(p.noradId) || "-"}</div>
+          <div>ALT: <strong>${Number(p.altKm) || 0} km</strong></div>
+          <div>VEL: <strong>${Number(p.speedKmh) || 0} km/h</strong></div>
+          <div>PERIOD: <strong>${Number(p.periodMin) || 0} min</strong></div>
+        </div>
+      `;
+      popupRef.current?.setLngLat(coords).setHTML(html).addTo(map);
+    };
+    const onEnter = () => { map.getCanvas().style.cursor = "pointer"; };
+    const onLeave = () => { map.getCanvas().style.cursor = ""; };
+
+    const updatePositions = () => {
+      const sats = tacticalSatsRef.current;
+      if (!sats.length) return;
+      const { pointsFC, tracksFC } = buildTacticalSatGeoJson(sats, Date.now());
+      const sSrc = map.getSource(satSrcId) as maplibregl.GeoJSONSource | undefined;
+      const tSrc = map.getSource(trackSrcId) as maplibregl.GeoJSONSource | undefined;
+      if (sSrc) sSrc.setData(pointsFC);
+      if (tSrc) tSrc.setData(tracksFC);
+    };
+
+    setTacticalSatStatus("loading");
+    fetchCelesTrakCatalog()
+      .then((sats) => {
+        if (cancelled || !mapRef.current || !readyRef.current) return;
+        tacticalSatsRef.current = sats;
+        const stationsCount = sats.filter((s) => s.group === "stations").length;
+        setTacticalSatCounts({ total: sats.length, stations: stationsCount });
+
+        const { pointsFC, tracksFC } = buildTacticalSatGeoJson(sats, Date.now());
+        if (!map.getSource(trackSrcId)) {
+          map.addSource(trackSrcId, { type: "geojson", data: tracksFC });
+        }
+        if (!map.getSource(satSrcId)) {
+          map.addSource(satSrcId, { type: "geojson", data: pointsFC });
+        }
+        if (!map.getLayer("tactical-orbits-line")) {
+          map.addLayer({
+            id: "tactical-orbits-line",
+            type: "line",
+            source: trackSrcId,
+            paint: {
+              "line-color": [
+                "case",
+                ["==", ["get", "group"], "stations"],
+                "rgba(110, 231, 183, 0.72)",
+                "rgba(16, 185, 129, 0.34)",
+              ],
+              "line-width": [
+                "case",
+                ["==", ["get", "group"], "stations"],
+                1.35,
+                0.85,
+              ],
+              "line-dasharray": [2, 2],
+            },
+          });
+        }
+        if (!map.getLayer("tactical-sats-glow")) {
+          map.addLayer({
+            id: "tactical-sats-glow",
+            type: "circle",
+            source: satSrcId,
+            paint: {
+              "circle-radius": ["case", ["==", ["get", "group"], "stations"], 9, 6],
+              "circle-color": ["case", ["==", ["get", "group"], "stations"], "#6ee7b7", "#10b981"],
+              "circle-opacity": 0.25,
+            },
+          });
+        }
+        if (!map.getLayer("tactical-sats-core")) {
+          map.addLayer({
+            id: "tactical-sats-core",
+            type: "circle",
+            source: satSrcId,
+            paint: {
+              "circle-radius": ["case", ["==", ["get", "group"], "stations"], 4, 2.8],
+              "circle-color": ["case", ["==", ["get", "group"], "stations"], "#ecfdf5", "#34d399"],
+              "circle-stroke-color": "#064e3b",
+              "circle-stroke-width": 1.2,
+            },
+          });
+        }
+        if (!map.getLayer("tactical-sats-label")) {
+          map.addLayer({
+            id: "tactical-sats-label",
+            type: "symbol",
+            source: satSrcId,
+            filter: ["==", ["get", "group"], "stations"],
+            layout: {
+              "text-font": ["Noto Sans Bold"],
+              "text-field": ["get", "name"],
+              "text-size": 9.5,
+              "text-offset": [0, 1.1],
+              "text-anchor": "top",
+              "text-allow-overlap": false,
+            },
+            paint: {
+              "text-color": "#a7f3d0",
+              "text-halo-color": "#022c22",
+              "text-halo-width": 1.2,
+            },
+          });
+        }
+
+        map.on("click", "tactical-sats-core", onSatClick);
+        map.on("mouseenter", "tactical-sats-core", onEnter);
+        map.on("mouseleave", "tactical-sats-core", onLeave);
+        setTacticalSatStatus("ready");
+        intervalId = window.setInterval(updatePositions, 3000);
+      })
+      .catch(() => {
+        if (!cancelled) setTacticalSatStatus("error");
+      });
+
+    return () => {
+      cancelled = true;
+      if (intervalId !== null) window.clearInterval(intervalId);
+      try {
+        map.off("click", "tactical-sats-core", onSatClick);
+        map.off("mouseenter", "tactical-sats-core", onEnter);
+        map.off("mouseleave", "tactical-sats-core", onLeave);
+      } catch {
+        // Ignore teardown
+      }
+      cleanup();
+    };
+  }, [resolvedTheme, tacticalOrbits, styleTick]);
+
+  // Tactical Mode: adsb.lol military/unfiltered aircraft via FastAPI backend proxy (/api/tactical/aircraft)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const srcId = "tactical-milair-src";
+    const layerIds = ["tactical-milair-label", "tactical-milair-circle"];
+
+    const cleanup = () => {
+      try {
+        for (const id of layerIds) {
+          if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(srcId)) map.removeSource(srcId);
+      } catch {
+        // Safe teardown guard
+      }
+    };
+
+    if (resolvedTheme !== "tactical" || !tacticalMilAir) {
+      cleanup();
+      setTacticalAirStatus("idle");
+      setTacticalAirCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    let intervalId: number | null = null;
+
+    const onAcClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const f = e.features?.[0];
+      if (!f || f.geometry.type !== "Point") return;
+      const p = f.properties || {};
+      const coords = f.geometry.coordinates as [number, number];
+      const cs = sanitizeText(String(p.callsign || p.hex || "AIRCRAFT"), 24);
+      const reg = sanitizeText(String(p.reg || "—"), 20);
+      const acType = sanitizeText(String(p.type || "—"), 16);
+      const hex = sanitizeText(String(p.hex || "—"), 16);
+      const alt = p.altFt != null ? `${Number(p.altFt).toLocaleString()} ft` : "—";
+      const gs = p.gsKt != null ? `${Number(p.gsKt)} kt` : "—";
+      const trk = p.trackDeg != null ? `${Number(p.trackDeg)}°` : "—";
+      const html = `
+        <div style="font-family:ui-monospace,monospace;font-size:11px;line-height:1.45;color:#fef3c7;min-width:165px">
+          <div style="font-weight:700;color:#fcd34d;margin-bottom:2px">${cs}</div>
+          <div style="font-size:9px;color:#fde68a;letter-spacing:0.08em;margin-bottom:4px">ADSB.LOL MIL · ${hex}</div>
+          <div>TYPE: <strong>${acType}</strong> · REG: <strong>${reg}</strong></div>
+          <div>ALT: <strong>${alt}</strong> · SPD: <strong>${gs}</strong></div>
+          <div>HDG: <strong>${trk}</strong></div>
+        </div>
+      `;
+      popupRef.current?.setLngLat(coords).setHTML(html).addTo(map);
+    };
+    const onEnter = () => { map.getCanvas().style.cursor = "pointer"; };
+    const onLeave = () => { map.getCanvas().style.cursor = ""; };
+
+    const loadAircraft = async () => {
+      setTacticalAirStatus((prev) => (prev === "ready" ? prev : "loading"));
+      const res = await fetchTacticalAircraft();
+      if (cancelled || !mapRef.current || !readyRef.current) return;
+      if (res.status !== "ok") {
+        setTacticalAirStatus(res.status);
+        setTacticalAirCount(0);
+        return;
+      }
+      setTacticalAirCount(res.items.length);
+      const fc: GeoJSON.FeatureCollection = {
+        type: "FeatureCollection",
+        features: res.items.map((a) => ({
+          type: "Feature",
+          properties: {
+            hex: a.hex,
+            callsign: a.callsign || a.hex,
+            reg: a.reg,
+            type: a.type,
+            altFt: a.altFt,
+            gsKt: a.gsKt,
+            trackDeg: a.trackDeg,
+          },
+          geometry: { type: "Point", coordinates: [a.lon, a.lat] },
+        })),
+      };
+      const existing = map.getSource(srcId) as maplibregl.GeoJSONSource | undefined;
+      if (existing) {
+        existing.setData(fc);
+      } else {
+        map.addSource(srcId, { type: "geojson", data: fc });
+        map.addLayer({
+          id: "tactical-milair-circle",
+          type: "circle",
+          source: srcId,
+          paint: {
+            "circle-radius": 4.2,
+            "circle-color": "#fbbf24",
+            "circle-stroke-color": "#022c22",
+            "circle-stroke-width": 1.3,
+          },
+        });
+        map.addLayer({
+          id: "tactical-milair-label",
+          type: "symbol",
+          source: srcId,
+          minzoom: 3.5,
+          layout: {
+            "text-font": ["Noto Sans Bold"],
+            "text-field": ["get", "callsign"],
+            "text-size": 9,
+            "text-offset": [0, 0.9],
+            "text-anchor": "top",
+          },
+          paint: {
+            "text-color": "#fde68a",
+            "text-halo-color": "#09090b",
+            "text-halo-width": 1,
+          },
+        });
+        map.on("click", "tactical-milair-circle", onAcClick);
+        map.on("mouseenter", "tactical-milair-circle", onEnter);
+        map.on("mouseleave", "tactical-milair-circle", onLeave);
+      }
+      setTacticalAirStatus("ready");
+    };
+
+    loadAircraft();
+    intervalId = window.setInterval(loadAircraft, 25000);
+
+    return () => {
+      cancelled = true;
+      if (intervalId !== null) window.clearInterval(intervalId);
+      try {
+        map.off("click", "tactical-milair-circle", onAcClick);
+        map.off("mouseenter", "tactical-milair-circle", onEnter);
+        map.off("mouseleave", "tactical-milair-circle", onLeave);
+      } catch {
+        // Ignore teardown
+      }
+      cleanup();
+    };
+  }, [resolvedTheme, tacticalMilAir, styleTick]);
 
   // Highlighted country border & sweep geofence
   useEffect(() => {
@@ -1981,6 +2364,116 @@ export default function MapLibreGlobe({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Bottom-left Tactical live intel HUD + layer toggles (soft glass) */}
+      {resolvedTheme === "tactical" && (
+        <div
+          style={{ left: dockLeftOffset + 10 }}
+          className="pointer-events-none fixed bottom-14 z-[1001] flex max-w-[calc(100vw-84px)] flex-wrap items-end gap-2 transition-[left] duration-300"
+        >
+          <div className="gd-liquid-glass pointer-events-auto relative flex flex-col gap-1 rounded-2xl px-3 py-2 font-mono">
+            <div className="relative z-10 flex items-center gap-2">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  tacticalSatStatus === "loading" || tacticalAirStatus === "loading"
+                    ? "animate-pulse bg-emerald-400"
+                    : tacticalSatStatus === "error"
+                      ? "bg-red-400"
+                      : "bg-emerald-400"
+                }`}
+              />
+              <span className="text-[9px] font-semibold tracking-wider text-emerald-200">
+                TACTICAL · LIVE RECON
+              </span>
+            </div>
+            <div className="relative z-10 flex items-center gap-2 text-[9px] tabular-nums text-zinc-200/85">
+              {tacticalOrbits && (
+                <span>
+                  {tacticalSatStatus === "loading"
+                    ? "Loading CelesTrak…"
+                    : tacticalSatStatus === "error"
+                      ? "CelesTrak err"
+                      : `${tacticalSatCounts.total} sats · ${tacticalSatCounts.stations} stn`}
+                </span>
+              )}
+              {tacticalOrbits && tacticalMilAir && <span className="text-zinc-500">·</span>}
+              {tacticalMilAir && (
+                <span
+                  className={
+                    tacticalAirStatus === "backend_required"
+                      ? "text-amber-300"
+                      : tacticalAirStatus === "error"
+                        ? "text-red-300"
+                        : "text-amber-200"
+                  }
+                  title={
+                    tacticalAirStatus === "backend_required"
+                      ? "adsb.lol lacks browser CORS — run the FastAPI backend (/api/tactical/aircraft) to stream live military aircraft"
+                      : "Live adsb.lol military aircraft"
+                  }
+                >
+                  {tacticalAirStatus === "loading"
+                    ? "Loading mil air…"
+                    : tacticalAirStatus === "backend_required"
+                      ? "Mil Air: backend req"
+                      : tacticalAirStatus === "error"
+                        ? "Mil Air err"
+                        : `${tacticalAirCount} mil ac`}
+                </span>
+              )}
+              {!tacticalOrbits && !tacticalMilAir && (
+                <span className="text-zinc-400">Night lights &amp; borders</span>
+              )}
+            </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Tactical layers"
+            className="gd-liquid-glass pointer-events-auto relative flex items-center gap-0.5 rounded-full p-1 font-mono text-[9.5px]"
+          >
+            <button
+              type="button"
+              onClick={() => setTacticalNight((v) => !v)}
+              aria-pressed={tacticalNight}
+              className={`relative z-10 whitespace-nowrap rounded-full px-2.5 py-1.5 font-semibold transition ${
+                tacticalNight
+                  ? "border border-emerald-400/30 bg-emerald-500/20 text-emerald-100"
+                  : "border border-transparent text-zinc-200/70 hover:bg-white/10 hover:text-white"
+              }`}
+              title="Toggle NASA VIIRS Black Marble nighttime lights"
+            >
+              Night
+            </button>
+            <button
+              type="button"
+              onClick={() => setTacticalOrbits((v) => !v)}
+              aria-pressed={tacticalOrbits}
+              className={`relative z-10 whitespace-nowrap rounded-full px-2.5 py-1.5 font-semibold transition ${
+                tacticalOrbits
+                  ? "border border-emerald-400/30 bg-emerald-500/20 text-emerald-100"
+                  : "border border-transparent text-zinc-200/70 hover:bg-white/10 hover:text-white"
+              }`}
+              title="Toggle live CelesTrak satellites & orbit ground tracks"
+            >
+              Orbits
+            </button>
+            <button
+              type="button"
+              onClick={() => setTacticalMilAir((v) => !v)}
+              aria-pressed={tacticalMilAir}
+              className={`relative z-10 whitespace-nowrap rounded-full px-2.5 py-1.5 font-semibold transition ${
+                tacticalMilAir
+                  ? "border border-amber-400/30 bg-amber-500/20 text-amber-100"
+                  : "border border-transparent text-zinc-200/70 hover:bg-white/10 hover:text-white"
+              }`}
+              title="Toggle adsb.lol military aircraft (requires FastAPI backend proxy for CORS)"
+            >
+              Mil Air
+            </button>
+          </div>
         </div>
       )}
 
