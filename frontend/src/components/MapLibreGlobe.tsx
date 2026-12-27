@@ -308,7 +308,13 @@ export default function MapLibreGlobe({
           "earthquakes-src": { type: "geojson", data: emptyFC() },
           "wildfires-src": { type: "geojson", data: emptyFC() },
           "news-src": { type: "geojson", data: emptyFC() },
-          "cctv-src": { type: "geojson", data: emptyFC() },
+          "cctv-src": {
+            type: "geojson",
+            data: emptyFC(),
+            cluster: true,
+            clusterMaxZoom: 10,
+            clusterRadius: 42,
+          },
           "cctv-selected-src": { type: "geojson", data: emptyFC() },
           "ruler-src": { type: "geojson", data: emptyFC() },
         },
@@ -599,9 +605,58 @@ export default function MapLibreGlobe({
             },
           },
           {
+            id: "cctv-clusters",
+            type: "circle",
+            source: "cctv-src",
+            filter: ["has", "point_count"],
+            paint: {
+              "circle-color": [
+                "step",
+                ["get", "point_count"],
+                "#10b981",
+                25,
+                "#06b6d4",
+                150,
+                "#f59e0b",
+                1000,
+                "#f43f5e",
+              ],
+              "circle-radius": [
+                "step",
+                ["get", "point_count"],
+                12,
+                25,
+                16,
+                150,
+                20,
+                1000,
+                25,
+              ],
+              "circle-opacity": 0.88,
+              "circle-stroke-width": 1.6,
+              "circle-stroke-color": "#09090b",
+            },
+          },
+          {
+            id: "cctv-cluster-count",
+            type: "symbol",
+            source: "cctv-src",
+            filter: ["has", "point_count"],
+            layout: {
+              "text-field": ["get", "point_count_abbreviated"],
+              "text-font": ["Noto Sans Bold"],
+              "text-size": 10.5,
+              "text-allow-overlap": true,
+            },
+            paint: {
+              "text-color": "#09090b",
+            },
+          },
+          {
             id: "cctv-layer",
             type: "circle",
             source: "cctv-src",
+            filter: ["!", ["has", "point_count"]],
             paint: {
               "circle-radius": [
                 "interpolate",
@@ -703,6 +758,7 @@ export default function MapLibreGlobe({
       "wildfires-layer",
       "news-layer",
       "cables-layer",
+      "cctv-clusters",
       "cctv-layer",
     ];
 
@@ -757,14 +813,20 @@ export default function MapLibreGlobe({
         map.on("mouseenter", layerId, (e) => {
           map.getCanvas().style.cursor = "pointer";
           const f = e.features?.[0];
-          const label = sanitizeText(f?.properties?.label, 240);
+          const props = f?.properties;
+          const label = props?.point_count
+            ? `${Number(props.point_count).toLocaleString()} live cameras — click to zoom`
+            : sanitizeText(props?.label, 240);
           if (label && e.lngLat) {
             popup.setLngLat(e.lngLat).setText(label).addTo(map);
           }
         });
         map.on("mousemove", layerId, (e) => {
           const f = e.features?.[0];
-          const label = sanitizeText(f?.properties?.label, 240);
+          const props = f?.properties;
+          const label = props?.point_count
+            ? `${Number(props.point_count).toLocaleString()} live cameras — click to zoom`
+            : sanitizeText(props?.label, 240);
           if (label && e.lngLat) {
             popup.setLngLat(e.lngLat).setText(label);
           }
@@ -783,6 +845,21 @@ export default function MapLibreGlobe({
         }
       });
 
+      map.on("click", "cctv-clusters", async (e) => {
+        const feat = e.features?.[0];
+        const clusterId = feat?.properties?.cluster_id;
+        if (clusterId == null || !feat?.geometry || feat.geometry.type !== "Point") return;
+        const src = map.getSource("cctv-src") as maplibregl.GeoJSONSource | undefined;
+        if (!src) return;
+        try {
+          const zoom = await src.getClusterExpansionZoom(Number(clusterId));
+          const [lng, lat] = feat.geometry.coordinates as [number, number];
+          map.easeTo({ center: [lng, lat], zoom: Math.min(zoom + 0.5, 16), duration: 450 });
+        } catch {
+          // Cluster may have updated mid-click
+        }
+      });
+
       map.on("click", "cctv-layer", (e) => {
         const cid = e.features?.[0]?.properties?.id;
         if (cid) {
@@ -794,7 +871,7 @@ export default function MapLibreGlobe({
 
       map.on("click", (e) => {
         const hits = map.queryRenderedFeatures(e.point, {
-          layers: ["countries-layer", "cctv-layer"],
+          layers: ["countries-layer", "cctv-clusters", "cctv-layer"],
         });
         if (hits.length > 0) return;
         onMapClickRef.current?.(e.lngLat.lat, e.lngLat.lng);

@@ -1363,14 +1363,14 @@ def get_nearest_cctv_camera(
     return best
 
 
-def get_cctv_feeds(limit: int = 30000) -> List[Dict[str, Any]]:
+def get_cctv_feeds(limit: int = 100000) -> List[Dict[str, Any]]:
     """Return cached public live webcam records from `cctv_cameras` SQLite table."""
     init_db()
     with _DB_LOCK:
         with closing(_connect()) as conn:
             rows = conn.execute(
                 "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
-                (max(1, min(30000, int(limit))),),
+                (max(1, min(100000, int(limit))),),
             ).fetchall()
     if not rows:
         return PUBLIC_CCTV_FEEDS

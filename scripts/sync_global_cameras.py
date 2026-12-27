@@ -62,6 +62,16 @@ CR511_SITES: List[Tuple[str, str, str, str, str]] = [
     ("sk511", "hotline.gov.sk.ca", "CA", "Saskatchewan", "511 Saskatchewan"),
     ("ns511", "511.novascotia.ca", "CA", "Nova Scotia", "511 Nova Scotia"),
     ("nb511", "511.gnb.ca", "CA", "New Brunswick", "511 New Brunswick"),
+    ("mb511", "manitoba511.ca", "CA", "Manitoba", "Manitoba 511"),
+    ("nl511", "511nl.ca", "CA", "Newfoundland & Labrador", "511 NL"),
+    ("yt511", "511yukon.ca", "CA", "Yukon", "511 Yukon"),
+    ("pe511", "511.gov.pe.ca", "CA", "Prince Edward Island", "511 PEI"),
+    ("nc511", "drivenc.gov", "US", "North Carolina", "DriveNC"),
+    ("nv511", "nvroads.com", "US", "Nevada", "NV Roads"),
+    ("az511", "az511.com", "US", "Arizona", "AZ 511"),
+    ("ct511", "ctroads.org", "US", "Connecticut", "CT Roads"),
+    ("la511", "511la.org", "US", "Louisiana", "511 LA"),
+    ("ak511", "511.alaska.gov", "US", "Alaska", "511 Alaska"),
     ("za511", "www.i-traffic.co.za", "ZA", "South Africa", "i-Traffic ZA"),
 ]
 
