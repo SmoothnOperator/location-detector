@@ -11,7 +11,7 @@
 #   so PEP 440 matches `2.13.0+cpu` / `0.28.0+cpu` without pulling CUDA wheels.
 #   When installing locally on GPU or CPU, use the matching PyTorch wheel index.
 
-torch==2.13.0
+torch==2.16.0
 torchvision==0.28.0
 transformers==5.27.1
 pillow==13.0.0
