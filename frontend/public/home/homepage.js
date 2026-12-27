@@ -262,10 +262,12 @@ function lonLatToUnitVec(lonDeg, latDeg) {
   const lat = (latDeg * Math.PI) / 180;
   const lon = (lonDeg * Math.PI) / 180;
   const cosLat = Math.cos(lat);
+  // Right-handed screen coords (+x Right/East, +y Down/South, +z Toward viewer):
+  // lon=0 sits straight in front (+z), East (+lon) is to the Right (+x), North (+lat) is Up (-y).
   return {
-    bx: cosLat * Math.cos(lon),
+    bx: cosLat * Math.sin(lon),
     by: -Math.sin(lat),
-    bz: cosLat * Math.sin(lon),
+    bz: cosLat * Math.cos(lon),
   };
 }
 
@@ -497,9 +499,9 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
-let rotY = -0.35; // opens showing Atlantic/Americas/Europe/Africa just like the logo!
-const FIXED_ROT_X = 0.22;
-const SPIN_SPEED = 0.0026; // negative rotY spins strictly left -> right
+let rotY = 0.42; // opens showing Atlantic (Americas left, Europe/Africa right) like the logo
+const FIXED_ROT_X = -0.22; // tilts North Pole slightly toward the viewer
+const SPIN_SPEED = 0.0026; // positive rotY spins Earth West -> East (left -> right on screen)
 let zoomScale = 1.0;
 let targetZoom = 1.0;
 
@@ -841,13 +843,13 @@ function render(now) {
 
   // --- C) Rotation & Telemetry ---
   if (!isWarping) {
-    rotY -= SPIN_SPEED; // strictly left -> right
+    rotY += SPIN_SPEED; // real Earth spin: West -> East (left -> right on screen)
   }
   hoverGlow += ((pointerOverGlobe && !isWarping ? 1 : 0) - hoverGlow) * 0.1;
 
   if (telemetryEl && !isWarping) {
     const degLon = (((-rotY * 180) / Math.PI) % 360 + 540) % 360 - 180;
-    const degLat = (FIXED_ROT_X * 180) / Math.PI;
+    const degLat = (-FIXED_ROT_X * 180) / Math.PI;
     telemetryEl.textContent = `LAT ${degLat.toFixed(2)}° · LON ${degLon.toFixed(2)}°`;
   }
 
@@ -936,8 +938,9 @@ function render(now) {
     const fov = globeRadius * 4.2;
 
     const project = (pt) => {
-      const rx1 = pt.bx * cosY - pt.bz * sinY;
-      const rz1 = pt.bx * sinY + pt.bz * cosY;
+      // Standard Y-rotation: rx1 = cosLat * sin(lon + rotY), rz1 = cosLat * cos(lon + rotY)
+      const rx1 = pt.bx * cosY + pt.bz * sinY;
+      const rz1 = -pt.bx * sinY + pt.bz * cosY;
       const ry2 = pt.by * cosX - rz1 * sinX;
       const rz2 = pt.by * sinX + rz1 * cosX;
       const persp = fov / Math.max(20, fov - rz2 * globeRadius);
