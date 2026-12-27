@@ -11,7 +11,6 @@ import {
   Check,
   Cloud,
   CloudRain,
-  CloudSun,
   Flame,
   GitBranch,
   Globe,
@@ -279,13 +278,6 @@ export default function RightLayersDeck({
           description: "RainViewer live",
           icon: <CloudRain className="h-3.5 w-3.5 text-blue-400" />,
           count: rainFrameCount > 0 ? `${rainFrameCount}f` : "LIVE",
-        },
-        {
-          id: "solarTerminator",
-          title: "Solar Shadow",
-          description: "UTC terminator",
-          icon: <CloudSun className="h-3.5 w-3.5 text-amber-300" />,
-          count: "LIVE",
         },
         {
           id: "heatmap",

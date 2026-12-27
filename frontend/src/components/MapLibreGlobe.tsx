@@ -64,35 +64,6 @@ function buildGeofencePolygon(
 const WORLD_CENTER: [number, number] = [20, 20];
 const WORLD_ZOOM = 1.75;
 
-function buildNightPolygon(now = new Date()): GeoJSON.Feature<GeoJSON.Polygon> {
-  const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
-  const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86400000) + 1;
-  const decl = 23.44 * Math.sin(((2 * Math.PI) / 365) * (dayOfYear - 81));
-  const utcHours =
-    now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
-  const subsolarLon = -15 * (utcHours - 12);
-  const nightLat = -decl * (Math.PI / 180);
-  const nightLon = (((subsolarLon + 180 + 540) % 360) - 180) * (Math.PI / 180);
-
-  const ring: [number, number][] = [];
-  for (let i = 0; i <= 72; i++) {
-    const bearing = (i / 72) * Math.PI * 2;
-    const sinLat = Math.cos(nightLat) * Math.cos(bearing);
-    const lat = Math.asin(Math.max(-1, Math.min(1, sinLat)));
-    const y = Math.sin(bearing);
-    const x = -Math.sin(nightLat) * Math.cos(bearing);
-    const lon = nightLon + Math.atan2(y, x);
-    let lonDeg = (lon * 180) / Math.PI;
-    lonDeg = ((lonDeg + 540) % 360) - 180;
-    ring.push([Number(lonDeg.toFixed(2)), Number(((lat * 180) / Math.PI).toFixed(2))]);
-  }
-  return {
-    type: "Feature",
-    properties: { name: "Night Side" },
-    geometry: { type: "Polygon", coordinates: [ring] },
-  };
-}
-
 function emptyFC(): GeoJSON.FeatureCollection {
   return { type: "FeatureCollection", features: [] };
 }
@@ -146,7 +117,6 @@ interface MapLibreGlobeProps {
   rainFrame?: RainFrame | null;
   onSelectCctv?: (cam: CctvFeed) => void;
   heatmapPoints?: { lat: number; lon: number }[];
-  showSolarTerminator?: boolean;
   showConfidenceArcs?: boolean;
   flyTarget?: FlyTarget | null;
   rulerMode?: boolean;
@@ -188,7 +158,6 @@ export default function MapLibreGlobe({
   rainFrame = null,
   onSelectCctv,
   heatmapPoints = [],
-  showSolarTerminator = false,
   showConfidenceArcs = false,
   flyTarget = null,
   rulerMode = false,
@@ -321,7 +290,6 @@ export default function MapLibreGlobe({
             url: "https://tiles.openfreemap.org/planet",
             maxzoom: 14,
           },
-          "solar-src": { type: "geojson", data: emptyFC() },
           "country-borders-src": { type: "geojson", data: emptyFC() },
           "country-names-src": { type: "geojson", data: emptyFC() },
           "highlight-src": { type: "geojson", data: emptyFC() },
@@ -436,24 +404,6 @@ export default function MapLibreGlobe({
               "line-color": "rgba(255, 255, 255, 0.42)",
               "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.65, 4.5, 1.0, 5.4, 1.0],
               "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.9, 4.95, 0.8, 5.4, 0],
-            },
-          },
-          {
-            id: "solar-fill",
-            type: "fill",
-            source: "solar-src",
-            paint: {
-              "fill-color": "#020617",
-              "fill-opacity": 0.48,
-            },
-          },
-          {
-            id: "solar-line",
-            type: "line",
-            source: "solar-src",
-            paint: {
-              "line-color": "rgba(56,189,248,0.45)",
-              "line-width": 1.2,
             },
           },
           {
@@ -1086,26 +1036,15 @@ export default function MapLibreGlobe({
           source: srcId,
           paint: { "raster-opacity": 0.62, "raster-fade-duration": 0 },
         },
-        "solar-fill"
+        "highlight-fill"
       );
     }
   }, [rainFrame, styleTick]);
 
-  // Solar terminator & highlighted country border
+  // Highlighted country border & sweep geofence
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-
-    const syncSolar = () => {
-      const src = map.getSource("solar-src") as maplibregl.GeoJSONSource | undefined;
-      if (!src) return;
-      src.setData(
-        showSolarTerminator
-          ? { type: "FeatureCollection", features: [buildNightPolygon(new Date())] }
-          : emptyFC()
-      );
-    };
-    syncSolar();
 
     const hSrc = map.getSource("highlight-src") as maplibregl.GeoJSONSource | undefined;
     if (hSrc) {
@@ -1127,11 +1066,7 @@ export default function MapLibreGlobe({
           : emptyFC()
       );
     }
-
-    if (!showSolarTerminator) return;
-    const id = setInterval(syncSolar, 60000);
-    return () => clearInterval(id);
-  }, [showSolarTerminator, highlightCountry, sweepCircle, styleTick]);
+  }, [highlightCountry, sweepCircle, styleTick]);
 
   // Update all GPU GeoJSON layer sources
   useEffect(() => {
