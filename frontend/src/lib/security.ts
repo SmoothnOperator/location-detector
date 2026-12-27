@@ -444,6 +444,16 @@ const CONNECT_SRC_ORIGINS = [
   "https://api.adsbdb.com",
   "https://nominatim.openstreetmap.org",
   "https://www.submarinecablemap.com",
+  "https://overpass-api.de",
+  "https://overpass.kumi.systems",
+  "https://overpass.private.coffee",
+  "https://s3.amazonaws.com",
+  "https://assets.cms.plateau.re.mlit.go.jp",
+  "https://tile.googleapis.com",
+  "https://api.panoramax.xyz",
+  "https://panoramax.openstreetmap.fr",
+  "https://panoramax.ign.fr",
+  "https://graph.mapillary.com",
 ].join(" ");
 
 export const META_CONTENT_SECURITY_POLICY: string = [

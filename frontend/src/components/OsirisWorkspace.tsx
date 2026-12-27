@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   MapPin,
@@ -44,6 +45,10 @@ import AircraftIntelModal from "@/components/AircraftIntelModal";
 import IntroSplash from "@/components/IntroSplash";
 import RightLayersDeck from "@/components/RightLayersDeck";
 import SpaceBackdrop from "@/components/SpaceBackdrop";
+
+const Traveller3D = dynamic(() => import("@/components/Traveller3D"), {
+  ssr: false,
+});
 import type { ThermalSource } from "@/lib/thermalLayer";
 import {
   fetchAssistantCommand,
@@ -382,6 +387,17 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [verifyMode, setVerifyMode] = useState<"satellite" | "mapillary">("satellite");
   const [verifyIdx, setVerifyIdx] = useState(0);
   const [flyTarget, setFlyTarget] = useState<FlyTarget | null>(null);
+  const [travellerOpen, setTravellerOpen] = useState(false);
+  const [travellerOrigin, setTravellerOrigin] = useState<{
+    lat: number;
+    lon: number;
+    label: string;
+  }>({ lat: 35.6595, lon: 139.7006, label: "Shibuya Scramble" });
+  const lastViewportCenterRef = useRef<{ lat: number; lon: number; zoomedIn: boolean }>({
+    lat: 35.6595,
+    lon: 139.7006,
+    zoomedIn: false,
+  });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [highlightCountry, setHighlightCountry] = useState<any>(null);
 
@@ -804,6 +820,21 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
   const handleViewportChange = useCallback(
     ({ altitude, bbox }: ViewportBounds) => {
+      if (Array.isArray(bbox) && bbox.length === 4) {
+        const [west, south, east, north] = bbox;
+        if (
+          Number.isFinite(west) &&
+          Number.isFinite(south) &&
+          Number.isFinite(east) &&
+          Number.isFinite(north)
+        ) {
+          lastViewportCenterRef.current = {
+            lat: (south + north) / 2,
+            lon: (west + east) / 2,
+            zoomedIn: altitude < 0.85,
+          };
+        }
+      }
       if (altitude >= 1.2 || !Array.isArray(bbox)) return;
       // Keep global 12k+ flights pool intact (do not overwrite with regional bbox slice)
       const dynamicIds: LayerKey[] = (["earthquakes", "wildfires", "news"] as LayerKey[]).filter(
@@ -2086,6 +2117,32 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               mapMode={mapMode}
               onChangeMapMode={setMapMode}
               rainFrameCount={rainFrames.length}
+              onOpenTraveller={() => {
+                const activePred =
+                  selectedRank !== null
+                    ? predictions.find((p) => p.rank === selectedRank)
+                    : predictions[0];
+                if (activePred && Number.isFinite(activePred.lat) && Number.isFinite(activePred.lon)) {
+                  setTravellerOrigin({
+                    lat: activePred.lat,
+                    lon: activePred.lon,
+                    label: activePred.place_name || `Prediction #${activePred.rank}`,
+                  });
+                } else if (lastViewportCenterRef.current.zoomedIn) {
+                  setTravellerOrigin({
+                    lat: lastViewportCenterRef.current.lat,
+                    lon: lastViewportCenterRef.current.lon,
+                    label: "Current Map Sector",
+                  });
+                } else {
+                  setTravellerOrigin({
+                    lat: 35.6595,
+                    lon: 139.7006,
+                    label: "Shibuya Scramble",
+                  });
+                }
+                setTravellerOpen(true);
+              }}
             />
           )}
         </AnimatePresence>
@@ -3513,6 +3570,19 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         >
           Click globe to drop actual pin · Ctrl+V to paste image
         </motion.div>
+
+        {travellerOpen && (
+          <Traveller3D
+            open={travellerOpen}
+            initialLat={travellerOrigin.lat}
+            initialLon={travellerOrigin.lon}
+            initialLabel={travellerOrigin.label}
+            onClose={() => setTravellerOpen(false)}
+            onSyncGlobe={(lat, lon) =>
+              setFlyTarget({ lat, lng: lon, zoom: 14, ts: Date.now() })
+            }
+          />
+        )}
       </div>
     </ClickSpark>
   );

@@ -12,6 +12,7 @@ import {
   Check,
   Cloud,
   CloudRain,
+  Compass,
   Flame,
   GitBranch,
   Globe,
@@ -109,6 +110,7 @@ interface RightLayersDeckProps {
   mapMode: "3d" | "2d";
   onChangeMapMode: (mode: "3d" | "2d") => void;
   rainFrameCount?: number;
+  onOpenTraveller?: () => void;
 }
 
 function RailTooltip({
@@ -151,6 +153,7 @@ export default function RightLayersDeck({
   mapMode,
   onChangeMapMode,
   rainFrameCount = 0,
+  onOpenTraveller,
 }: RightLayersDeckProps) {
   const resolvedTheme: GlobeTheme =
     theme ?? (globeSkin === "day" ? "earth" : "obsidian");
@@ -647,6 +650,21 @@ export default function RightLayersDeck({
             meta="SWITCH"
           />
         </div>
+
+        {onOpenTraveller && (
+          <div className="group relative">
+            <button
+              type="button"
+              onClick={onOpenTraveller}
+              aria-label="Open Traveller 3D Game View"
+              title="Traveller — Explore streets, buildings & railways in 3D"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.2)] transition hover:border-cyan-300 hover:bg-cyan-500/30 hover:text-cyan-100"
+            >
+              <Compass className="h-4 w-4" />
+            </button>
+            <RailTooltip label="Traveller" meta="3D GAME" />
+          </div>
+        )}
 
         <div className="group relative">
           <button
