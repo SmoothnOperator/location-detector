@@ -480,6 +480,7 @@ def get_weather_at(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "latitude": f"{lat:.4f}",
             "longitude": f"{lon:.4f}",
             "current": "temperature_2m,wind_speed_10m,wind_direction_10m,precipitation,weather_code",
+            "timezone": "auto",
         }
     )
     try:
@@ -494,6 +495,7 @@ def get_weather_at(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "precip_mm": cur.get("precipitation"),
             "weather_code": cur.get("weather_code"),
             "timezone": raw.get("timezone"),
+            "utc_offset_seconds": raw.get("utc_offset_seconds"),
         }
         return _set_cached(key, 300, info)
     except Exception:
@@ -544,20 +546,39 @@ def get_capitals() -> List[Dict[str, Any]]:
     return WORLD_CAPITALS
 
 
-def get_nearest_capital(lat: float, lon: float) -> Dict[str, Any]:
-    """Find nearest world capital and estimate local time from longitude / capital offset."""
+def get_nearest_capital(
+    lat: float,
+    lon: float,
+    *,
+    country_name: Optional[str] = None,
+    utc_offset_seconds: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Find matching/nearest world capital and compute accurate local time."""
+    pool = WORLD_CAPITALS
+    if country_name:
+        cn_low = country_name.strip().lower()
+        same_country = [c for c in WORLD_CAPITALS if c["country"].lower() == cn_low]
+        if same_country:
+            pool = same_country
     best = min(
-        WORLD_CAPITALS,
+        pool,
         key=lambda c: haversine_km(lat, lon, c["lat"], c["lon"]),
     )
     dist_km = round(haversine_km(lat, lon, best["lat"], best["lon"]), 1)
-    approx_tz = round(lon / 15.0)
-    local_dt = datetime.now(timezone.utc) + timedelta(hours=approx_tz)
-    sign = "+" if approx_tz >= 0 else ""
+    if isinstance(utc_offset_seconds, (int, float)):
+        off_s = int(utc_offset_seconds)
+    else:
+        off_s = int(round(lon / 15.0) * 3600)
+    local_dt = datetime.now(timezone.utc) + timedelta(seconds=off_s)
+    abs_off = abs(off_s)
+    off_h, rem = divmod(abs_off, 3600)
+    off_m = rem // 60
+    sign = "+" if off_s >= 0 else "-"
+    tz_label = f"UTC{sign}{off_h}:{off_m:02d}" if off_m > 0 else f"UTC{sign}{off_h}"
     return {
         "nearest_capital": best["city"],
-        "country": best["country"],
+        "country": country_name if country_name else best["country"],
         "distance_km": dist_km,
-        "approx_utc_offset": f"UTC{sign}{approx_tz}",
+        "approx_utc_offset": tz_label,
         "approx_local_time": local_dt.strftime("%H:%M"),
     }

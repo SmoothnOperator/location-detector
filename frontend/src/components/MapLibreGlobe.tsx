@@ -304,7 +304,7 @@ export default function MapLibreGlobe({
                   properties: {},
                   geometry: {
                     type: "Polygon" as const,
-                    coordinates: [[[w, -85], [e, -85], [e, 0], [w, 0], [w, -85]]],
+                    coordinates: [[[w, -89.9], [e, -89.9], [e, 0], [w, 0], [w, -89.9]]],
                   },
                 },
                 {
@@ -312,7 +312,7 @@ export default function MapLibreGlobe({
                   properties: {},
                   geometry: {
                     type: "Polygon" as const,
-                    coordinates: [[[w, 0], [e, 0], [e, 85], [w, 85], [w, 0]]],
+                    coordinates: [[[w, 0], [e, 0], [e, 89.9], [w, 89.9], [w, 0]]],
                   },
                 },
               ]),
@@ -953,10 +953,17 @@ export default function MapLibreGlobe({
       hudLon = e.lngLat.lng;
       writeHud();
     };
+    const onHudCenterSync = () => {
+      const c = map.getCenter();
+      hudLat = c.lat;
+      hudLon = c.lng;
+      writeHud();
+    };
     const onPitch = () => {
       setIsTilted(map.getPitch() > 15);
     };
     map.on("mousemove", onHudMove);
+    map.on("moveend", onHudCenterSync);
     map.on("zoom", writeHud);
     map.on("pitch", onPitch);
     map.on("load", writeHud);
@@ -971,6 +978,7 @@ export default function MapLibreGlobe({
       if (vpTimer) clearTimeout(vpTimer);
       map.off("moveend", emitViewport);
       map.off("mousemove", onHudMove);
+      map.off("moveend", onHudCenterSync);
       map.off("zoom", writeHud);
       map.off("pitch", onPitch);
       window.removeEventListener("resize", onResize);
@@ -988,17 +996,30 @@ export default function MapLibreGlobe({
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
     try {
-      map.setProjection({ type: mapMode === "3d" ? "globe" : "mercator" });
-      if (mapMode === "2d") {
+      const is2d = mapMode === "2d";
+      map.setProjection({ type: is2d ? "mercator" : "globe" });
+      if (is2d) {
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "none");
         }
-        map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.2, Math.min(map.getZoom(), 3.2)), duration: 450 });
+        // True north-up flat 2D Mercator: preserve current zoom/center, lock tilt & pan bounds
+        map.setMaxPitch(0);
+        map.dragRotate.disable();
+        map.touchPitch.disable();
+        map.setMaxBounds([
+          [-180, -85],
+          [180, 85],
+        ]);
+        map.easeTo({ pitch: 0, bearing: 0, zoom: Math.max(1.0, map.getZoom()), duration: 350 });
       } else {
         if (map.getLayer("3d-buildings-layer")) {
           map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
         }
-        map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 450 });
+        map.setMaxBounds(null);
+        map.setMaxPitch(75);
+        map.dragRotate.enable();
+        map.touchPitch.enable();
+        map.easeTo({ zoom: Math.max(1.5, map.getZoom()), duration: 350 });
       }
     } catch {
       // Safe guard during teardown
@@ -1119,7 +1140,23 @@ export default function MapLibreGlobe({
       map.setPaintProperty("base-esri-dark", "raster-contrast", isTactical ? 0.52 : isThermal ? 0.54 : 0.32);
     }
 
-    // Live 3D atmosphere horizon halo per theme
+    // Theme-matched selected country highlight border/fill
+    if (map.getLayer("highlight-line")) {
+      map.setPaintProperty(
+        "highlight-line",
+        "line-color",
+        isTactical ? "#34d399" : isThermal ? "#fbbf24" : "#38bdf8"
+      );
+    }
+    if (map.getLayer("highlight-fill")) {
+      map.setPaintProperty(
+        "highlight-fill",
+        "fill-color",
+        isTactical ? "#10b981" : isThermal ? "#f59e0b" : "#38bdf8"
+      );
+    }
+
+    // Live 3D atmosphere horizon halo per theme (disabled in flat 2D Mercator)
     try {
       const horizonColor = isEarth
         ? "rgba(56, 189, 248, 0.52)"
@@ -1142,12 +1179,15 @@ export default function MapLibreGlobe({
         "horizon-fog-blend": 0.56,
         "fog-color": fogColor,
         "fog-ground-blend": 0.35,
-        "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.56, 5, 0.22, 8, 0],
+        "atmosphere-blend":
+          mapMode === "2d"
+            ? 0
+            : ["interpolate", ["linear"], ["zoom"], 0, 0.56, 5, 0.22, 8, 0],
       });
     } catch {
       // Safe guard if sky API unavailable during transition
     }
-  }, [resolvedTheme, styleTick]);
+  }, [resolvedTheme, mapMode, styleTick]);
 
   // Native GPU RainViewer radar raster layer (low maxzoom to avoid HTTP 429 rate-limits)
   useEffect(() => {
@@ -1775,10 +1815,12 @@ export default function MapLibreGlobe({
         </div>
       )}
 
-      {/* Live zero-lag orbital cursor telemetry HUD */}
+      {/* Live zero-lag orbital cursor telemetry HUD (stacks above zoom bar when drawer is open on narrow screens) */}
       <div
         style={{ left: dockLeftOffset + 10 }}
-        className="gd-telemetry-pill pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left] duration-300 md:flex"
+        className={`gd-telemetry-pill pointer-events-none fixed z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left,bottom] duration-300 md:flex ${
+          dockLeftOffset > 100 ? "bottom-16 xl:bottom-4" : "bottom-4"
+        }`}
       >
         <span className="gd-accent-dot h-1.5 w-1.5 rounded-full" />
         <span ref={telemetryRef} className="tabular-nums tracking-tight">

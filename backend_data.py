@@ -2053,9 +2053,9 @@ def get_country_indicators(iso3: str) -> Dict[str, Any]:
                 return {
                     "gdp_usd": row["gdp_usd"],
                     "gdp_year": row["gdp_year"],
-                    "internet_pct": row["internet_pct"],
+                    "internet_pct": round(float(row["internet_pct"]), 1) if row["internet_pct"] is not None else None,
                     "internet_year": row["internet_year"],
-                    "pop_density": row["pop_density"],
+                    "pop_density": round(float(row["pop_density"]), 1) if row["pop_density"] is not None else None,
                     "density_year": row["density_year"],
                     "source": "worldbank-cached",
                 }

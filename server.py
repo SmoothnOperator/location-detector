@@ -385,8 +385,8 @@ def _accuracy_tier(error_km: float) -> str:
     return "Region / Beyond"
 
 
-def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
-    """Resolve (lat, lon) to a human-readable place name via OpenStreetMap Nominatim."""
+def _reverse_geocode_full(lat: float, lon: float) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Resolve (lat, lon) to (place_name, country_name, iso2_code) via Nominatim."""
     try:
         query = urllib.parse.urlencode(
             {"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "json", "zoom": 10}
@@ -408,9 +408,17 @@ def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
             addr.get("country"),
         ]
         label = ", ".join(p for p in parts if p)
-        return label or data.get("display_name")
+        country_name = str(addr.get("country") or "").strip() or None
+        country_code = str(addr.get("country_code") or "").strip().upper() or None
+        return (label or data.get("display_name")), country_name, country_code
     except Exception:
-        return None
+        return None, None, None
+
+
+def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
+    """Resolve (lat, lon) to a human-readable place name via OpenStreetMap Nominatim."""
+    label, _, _ = _reverse_geocode_full(lat, lon)
+    return label
 
 
 def _extract_exif_info(image_path: Path) -> Dict[str, Optional[str]]:
@@ -759,12 +767,33 @@ def point_intel(lat: float, lon: float):
         params = PointIntelParams(lat=lat, lon=lon)
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+    weather = get_weather_at(params.lat, params.lon)
+    place_name, country_name, country_code = _reverse_geocode_full(params.lat, params.lon)
+    utc_off = weather.get("utc_offset_seconds") if isinstance(weather, dict) else None
+    capital = get_nearest_capital(
+        params.lat,
+        params.lon,
+        country_name=country_name,
+        utc_offset_seconds=utc_off,
+    )
+    if country_code:
+        try:
+            cd = get_country_detail(country_code, include_indicators=False)
+            if cd and cd.get("capital"):
+                capital["nearest_capital"] = cd["capital"]
+                capital["country"] = cd.get("name") or capital["country"]
+                capital["distance_km"] = round(
+                    haversine_km(params.lat, params.lon, float(cd["lat"]), float(cd["lon"])),
+                    1,
+                )
+        except Exception:
+            pass
     return {
         "lat": round(params.lat, 5),
         "lon": round(params.lon, 5),
-        "capital": get_nearest_capital(params.lat, params.lon),
-        "weather": get_weather_at(params.lat, params.lon),
-        "place_name": _reverse_geocode(params.lat, params.lon),
+        "capital": capital,
+        "weather": weather,
+        "place_name": place_name,
         "nearest_cctv": get_nearest_cctv_camera(params.lat, params.lon, max_km=100.0),
     }
 

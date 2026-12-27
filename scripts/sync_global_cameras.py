@@ -92,6 +92,29 @@ def _get_json(url: str, timeout: int = 20, referer: str | None = None) -> Any:
         return json.loads(raw.decode("utf-8"))
 
 
+# Real geographic bounding boxes per country code (lat_min, lat_max, lon_min, lon_max)
+# Rejects upstream typos such as US cameras with positive longitude appearing inside India.
+_COUNTRY_BOUNDS: Dict[str, Tuple[float, float, float, float]] = {
+    "US": (17.0, 72.0, -180.0, -64.0),
+    "CA": (41.0, 84.0, -142.0, -52.0),
+    "ZA": (-36.0, -21.0, 15.0, 34.0),
+    "NO": (57.0, 81.5, 3.0, 33.0),
+    "ES": (27.0, 44.5, -19.0, 5.0),
+}
+
+
+def _coord_in_country(country: str, lat: float, lon: float) -> bool:
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        return False
+    if country == "NZ":
+        return -48.0 <= lat <= -33.0 and (lon >= 165.0 or lon <= -175.0)
+    bounds = _COUNTRY_BOUNDS.get(country)
+    if not bounds:
+        return True
+    lat_min, lat_max, lon_min, lon_max = bounds
+    return lat_min <= lat <= lat_max and lon_min <= lon <= lon_max
+
+
 def fetch_cr511(spec: Tuple[str, str, str, str, str]) -> Tuple[str, List[List[Any]]]:
     prefix, host, country, region, label = spec
     try:
@@ -104,7 +127,7 @@ def fetch_cr511(spec: Tuple[str, str, str, str, str]) -> Tuple[str, List[List[An
             if iid is None or not isinstance(loc, list) or len(loc) < 2:
                 continue
             lat, lon = float(loc[0]), float(loc[1])
-            if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+            if not _coord_in_country(country, lat, lon):
                 continue
             title = str(it.get("title") or "").strip()
             rows.append([

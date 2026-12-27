@@ -2681,7 +2681,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                                     <span className="text-zinc-500">DENS </span>
                                     <span className="text-zinc-200">
                                       {countryIntel.indicators?.pop_density != null
-                                        ? `${countryIntel.indicators.pop_density}/km²`
+                                        ? `${Number(countryIntel.indicators.pop_density).toFixed(1)}/km²`
                                         : "—"}
                                     </span>
                                   </div>
