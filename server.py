@@ -30,6 +30,33 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Dict, List, Optional, Tuple
 
+
+def _load_local_dotenv() -> None:
+    """Load non-empty key=value pairs from repo `.env` without overriding real env vars."""
+    if os.getenv("DISABLE_DOTENV", "") == "1" or os.getenv("DISABLE_BG_WORKER", "") == "1":
+        return
+    env_path = Path(__file__).resolve().parent / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key or not val:
+                continue
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
+_load_local_dotenv()
+
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
