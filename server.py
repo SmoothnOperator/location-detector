@@ -39,6 +39,14 @@ from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from assistant_utils import run_map_assistant
+from image_security import (
+    ImageDedupeCache,
+    compute_ahash,
+    sandboxed_temp_path,
+    sanitize_and_reencode_image,
+    scan_bytes_for_malware,
+    should_scrub_exif,
+)
 from security_middleware import (
     AssistantRequest,
     BodySizeLimitMiddleware,
@@ -126,6 +134,14 @@ _STOP_EVENT = threading.Event()
 
 _INITIAL_SECURITY_CONFIG = load_security_config()
 rate_limiter = RateLimiter(max_buckets=_INITIAL_SECURITY_CONFIG.rate_limit_max_buckets)
+try:
+    _DEDUPE_MAX_REPEATS = max(1, int(os.getenv("IMAGE_DEDUPE_MAX_REPEATS", "8")))
+except ValueError:
+    _DEDUPE_MAX_REPEATS = 8
+image_dedupe_cache = ImageDedupeCache(
+    ttl_s=60.0,
+    max_repeats=_DEDUPE_MAX_REPEATS,
+)
 heavy_guard = ConcurrencyGuard(
     max_concurrent=_INITIAL_SECURITY_CONFIG.max_concurrent_heavy,
     execution_timeout_s=_INITIAL_SECURITY_CONFIG.heavy_timeout_s,
@@ -831,12 +847,13 @@ def _sse_frame(event_name: str, payload: dict) -> str:
 async def _prepare_uploaded_image(
     file: Optional[UploadFile],
     image_url: Optional[str],
-) -> Tuple[Path, str]:
-    """Read/download and verify an uploaded image file or public image URL."""
+    *,
+    strip_exif: Optional[bool] = None,
+    client_ip: Optional[str] = None,
+) -> Tuple[Path, str, dict]:
+    """Read/download, scan, sanitize/re-encode, dedupe-check, and sandbox an image."""
     if file is None and not image_url:
         raise HTTPException(status_code=400, detail="Provide an image file or image_url")
-
-    fmt_suffixes = {"jpeg": ".jpg", "png": ".png", "webp": ".webp"}
 
     if file is not None:
         content = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -849,7 +866,7 @@ async def _prepare_uploaded_image(
         raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
         ct_to_check = None if (not raw_ct or raw_ct == "application/octet-stream") else raw_ct
         try:
-            detected_fmt = validate_image_bytes(content, content_type=ct_to_check)
+            validate_image_bytes(content, content_type=ct_to_check)
         except ValueError as exc:
             raise HTTPException(
                 status_code=400,
@@ -857,24 +874,54 @@ async def _prepare_uploaded_image(
                     exc, "Uploaded file must be a valid JPEG, PNG, or WEBP image"
                 ),
             ) from exc
-        suffix = fmt_suffixes.get(detected_fmt, ".jpg")
         source_name = file.filename or "upload"
     else:
         if not image_url:
             raise HTTPException(status_code=400, detail="Provide an image file or image_url")
-        content, detected_fmt, _final_url = await request_guard.run_bounded(
+        content, _detected_fmt, _final_url = await request_guard.run_bounded(
             fetch_image_bytes_safe,
             image_url,
             max_bytes=MAX_UPLOAD_BYTES,
             max_redirects=5,
             timeout_s=10.0,
         )
-        suffix = fmt_suffixes.get(detected_fmt, ".jpg")
         source_name = image_url
 
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(content)
-        tmp_path = Path(tmp.name)
+    # Item 22: SHA-256 blocklist + optional ClamAV daemon scan
+    try:
+        await request_guard.run_bounded(scan_bytes_for_malware, content)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=sanitize_error_detail(exc, "Image rejected by security scan"),
+        ) from exc
+
+    # Items 18-20: decompression-bomb cap, Pillow re-encode sanitization, EXIF GPS handling
+    scrub_exif = should_scrub_exif(strip_exif)
+    try:
+        sanitized = await request_guard.run_bounded(
+            sanitize_and_reencode_image,
+            content,
+            scrub_exif=scrub_exif,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=sanitize_error_detail(exc, "Uploaded image failed safety validation"),
+        ) from exc
+
+    # Item 26: per-IP SHA-256 + perceptual ahash spam/adversarial dedupe throttle
+    if client_ip:
+        ahash = await request_guard.run_bounded(compute_ahash, sanitized["bytes"])
+        image_dedupe_cache.check_and_record(
+            client_ip,
+            sanitized["sha256"],
+            ahash=ahash,
+        )
+
+    # Item 21: write sanitized bytes to UUID4 temp file strictly outside static dirs
+    tmp_path = sandboxed_temp_path(suffix=sanitized["suffix"])
+    tmp_path.write_bytes(sanitized["bytes"])
 
     try:
         validate_image_file(tmp_path)
@@ -882,7 +929,7 @@ async def _prepare_uploaded_image(
         tmp_path.unlink(missing_ok=True)
         raise
 
-    return tmp_path, source_name
+    return tmp_path, source_name, sanitized
 
 
 def _finalize_prediction_payload(
@@ -900,13 +947,17 @@ def _finalize_prediction_payload(
     reasoning: Optional[dict],
     true_lat: Optional[float],
     true_lon: Optional[float],
+    exif_scrubbed: bool = False,
+    privacy_warning: Optional[str] = None,
+    image_sha256: Optional[str] = None,
 ) -> dict:
     """Compute distance error, persist scan to SQLite, and build unified API response."""
+    effective_exif_gps = None if exif_scrubbed else exif_gps
     actual: Optional[dict] = None
     if true_lat is not None and true_lon is not None:
         actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
-    elif exif_gps is not None:
-        actual = {"lat": exif_gps[0], "lon": exif_gps[1], "source": "exif"}
+    elif effective_exif_gps is not None:
+        actual = {"lat": effective_exif_gps[0], "lon": effective_exif_gps[1], "source": "exif"}
 
     error_km: Optional[float] = None
     tier: Optional[str] = None
@@ -922,6 +973,11 @@ def _finalize_prediction_payload(
         )
         tier = _accuracy_tier(error_km)
 
+    stored_exif_info = (
+        {"resolution": exif_info.get("resolution"), "camera": None, "datetime": None}
+        if exif_scrubbed
+        else exif_info
+    )
     scan_id = record_scan(
         source_name=source_name,
         region=region.lower(),
@@ -930,7 +986,7 @@ def _finalize_prediction_payload(
         predictions=predictions,
         error_km=error_km,
         accuracy_tier=tier,
-        exif_info=exif_info,
+        exif_info=stored_exif_info,
         reasoning=reasoning,
     )
 
@@ -943,11 +999,14 @@ def _finalize_prediction_payload(
         "nearby_landmarks": landmarks,
         "predictions": predictions,
         "exif_gps": (
-            {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}
-            if exif_gps
+            {"lat": round(effective_exif_gps[0], 6), "lon": round(effective_exif_gps[1], 6)}
+            if effective_exif_gps
             else None
         ),
-        "exif_info": exif_info,
+        "exif_info": stored_exif_info,
+        "exif_scrubbed": exif_scrubbed,
+        "privacy_warning": privacy_warning,
+        "image_sha256": image_sha256,
         "ocr_text": ocr_text,
         "reasoning": reasoning,
         "vlm_available": is_vlm_available(),
@@ -972,6 +1031,7 @@ async def predict_location(
     top_k: int = Form(5),
     true_lat: Optional[float] = Form(None),
     true_lon: Optional[float] = Form(None),
+    strip_exif: Optional[bool] = Form(None),
 ):
     global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
 
@@ -985,7 +1045,12 @@ async def predict_location(
     tmp_path: Optional[Path] = None
 
     try:
-        tmp_path, source_name = await _prepare_uploaded_image(file, image_url)
+        tmp_path, source_name, image_meta = await _prepare_uploaded_image(
+            file,
+            image_url,
+            strip_exif=strip_exif,
+            client_ip=get_client_ip(request),
+        )
 
         def _run_inference() -> Tuple[LocationPredictor, list]:
             pred = get_predictor(region)
@@ -1022,8 +1087,12 @@ async def predict_location(
             for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
         ]
 
-        exif_gps = await request_guard.run_bounded(extract_exif_gps, tmp_path)
-        exif_info = await request_guard.run_bounded(_extract_exif_info, tmp_path)
+        exif_gps = image_meta.get("gps_coords")
+        exif_info = image_meta.get("exif_info") or {
+            "resolution": None,
+            "camera": None,
+            "datetime": None,
+        }
         ocr_items = await heavy_guard.run_bounded(
             extract_ocr_clues_with_conf, tmp_path, min_conf=0.4
         )
@@ -1050,6 +1119,9 @@ async def predict_location(
             reasoning=reasoning,
             true_lat=true_lat,
             true_lon=true_lon,
+            exif_scrubbed=bool(image_meta.get("exif_scrubbed")),
+            privacy_warning=image_meta.get("privacy_warning"),
+            image_sha256=image_meta.get("sha256"),
         )
     finally:
         if tmp_path is not None and tmp_path.exists():
@@ -1071,6 +1143,7 @@ async def predict_location_stream(
     top_k: int = Form(5),
     true_lat: Optional[float] = Form(None),
     true_lon: Optional[float] = Form(None),
+    strip_exif: Optional[bool] = Form(None),
 ):
     """Streaming prediction pipeline using Server-Sent Events (SSE)."""
     try:
@@ -1080,21 +1153,31 @@ async def predict_location_stream(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=sanitize_error_detail(exc, "Invalid parameters")) from exc
 
-    tmp_path, source_name = await _prepare_uploaded_image(file, image_url)
+    tmp_path, source_name, image_meta = await _prepare_uploaded_image(
+        file,
+        image_url,
+        strip_exif=strip_exif,
+        client_ip=get_client_ip(request),
+    )
 
     async def event_generator() -> AsyncIterator[str]:
         global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
         try:
-            # Stage 1: EXIF metadata extraction
+            # Stage 1: EXIF metadata (extracted prior to re-encode sanitization)
             t_exif = time.perf_counter()
-            exif_gps = await request_guard.run_bounded(extract_exif_gps, tmp_path)
-            exif_info = await request_guard.run_bounded(_extract_exif_info, tmp_path)
+            exif_gps = image_meta.get("gps_coords")
+            exif_info = image_meta.get("exif_info") or {
+                "resolution": None,
+                "camera": None,
+                "datetime": None,
+            }
             yield _sse_frame(
                 "stage",
                 {
                     "step": "exif",
                     "status": "done",
                     "ms": round((time.perf_counter() - t_exif) * 1000.0, 1),
+                    "scrubbed": bool(image_meta.get("exif_scrubbed")),
                 },
             )
 
@@ -1217,6 +1300,9 @@ async def predict_location_stream(
                 reasoning=reasoning,
                 true_lat=true_lat,
                 true_lon=true_lon,
+                exif_scrubbed=bool(image_meta.get("exif_scrubbed")),
+                privacy_warning=image_meta.get("privacy_warning"),
+                image_sha256=image_meta.get("sha256"),
             )
             yield _sse_frame("result", payload)
         except HTTPException as exc:
@@ -1275,15 +1361,37 @@ async def evaluate_dataset(
             status_code=400, detail="CSV must contain columns: image_path,lat,lon"
         )
 
+    def _resolve_eval_image_path(raw_value: str) -> Optional[Path]:
+        if not isinstance(raw_value, str):
+            return None
+        cleaned = raw_value.strip()
+        if not cleaned or "\x00" in cleaned or any(ord(ch) < 32 for ch in cleaned):
+            return None
+        candidate = Path(cleaned)
+        if ".." in candidate.parts:
+            return None
+        allowed_roots = (Path(__file__).parent.resolve(), Path.cwd().resolve())
+        try:
+            resolved = candidate.resolve(strict=False)
+        except (OSError, RuntimeError):
+            return None
+        if not any(resolved.is_relative_to(root) for root in allowed_roots):
+            return None
+        return resolved
+
     def _run_eval() -> dict:
         predictor = get_predictor(region)
         errors_km: List[float] = []
         rows_out: List[dict] = []
 
         for row in reader:
-            img_path = Path(str(row["image_path"]).strip())
+            raw_path = str(row["image_path"]).strip()
+            img_path = _resolve_eval_image_path(raw_path)
+            if img_path is None:
+                rows_out.append({"image_path": sanitize_error_detail(raw_path, "invalid"), "error": "invalid or disallowed path"})
+                continue
             if not img_path.exists():
-                rows_out.append({"image_path": str(img_path), "error": "file not found"})
+                rows_out.append({"image_path": sanitize_error_detail(raw_path, "missing"), "error": "file not found"})
                 continue
             try:
                 true_lat, true_lon = validate_optional_coords(

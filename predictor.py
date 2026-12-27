@@ -14,7 +14,75 @@ from geo_utils import INDIA_BOUNDS
 logger = logging.getLogger(__name__)
 
 DEFAULT_ONNX_PATH = Path(__file__).parent / "models" / "geoclip_vision_int8.onnx"
+MAX_SAFE_TOP_K = 10
+MAX_TOP_K = MAX_SAFE_TOP_K
+MAX_BATCH_SIZE = 8
+MAX_INFER_IMAGE_SIDE = int(os.getenv("MAX_INFER_IMAGE_SIDE", "1024"))
+MAX_INFER_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
+
 Prediction = Tuple[float, float, float]  # (lat, lon, probability)
+
+
+def validate_batch_size(batch_size: int) -> int:
+    """Validate batch size is an integer within 1..MAX_BATCH_SIZE."""
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+        raise ValueError(f"batch_size must be an integer, got {type(batch_size).__name__}")
+    if batch_size < 1 or batch_size > MAX_BATCH_SIZE:
+        raise ValueError(
+            f"batch_size must be between 1 and {MAX_BATCH_SIZE}, got {batch_size}"
+        )
+    return batch_size
+
+
+def clear_gpu_cache_safe() -> bool:
+    """Safely release cached CUDA memory when CUDA is available."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            return True
+    except Exception as exc:
+        logger.debug("clear_gpu_cache_safe skipped: %s", exc)
+    return False
+
+
+def safe_torch_load(path: str | Path, *, map_location: str = "cpu") -> Any:
+    """Load model weights safely, preferring safetensors and enforcing weights_only=True.
+
+    Never falls back to unsafe ``weights_only=False`` pickle deserialization.
+    Raises ``RuntimeError`` if the installed PyTorch build lacks ``weights_only=True``.
+    """
+    target = Path(path)
+    is_st = target.suffix.lower() == ".safetensors"
+    sibling_st = target.with_suffix(".safetensors")
+    st_path: Optional[Path] = target if is_st else (sibling_st if sibling_st.exists() else None)
+
+    if st_path is not None:
+        try:
+            from safetensors.torch import load_file
+        except ImportError as exc:
+            if is_st:
+                raise RuntimeError(
+                    "safetensors is required to load .safetensors model files."
+                ) from exc
+            logger.warning(
+                "Sibling safetensors found (%s) but safetensors is not installed; falling back to weights_only torch.load",
+                st_path,
+            )
+        else:
+            return load_file(str(st_path), device=str(map_location))
+
+    import torch
+
+    try:
+        return torch.load(str(target), map_location=map_location, weights_only=True)
+    except TypeError as exc:
+        if "weights_only" in str(exc):
+            raise RuntimeError(
+                "Installed PyTorch does not support weights_only=True; refusing unsafe pickle load."
+            ) from exc
+        raise
 
 
 def is_onnx_available() -> bool:
@@ -101,6 +169,9 @@ class LocationPredictor:
     Auto-selects CUDA FP16 when an NVIDIA GPU is available, and automatically
     uses an `onnxruntime.InferenceSession` (INT8) on CPU-only hosts when
     `models/geoclip_vision_int8.onnx` is present.
+
+    Hardens checkpoint loading by setting ``TORCH_FORCE_WEIGHTS_ONLY_LOAD=1``
+    before importing ``torch`` / ``geoclip``.
     """
 
     def __init__(
@@ -112,6 +183,13 @@ class LocationPredictor:
         self.region = region.lower().strip()
         if self.region not in ("india", "world"):
             raise ValueError(f"Unsupported region '{region}'. Choose 'india' or 'world'.")
+
+        # Defensive hardening against unsafe pickle deserialization inside third-party loaders.
+        os.environ.setdefault("TORCH_FORCE_WEIGHTS_ONLY_LOAD", "1")
+        logger.info(
+            "Model loading hardening active: TORCH_FORCE_WEIGHTS_ONLY_LOAD=%s",
+            os.environ.get("TORCH_FORCE_WEIGHTS_ONLY_LOAD"),
+        )
 
         self.onnx_model_path = Path(onnx_model_path) if onnx_model_path else DEFAULT_ONNX_PATH
         self.cuda_diagnostic = get_cuda_diagnostics(self.onnx_model_path)
@@ -227,46 +305,80 @@ class LocationPredictor:
     ) -> List[Prediction]:
         """Return top-k (lat, lon, probability) predictions for a single image."""
         import tempfile
+        import uuid
+        import warnings
         from PIL import Image, ImageOps
+
+        if isinstance(top_k, bool) or not isinstance(top_k, int):
+            raise ValueError(f"top_k must be an integer, got {type(top_k).__name__}")
+        clamped_top_k = max(1, min(top_k, MAX_TOP_K))
+        if clamped_top_k != top_k:
+            logger.warning("Clamped top_k from %s to %s (allowed 1..%s)", top_k, clamped_top_k, MAX_TOP_K)
 
         torch = self._torch
         temp_path: Optional[Path] = None
 
         try:
-            if isinstance(image, (str, Path)):
-                # Auto-rotate smartphone JPEGs using EXIF orientation tag
-                with Image.open(image) as img:
-                    oriented = ImageOps.exif_transpose(img).convert("RGB")
-                    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-                        temp_path = Path(tmp.name)
-                    oriented.save(temp_path, format="JPEG", quality=95)
-                image_path = str(temp_path)
-            elif isinstance(image, Image.Image):
-                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-                    temp_path = Path(tmp.name)
-                ImageOps.exif_transpose(image).convert("RGB").save(
-                    temp_path, format="JPEG", quality=95
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", Image.DecompressionBombWarning)
+                    if isinstance(image, (str, Path)):
+                        with Image.open(image) as img:
+                            width, height = img.size
+                            if width <= 0 or height <= 0:
+                                raise ValueError(f"Invalid image dimensions: {width}x{height}")
+                            if width * height > MAX_INFER_IMAGE_PIXELS:
+                                raise ValueError(
+                                    f"Image exceeds inference pixel limit ({width * height} > {MAX_INFER_IMAGE_PIXELS})"
+                                )
+                            oriented = ImageOps.exif_transpose(img).convert("RGB")
+                    elif isinstance(image, Image.Image):
+                        width, height = image.size
+                        if width <= 0 or height <= 0:
+                            raise ValueError(f"Invalid image dimensions: {width}x{height}")
+                        if width * height > MAX_INFER_IMAGE_PIXELS:
+                            raise ValueError(
+                                f"Image exceeds inference pixel limit ({width * height} > {MAX_INFER_IMAGE_PIXELS})"
+                            )
+                        oriented = ImageOps.exif_transpose(image).convert("RGB")
+                    else:
+                        raise TypeError("image must be a file path or PIL.Image.Image")
+            except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+                raise ValueError(f"Image rejected as decompression bomb: {exc}") from exc
+
+            if max(oriented.size) > MAX_INFER_IMAGE_SIDE:
+                oriented.thumbnail(
+                    (MAX_INFER_IMAGE_SIDE, MAX_INFER_IMAGE_SIDE),
+                    Image.Resampling.LANCZOS,
                 )
-                image_path = str(temp_path)
-            else:
-                raise TypeError("image must be a file path or PIL.Image.Image")
+
+            temp_path = Path(tempfile.gettempdir()) / f"geoclip_infer_{uuid.uuid4().hex}.jpg"
+            fd = os.open(str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as tmp:
+                oriented.save(tmp, format="JPEG", quality=95)
+            image_path = str(temp_path)
 
             if self._onnx_session is not None and self.device != "cuda":
                 try:
-                    return self._predict_with_onnx(image_path, top_k=top_k)
+                    return self._predict_with_onnx(image_path, top_k=clamped_top_k)
                 except Exception as exc:
                     logger.warning("ONNX INT8 inference failed, falling back to PyTorch CPU: %s", exc)
 
-            with torch.inference_mode():
-                if self.device == "cuda":
-                    with torch.amp.autocast("cuda", dtype=torch.float16):
+            try:
+                with torch.inference_mode():
+                    if self.device == "cuda":
+                        with torch.amp.autocast("cuda", dtype=torch.float16):
+                            top_pred_gps, top_pred_prob = self.model.predict(
+                                image_path, top_k=clamped_top_k
+                            )
+                    else:
                         top_pred_gps, top_pred_prob = self.model.predict(
-                            image_path, top_k=top_k
+                            image_path, top_k=clamped_top_k
                         )
-                else:
-                    top_pred_gps, top_pred_prob = self.model.predict(
-                        image_path, top_k=top_k
-                    )
+            except RuntimeError as exc:
+                logger.warning("Inference RuntimeError (%s); clearing GPU cache safely", exc)
+                clear_gpu_cache_safe()
+                raise
 
             results: List[Prediction] = []
             for gps, prob in zip(top_pred_gps, top_pred_prob):
