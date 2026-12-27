@@ -13,19 +13,13 @@ import {
   X,
 } from "lucide-react";
 import type { CctvFeed } from "@/types/osint";
+import { safeHttpUrl, sanitizeText } from "@/lib/security";
 
 interface CctvWallModalProps {
   cameras: CctvFeed[];
   onRemove: (camId: string) => void;
   onClear: () => void;
   onFlyTo: (cam: CctvFeed) => void;
-}
-
-function safeHttpUrl(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) return trimmed;
-  return null;
 }
 
 function synthCamId(cam: CctvFeed): string {
@@ -145,7 +139,14 @@ function CameraTile({
   const hasSnapshot = !isHls && !isMp4 && !isMjpeg && Boolean(previewUrl);
   const mjpegUrl = isMjpeg ? previewUrl || streamUrl : null;
   const nonce = hasSnapshot ? globalNonce + localNonce : localNonce;
-  const mapTargetUrl = `https://www.google.com/maps/@${cam.lat.toFixed(5)},${cam.lon.toFixed(5)},17z`;
+  const safeName = sanitizeText(cam.name, 140) || "Camera";
+  const safeCity = sanitizeText(cam.city, 80);
+  const safeCountry = sanitizeText(cam.country, 80);
+  const safeSource = sanitizeText(cam.source, 60) || "public";
+  const mapTargetUrl =
+    Number.isFinite(cam.lat) && Number.isFinite(cam.lon)
+      ? safeHttpUrl(`https://www.google.com/maps/@${cam.lat.toFixed(5)},${cam.lon.toFixed(5)},17z`)
+      : null;
 
   useEffect(() => {
     setFailed(false);
@@ -173,11 +174,11 @@ function CameraTile({
           </span>
           <div className="min-w-0">
             <div className="truncate font-mono text-[10px] font-semibold uppercase tracking-wide text-zinc-100">
-              {cam.name}
+              {safeName}
             </div>
             <div className="truncate font-mono text-[8.5px] uppercase tracking-wider text-zinc-400">
-              {cam.city || "Global"}
-              {cam.country ? `, ${cam.country}` : ""} · {cam.source || "public"}
+              {safeCity || "Global"}
+              {safeCountry ? `, ${safeCountry}` : ""} · {safeSource}
             </div>
           </div>
         </div>
@@ -200,15 +201,17 @@ function CameraTile({
           >
             <Navigation className="h-3 w-3" />
           </button>
-          <a
-            href={mapTargetUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Open target in Google Maps"
-            className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300"
-          >
-            <ExternalLink className="h-3 w-3" />
-          </a>
+          {mapTargetUrl && (
+            <a
+              href={mapTargetUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open target in Google Maps"
+              className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300"
+            >
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
           <button
             type="button"
             onClick={onRemove}
@@ -275,7 +278,7 @@ function CameraTile({
           <img
             key={`${cam.id}-${localNonce}`}
             src={mjpegUrl}
-            alt={cam.name}
+            alt={safeName}
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
             className="h-full w-full object-cover"
@@ -284,7 +287,7 @@ function CameraTile({
           <img
             key={`${cam.id}-${nonce}`}
             src={withCacheBust(previewUrl, nonce)}
-            alt={cam.name}
+            alt={safeName}
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}

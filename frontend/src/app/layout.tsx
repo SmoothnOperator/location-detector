@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Space_Grotesk } from "next/font/google";
+import { META_CONTENT_SECURITY_POLICY } from "@/lib/security";
 import "./globals.css";
 
 const spaceGrotesk = Space_Grotesk({
@@ -22,6 +23,13 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${spaceGrotesk.variable} dark`}>
+      <head>
+        <meta
+          httpEquiv="Content-Security-Policy"
+          content={META_CONTENT_SECURITY_POLICY}
+        />
+        <meta name="referrer" content="no-referrer" />
+      </head>
       <body className="bg-zinc-950 font-sans text-zinc-100 antialiased">
         {children}
       </body>

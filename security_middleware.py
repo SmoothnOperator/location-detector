@@ -105,10 +105,70 @@ DEFAULT_RATE_PROFILES: Dict[str, Tuple[int, float]] = {
     "default": (120, 60.0),
 }
 
+PERMISSIONS_POLICY: str = (
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+)
+
+HSTS_HEADER: str = "max-age=31536000; includeSubDomains; preload"
+
+# Note: 'unsafe-inline' is required for Next.js static-export hydration scripts
+# and Tailwind/MapLibre inline styles. `frame-src 'self'` and
+# `frame-ancestors 'self'` preserve the same-origin landing page iframe.
+HTTP_CONTENT_SECURITY_POLICY: str = "; ".join(
+    (
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.cdnfonts.com",
+        "font-src 'self' data: https://fonts.gstatic.com https://fonts.cdnfonts.com",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' data: blob: https:",
+        "worker-src 'self' blob:",
+        "child-src 'self' blob:",
+        "frame-src 'self'",
+        "frame-ancestors 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "connect-src 'self' "
+        "http://127.0.0.1:8000 http://localhost:8000 "
+        "https://smoothnoperator.github.io "
+        "https://location-detector-api.onrender.com "
+        "https://*.arcgisonline.com "
+        "https://tiles.openfreemap.org "
+        "https://*.rainviewer.com "
+        "https://raw.githubusercontent.com "
+        "https://api.data.gov.sg "
+        "https://api.open-meteo.com "
+        "https://api.tfl.gov.uk "
+        "https://api.wheretheiss.at "
+        "https://api.worldbank.org "
+        "https://cctv.austinmobility.io "
+        "https://cwwp2.dot.ca.gov "
+        "https://data.austintexas.gov "
+        "https://data.calgary.ca "
+        "https://data.gov.hk "
+        "https://data.gov.sg "
+        "https://earthquake.usgs.gov "
+        "https://eonet.gsfc.nasa.gov "
+        "https://flagcdn.com "
+        "https://liikennetilanne.fintraffic.fi "
+        "https://nominatim.openstreetmap.org "
+        "https://opensky-network.org "
+        "https://static.data.gov.hk "
+        "https://tfl.gov.uk "
+        "https://tie.digitraffic.fi "
+        "https://traffic.ottawa.ca "
+        "https://trafficcam.calgary.ca "
+        "https://weathercam.digitraffic.fi",
+    )
+)
+
 SECURITY_HEADERS: Dict[str, str] = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": PERMISSIONS_POLICY,
+    "Content-Security-Policy": HTTP_CONTENT_SECURITY_POLICY,
 }
 
 ALLOWED_LAYER_NAMES: FrozenSet[str] = frozenset(
@@ -1168,7 +1228,15 @@ def sanitize_error_detail(
 
 
 class SecurityHeadersMiddleware:
-    """Pure ASGI middleware attaching `X-Request-ID` and hardened security headers."""
+    """Pure ASGI middleware attaching `X-Request-ID` and hardened security headers.
+
+    - `/api/*` JSON routes receive `X-Frame-Options: DENY`.
+    - Non-`/api/*` HTML/static routes receive `X-Frame-Options: SAMEORIGIN` so the
+      same-origin landing page iframe (`./home/index.html` and `../?dashboard=1`)
+      keeps working, paired with CSP `frame-ancestors 'self'`.
+    - `Strict-Transport-Security` is emitted ONLY when `ENV=production` so local
+      HTTP development is never broken.
+    """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -1181,12 +1249,21 @@ class SecurityHeadersMiddleware:
         request_id = uuid.uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
 
+        raw_path = (scope.get("path") or "").rstrip("/").lower()
+        is_api = raw_path == "/api" or raw_path.startswith("/api/")
+        frame_options = b"DENY" if is_api else b"SAMEORIGIN"
+
         extra_headers: List[Tuple[bytes, bytes]] = [
             (b"x-request-id", request_id.encode("ascii")),
             (b"x-content-type-options", b"nosniff"),
-            (b"x-frame-options", b"DENY"),
+            (b"x-frame-options", frame_options),
             (b"referrer-policy", b"no-referrer"),
+            (b"permissions-policy", PERMISSIONS_POLICY.encode("ascii")),
+            (b"content-security-policy", HTTP_CONTENT_SECURITY_POLICY.encode("ascii")),
         ]
+        if os.getenv("ENV", "").strip().lower() == "production":
+            extra_headers.append((b"strict-transport-security", HSTS_HEADER.encode("ascii")))
+
         extra_keys = {k for k, _ in extra_headers}
 
         async def send_wrapper(message: Message) -> None:
@@ -1575,6 +1652,9 @@ __all__ = [
     "DEFAULT_BODY_LIMITS",
     "DEFAULT_RATE_PROFILES",
     "DEV_EXTRA_ORIGINS",
+    "HSTS_HEADER",
+    "HTTP_CONTENT_SECURITY_POLICY",
+    "PERMISSIONS_POLICY",
     "PROD_DEFAULT_ORIGINS",
     "SECURITY_HEADERS",
     "AssistantRequest",

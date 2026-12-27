@@ -136,6 +136,8 @@ export default function LandingGate() {
           src={homeSrc}
           title="GEO DETECTOR — Explore the Planet Like Never Before"
           allow="autoplay"
+          sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-downloads"
+          referrerPolicy="no-referrer"
           style={{
             position: "fixed",
             inset: 0,

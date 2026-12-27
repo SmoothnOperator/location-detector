@@ -59,6 +59,15 @@ import {
   searchPlaceLive,
   setApiBase,
 } from "@/lib/liveFeeds";
+import {
+  isValidHistoryEntry,
+  parseSafeGlobeParams,
+  safeHttpUrl,
+  safeReadStorageJson,
+  safeWriteStorageJson,
+  sanitizeHistoryArray,
+  validateApiBaseUrl,
+} from "@/lib/security";
 import type {
   ActiveLayersMap,
   ActualPoint,
@@ -116,6 +125,16 @@ function formatCompact(n?: number | null): string {
 }
 
 const HISTORY_KEY = "geo_detector_history_v1";
+
+function isValidHistoryArray(v: unknown): v is HistoryEntry[] {
+  return Array.isArray(v) && v.every(isValidHistoryEntry);
+}
+
+function safePreviewUrl(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw.startsWith("blob:")) return raw;
+  return safeHttpUrl(raw);
+}
 
 const VALID_URL_LAYERS: LayerKey[] = [
   "flights",
@@ -343,13 +362,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [copiedRank, setCopiedRank] = useState<number | null>(null);
   const [selectedRank, setSelectedRank] = useState<number | null>(null);
 
-  const [history, setHistory] = useState<HistoryEntry[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-    } catch {
-      return [];
-    }
-  });
+  const [history, setHistory] = useState<HistoryEntry[]>(() =>
+    sanitizeHistoryArray(
+      safeReadStorageJson(HISTORY_KEY, isValidHistoryArray, []),
+      12
+    )
+  );
   const [logs, setLogs] = useState<string[]>([
     "GeoDetector Next.js + MapLibre workspace initialized",
     "OSIRIS global coordinate grid ready",
@@ -380,36 +398,28 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
   // Read shareable URL params (?lat=&lng=&z=&layers=) on load
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const lat = Number(params.get("lat"));
-    const lng = Number(params.get("lng"));
-    const z = Number(params.get("z"));
-    const layersParam = params.get("layers");
-    const modeParam = params.get("mode");
-    if (modeParam === "2d" || modeParam === "3d") {
-      setMapMode(modeParam);
+    const safeParams = parseSafeGlobeParams(
+      window.location.search,
+      VALID_URL_LAYERS
+    );
+    if (safeParams.mode) {
+      setMapMode(safeParams.mode);
     }
-    const themeParam = params.get("theme");
-    if (
-      themeParam === "obsidian" ||
-      themeParam === "earth" ||
-      themeParam === "tactical" ||
-      themeParam === "thermal"
-    ) {
-      handleSelectTheme(themeParam);
+    if (safeParams.theme) {
+      handleSelectTheme(safeParams.theme);
     }
 
     if (
-      params.has("lat") &&
-      params.has("lng") &&
-      Number.isFinite(lat) &&
-      Number.isFinite(lng)
+      safeParams.hasCoords &&
+      safeParams.lat !== null &&
+      safeParams.lng !== null
     ) {
+      const { lat, lng, z } = safeParams;
       setShowIntro(false);
       setFlyTarget({
         lat,
         lng,
-        altitude: Number.isFinite(z) && z > 0 ? z : 0.48,
+        altitude: z !== null ? z : 0.48,
         ts: Date.now(),
       });
       setActual({ lat, lon: lng, source: "shared-link" });
@@ -418,11 +428,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         .catch(() => {});
     }
 
-    if (layersParam !== null) {
-      const requested = layersParam
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s): s is LayerKey => VALID_URL_LAYERS.includes(s as LayerKey));
+    if (safeParams.layers !== null) {
+      const requested = [...safeParams.layers];
       if (requested.includes("cctv_previews") && !requested.includes("cctv")) {
         requested.push("cctv");
       }
@@ -912,18 +919,27 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   }, [activeTab, layerData.live_news.length, liveNewsLoading, loadLiveNews]);
 
   const testAndSaveApiBase = async () => {
-    const cleaned = apiUrlInput.trim().replace(/\/+$/, "");
-    setApiBase(cleaned);
+    const raw = apiUrlInput.trim();
+    const cleaned = validateApiBaseUrl(raw);
+    if (raw && !cleaned) {
+      setApiTestStatus(
+        "Invalid backend URL — use https:// (or http://localhost for local dev) without credentials."
+      );
+      pushLog("Rejected invalid backend URL in Settings");
+      return;
+    }
+    const saved = setApiBase(cleaned);
+    setApiUrlInput(saved);
     setApiTestStatus("Testing...");
     try {
-      const res = await fetch(`${cleaned}/api/health`);
+      const res = await fetch(`${saved}/api/health`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const dev = String(data.device || "cpu").toUpperCase();
       setDevice(dev);
       setGpuName(data.gpu_name ? String(data.gpu_name).replace("NVIDIA GeForce ", "") : "");
       setApiTestStatus(`Connected (${dev})`);
-      pushLog(`Backend connected: ${cleaned || "local"} (${dev})`);
+      pushLog(`Backend connected: ${saved || "local"} (${dev})`);
     } catch {
       setApiTestStatus("Unreachable — using 24/7 live web feeds");
     }
@@ -959,8 +975,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         ts: new Date().toLocaleTimeString(),
       };
       setHistory((prev) => {
-        const nextHistory = [entry, ...prev].slice(0, 12);
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(nextHistory));
+        const nextHistory = sanitizeHistoryArray([entry, ...prev], 12);
+        safeWriteStorageJson(HISTORY_KEY, nextHistory);
         return nextHistory;
       });
     }
@@ -1775,8 +1791,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                       Uploaded Photo
                     </div>
                     <div className="flex h-72 items-center justify-center bg-zinc-950">
-                      {previewUrl ? (
-                        <img src={previewUrl} alt="Uploaded target" className="h-full w-full object-contain" />
+                      {safePreviewUrl(previewUrl) ? (
+                        <img
+                          src={safePreviewUrl(previewUrl)!}
+                          alt="Uploaded target"
+                          className="h-full w-full object-contain"
+                        />
                       ) : (
                         <span className="text-xs text-zinc-500">No photo loaded</span>
                       )}
@@ -1794,23 +1814,37 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                       )}
                     </div>
                     <div className="flex h-72 items-center justify-center bg-zinc-950">
-                      {verifyLoading && !verifyData?.esri_tile?.url ? (
-                        <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
-                      ) : verifyMode === "mapillary" && verifyData?.mapillary_images?.[verifyIdx] ? (
-                        <img
-                          src={verifyData.mapillary_images[verifyIdx].thumb_1024_url}
-                          alt="Mapillary street view"
-                          className="h-full w-full object-cover"
-                        />
-                      ) : verifyData?.esri_tile?.url ? (
-                        <img
-                          src={verifyData.esri_tile.url}
-                          alt="Esri World Imagery satellite crop"
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <span className="text-xs text-zinc-500">No imagery available</span>
-                      )}
+                      {(() => {
+                        const mapillaryUrl =
+                          verifyMode === "mapillary" && verifyData?.mapillary_images?.[verifyIdx]
+                            ? safeHttpUrl(verifyData.mapillary_images[verifyIdx].thumb_1024_url)
+                            : null;
+                        const esriUrl = verifyData?.esri_tile?.url
+                          ? safeHttpUrl(verifyData.esri_tile.url)
+                          : null;
+                        if (verifyLoading && !esriUrl) {
+                          return <Loader2 className="h-5 w-5 animate-spin text-sky-400" />;
+                        }
+                        if (mapillaryUrl) {
+                          return (
+                            <img
+                              src={mapillaryUrl}
+                              alt="Mapillary street view"
+                              className="h-full w-full object-cover"
+                            />
+                          );
+                        }
+                        if (esriUrl) {
+                          return (
+                            <img
+                              src={esriUrl}
+                              alt="Esri World Imagery satellite crop"
+                              className="h-full w-full object-cover"
+                            />
+                          );
+                        }
+                        return <span className="text-xs text-zinc-500">No imagery available</span>;
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -2034,13 +2068,13 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                           className="hidden"
                           onChange={(e) => onFileSelected(e.target.files?.[0])}
                         />
-                        {previewUrl ? (
+                        {safePreviewUrl(previewUrl) ? (
                           <div className="relative h-40 w-full overflow-hidden">
                             <motion.img
                               initial={{ scale: 1.05, opacity: 0 }}
                               animate={{ scale: 1, opacity: 1 }}
                               transition={{ duration: 0.3 }}
-                              src={previewUrl}
+                              src={safePreviewUrl(previewUrl)!}
                               alt="Target preview"
                               className="h-full w-full object-cover"
                             />
@@ -2090,10 +2124,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                           type="url"
                           value={imageUrl}
                           onChange={(e) => {
-                            setImageUrl(e.target.value);
-                            if (e.target.value.trim()) {
+                            const val = e.target.value;
+                            setImageUrl(val);
+                            const trimmed = val.trim();
+                            if (trimmed) {
                               setFile(null);
-                              setPreviewUrl(e.target.value.trim());
+                              setPreviewUrl(safeHttpUrl(trimmed));
+                            } else {
+                              setPreviewUrl(null);
                             }
                           }}
                           placeholder="Or paste an image URL"
@@ -2335,15 +2373,21 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                                           <Copy className="h-3.5 w-3.5" />
                                         )}
                                       </button>
-                                      <a
-                                        href={p.google_maps_url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-                                      >
-                                        <ExternalLink className="h-3.5 w-3.5" />
-                                      </a>
+                                      {(() => {
+                                        const mapsHref = safeHttpUrl(p.google_maps_url);
+                                        if (!mapsHref) return null;
+                                        return (
+                                          <a
+                                            href={mapsHref}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                                          >
+                                            <ExternalLink className="h-3.5 w-3.5" />
+                                          </a>
+                                        );
+                                      })()}
                                     </div>
                                   </div>
                                   <div className="mt-2 flex items-center gap-2">
@@ -2465,18 +2509,32 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                             )}
                             <div className="grid grid-cols-2 gap-1.5 pt-2">
                               <a
-                                href={`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${pointIntel.lat},${pointIntel.lon}`}
+                                href={
+                                  safeHttpUrl(
+                                    `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(
+                                      String(pointIntel.lat)
+                                    )},${encodeURIComponent(String(pointIntel.lon))}`
+                                  ) || undefined
+                                }
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-sky-500/50 hover:text-sky-300"
                               >
                                 <ExternalLink className="h-3 w-3" />
                                 Street View
                               </a>
                               <a
-                                href={`https://earth.google.com/web/@${pointIntel.lat},${pointIntel.lon},1200a,4000d,35y,0h,0t,0r`}
+                                href={
+                                  safeHttpUrl(
+                                    `https://earth.google.com/web/@${encodeURIComponent(
+                                      String(pointIntel.lat)
+                                    )},${encodeURIComponent(
+                                      String(pointIntel.lon)
+                                    )},1200a,4000d,35y,0h,0t,0r`
+                                  ) || undefined
+                                }
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="flex items-center justify-center gap-1 rounded border border-zinc-800 bg-zinc-950/80 py-1 text-[10px] text-zinc-200 transition hover:border-sky-500/50 hover:text-sky-300"
                               >
                                 <Globe className="h-3 w-3" />
@@ -2544,9 +2602,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                               <div className="space-y-2.5">
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="flex min-w-0 items-center gap-2.5">
-                                    {countryIntel.flag_url ? (
+                                    {safeHttpUrl(countryIntel.flag_url) ? (
                                       <img
-                                        src={countryIntel.flag_url}
+                                        src={safeHttpUrl(countryIntel.flag_url)!}
                                         alt={countryIntel.name}
                                         className="h-6 w-9 shrink-0 rounded border border-zinc-700 object-cover"
                                       />
@@ -2920,17 +2978,21 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                                 <div className="text-xs font-medium leading-snug text-zinc-100">
                                   {item.title}
                                 </div>
-                                {item.link && (
-                                  <a
-                                    href={item.link}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-                                  >
-                                    <ExternalLink className="h-3 w-3" />
-                                  </a>
-                                )}
+                                {(() => {
+                                  const safeLink = safeHttpUrl(item.link);
+                                  if (!safeLink) return null;
+                                  return (
+                                    <a
+                                      href={safeLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  );
+                                })()}
                               </div>
                               {item.summary && (
                                 <div className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-zinc-400">
@@ -2972,7 +3034,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                             type="button"
                             onClick={() => {
                               setHistory([]);
-                              localStorage.removeItem(HISTORY_KEY);
+                              try {
+                                localStorage.removeItem(HISTORY_KEY);
+                              } catch {
+                                // Ignore storage errors
+                              }
                               pushLog("Cleared scan history");
                             }}
                             className="text-[11px] text-zinc-500 hover:text-rose-400"

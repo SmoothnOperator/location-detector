@@ -4,6 +4,7 @@
  * directly to CORS-enabled public APIs when hosted statically on GitHub Pages.
  */
 
+import { safeHttpUrl, sanitizeText, validateApiBaseUrl } from "@/lib/security";
 import type {
   CableItem,
   CapitalItem,
@@ -240,18 +241,18 @@ export async function fetchGlobalCctvLive(
           if (!Array.isArray(r) || r.length < 8) continue;
           const lat = Number(r[2]);
           const lon = Number(r[3]);
-          const img = typeof r[4] === "string" ? r[4] : null;
+          const img = safeHttpUrl(r[4]);
           if (!Number.isFinite(lat) || !Number.isFinite(lon) || !img) continue;
           out.push({
-            id: String(r[0]),
-            name: String(r[1] || "Live Cam"),
+            id: sanitizeText(r[0], 120),
+            name: sanitizeText(r[1] || "Live Cam", 140),
             lat,
             lon,
             url: img,
             preview_url: img,
-            city: String(r[5] || ""),
-            country: String(r[6] || ""),
-            source: String(r[7] || "Open Gov"),
+            city: sanitizeText(r[5] || "", 80),
+            country: sanitizeText(r[6] || "", 20),
+            source: sanitizeText(r[7] || "Open Gov", 80),
             media_type: r[8] === "mp4" || r[8] === "hls" || r[8] === "mjpeg" ? r[8] : "jpg",
           });
         }
@@ -274,8 +275,8 @@ export async function fetchGlobalCctvLive(
           const coords = f?.geometry?.coordinates;
           if (!p || !Array.isArray(coords) || coords.length < 2) continue;
           if (!VERIFIED_LES_FAMILIES.has(String(p.source_family || ""))) continue;
-          const url = typeof p.url === "string" ? p.url.trim() : "";
-          if (!(url.startsWith("https://") || url.startsWith("http://"))) continue;
+          const url = safeHttpUrl(p.url);
+          if (!url) continue;
           const lon = Number(coords[0]);
           const lat = Number(coords[1]);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
@@ -289,17 +290,17 @@ export async function fetchGlobalCctvLive(
                   ? "mjpeg"
                   : "link";
           out.push({
-            id: `les-${p.source_family}-${i}`,
-            name: String(p.name || p.display_name || "Live Stream").slice(0, 90),
-            city: String(p.display_name || p.country_code || ""),
-            country: String(p.country_code || ""),
+            id: `les-${sanitizeText(p.source_family || "cam", 40)}-${i}`,
+            name: sanitizeText(p.name || p.display_name || "Live Stream", 90),
+            city: sanitizeText(p.display_name || p.country_code || "", 80),
+            country: sanitizeText(p.country_code || "", 20),
             lat,
             lon,
             url,
             stream_url: url,
             preview_url: media_type === "mjpeg" ? url : null,
             media_type,
-            source: String(p.attribution || p.source_family || "LES CC-BY-4.0"),
+            source: sanitizeText(p.attribution || p.source_family || "LES CC-BY-4.0", 80),
           });
         }
         ingestBatch(out);
@@ -319,11 +320,11 @@ export async function fetchGlobalCctvLive(
           for (const p of item?.additionalProperties || []) {
             if (p?.key && typeof p.value === "string") props[p.key] = p.value;
           }
-          const img = props.imageUrl || null;
-          const vid = props.videoUrl || null;
+          const img = safeHttpUrl(props.imageUrl);
+          const vid = safeHttpUrl(props.videoUrl);
           out.push({
-            id: `tfl-${item.id}`,
-            name: String(item.commonName || "TfL JamCam"),
+            id: `tfl-${sanitizeText(item.id, 80)}`,
+            name: sanitizeText(item.commonName || "TfL JamCam", 120),
             city: "London",
             country: "UK",
             region: "uk-london",
@@ -361,12 +362,12 @@ export async function fetchGlobalCctvLive(
             const lat = Number(c?.location?.latitude);
             const lon = Number(c?.location?.longitude);
             if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) continue;
-            const img = c?.imageData?.static?.currentImageURL || null;
-            const stream = c?.imageData?.streamingVideoURL || null;
+            const img = safeHttpUrl(c?.imageData?.static?.currentImageURL);
+            const stream = safeHttpUrl(c?.imageData?.streamingVideoURL);
             out.push({
-              id: `ct-${dist}-${c.index || i}`,
-              name: String(c?.location?.locationName || label),
-              city: String(c?.location?.nearbyPlace || city),
+              id: `ct-${dist}-${sanitizeText(c.index || i, 40)}`,
+              name: sanitizeText(c?.location?.locationName || label, 120),
+              city: sanitizeText(c?.location?.nearbyPlace || city, 80),
               country: "US",
               region: `us-ca-${dist}`,
               lat,
@@ -394,10 +395,10 @@ export async function fetchGlobalCctvLive(
           const lon = Number(coords[0]);
           const lat = Number(coords[1]);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-          const img = r?.screenshot_address || null;
+          const img = safeHttpUrl(r?.screenshot_address);
           out.push({
-            id: `austin-${r.camera_id || r.id}`,
-            name: String(r.location_name || "Austin DOT Cam").trim(),
+            id: `austin-${sanitizeText(r.camera_id || r.id, 60)}`,
+            name: sanitizeText(r.location_name || "Austin DOT Cam", 120),
             city: "Austin",
             country: "US",
             region: "us-tx",
@@ -424,10 +425,11 @@ export async function fetchGlobalCctvLive(
           const lon = Number(c?.longitude);
           const num = c?.camera_number ?? c?.id;
           if (!Number.isFinite(lat) || !Number.isFinite(lon) || num == null) continue;
-          const img = `https://traffic.ottawa.ca/map/camera?id=${encodeURIComponent(String(num))}`;
+          const img = safeHttpUrl(`https://traffic.ottawa.ca/map/camera?id=${encodeURIComponent(String(num))}`);
+          if (!img) continue;
           out.push({
-            id: `ottawa-${num}`,
-            name: String(c?.name || `Ottawa Cam ${num}`),
+            id: `ottawa-${sanitizeText(num, 40)}`,
+            name: sanitizeText(c?.name || `Ottawa Cam ${num}`, 120),
             city: "Ottawa",
             country: "CA",
             region: "ca-on",
@@ -455,10 +457,10 @@ export async function fetchGlobalCctvLive(
           const lon = Number(coords[0]);
           const lat = Number(coords[1]);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-          const img = r?.camera_url?.url || null;
+          const img = safeHttpUrl(r?.camera_url?.url);
           out.push({
             id: `calgary-${i}`,
-            name: String(r.camera_location || "Calgary Traffic Cam"),
+            name: sanitizeText(r.camera_location || "Calgary Traffic Cam", 120),
             city: "Calgary",
             country: "CA",
             region: "ca-ab",
@@ -491,11 +493,11 @@ export async function fetchGlobalCctvLive(
             (p: any) => p?.id && p?.inCollection !== false
           );
           const img = preset?.id
-            ? `https://weathercam.digitraffic.fi/${preset.id}.jpg`
+            ? safeHttpUrl(`https://weathercam.digitraffic.fi/${encodeURIComponent(String(preset.id))}.jpg`)
             : null;
           out.push({
-            id: `fi-${f.id || f?.properties?.id}`,
-            name: String(f?.properties?.name || "Finland WeatherCam").replace(/_/g, " "),
+            id: `fi-${sanitizeText(f.id || f?.properties?.id, 60)}`,
+            name: sanitizeText(String(f?.properties?.name || "Finland WeatherCam").replace(/_/g, " "), 120),
             city: "Finland",
             country: "FI",
             region: "eu-fi",
@@ -521,10 +523,10 @@ export async function fetchGlobalCctvLive(
           const lat = Number(c?.location?.latitude);
           const lon = Number(c?.location?.longitude);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-          const img = c?.image || null;
+          const img = safeHttpUrl(c?.image);
           out.push({
-            id: `sg-${c.camera_id}`,
-            name: `Singapore Cam ${c.camera_id}`,
+            id: `sg-${sanitizeText(c.camera_id, 40)}`,
+            name: sanitizeText(`Singapore Cam ${c.camera_id}`, 100),
             city: "Singapore",
             country: "SG",
             region: "asia-sg",
@@ -558,12 +560,12 @@ export async function fetchGlobalCctvLive(
           const key = node.querySelector("key")?.textContent?.trim();
           const lat = Number(node.querySelector("latitude")?.textContent);
           const lon = Number(node.querySelector("longitude")?.textContent);
-          const img = node.querySelector("url")?.textContent?.trim() || null;
+          const img = safeHttpUrl(node.querySelector("url")?.textContent?.trim());
           if (!key || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
           out.push({
-            id: `hk-${key}`,
-            name: node.querySelector("description")?.textContent?.trim() || `HK Cam ${key}`,
-            city: node.querySelector("district")?.textContent?.trim() || "Hong Kong",
+            id: `hk-${sanitizeText(key, 60)}`,
+            name: sanitizeText(node.querySelector("description")?.textContent?.trim() || `HK Cam ${key}`, 120),
+            city: sanitizeText(node.querySelector("district")?.textContent?.trim() || "Hong Kong", 80),
             country: "HK",
             region: "asia-hk",
             lat,
@@ -650,18 +652,95 @@ function approxOrbit(
 
 export function getApiBase(): string {
   if (typeof window === "undefined") return "";
-  const saved = localStorage.getItem("geodetector_api_base");
-  return (saved || process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/+$/, "");
+  try {
+    const saved = localStorage.getItem("geodetector_api_base");
+    return validateApiBaseUrl(saved || process.env.NEXT_PUBLIC_API_BASE || "");
+  } catch {
+    return validateApiBaseUrl(process.env.NEXT_PUBLIC_API_BASE || "");
+  }
 }
 
-export function setApiBase(url: string): void {
-  if (typeof window === "undefined") return;
-  const cleaned = url.trim().replace(/\/+$/, "");
-  if (cleaned) {
-    localStorage.setItem("geodetector_api_base", cleaned);
-  } else {
-    localStorage.removeItem("geodetector_api_base");
+export function setApiBase(url: string): string {
+  if (typeof window === "undefined") return "";
+  const cleaned = validateApiBaseUrl(url);
+  try {
+    if (cleaned) {
+      localStorage.setItem("geodetector_api_base", cleaned);
+    } else {
+      localStorage.removeItem("geodetector_api_base");
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
   }
+  return cleaned;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function sanitizeLayerItems(layerId: LayerKey | "live_news", items: any[]): any[] {
+  if (!Array.isArray(items)) return [];
+  if (layerId === "live_news") {
+    return items.map((it) => ({
+      ...it,
+      title: sanitizeText(it?.title || "Global event", 240),
+      summary: sanitizeText(it?.summary || "", 400),
+      source: sanitizeText(it?.source || "news", 80),
+      location: sanitizeText(it?.location || "", 120),
+      published: sanitizeText(it?.published || "", 80),
+      link: safeHttpUrl(it?.link) || "",
+    }));
+  }
+  if (layerId === "news") {
+    return items.map((it) => ({
+      ...it,
+      name: sanitizeText(it?.name || it?.title || "Event", 220),
+      source: sanitizeText(it?.source || "gdelt", 80),
+    }));
+  }
+  if (layerId === "earthquakes") {
+    return items.map((it) => ({
+      ...it,
+      place: sanitizeText(it?.place || "Unknown", 200),
+    }));
+  }
+  if (layerId === "wildfires") {
+    return items.map((it) => ({
+      ...it,
+      title: sanitizeText(it?.title || "Natural event", 200),
+      category: sanitizeText(it?.category || "Event", 80),
+    }));
+  }
+  if (layerId === "cctv") {
+    return items.map((it) => {
+      const url = safeHttpUrl(it?.url);
+      const preview_url = safeHttpUrl(it?.preview_url);
+      const stream_url = safeHttpUrl(it?.stream_url);
+      return {
+        ...it,
+        name: sanitizeText(it?.name || "Live Cam", 140),
+        city: sanitizeText(it?.city || "", 80),
+        country: sanitizeText(it?.country || "", 20),
+        source: sanitizeText(it?.source || "public", 80),
+        url: url || preview_url || stream_url || "",
+        preview_url,
+        stream_url,
+      };
+    });
+  }
+  if (layerId === "flights") {
+    return items.map((it) => ({
+      ...it,
+      callsign: sanitizeText(it?.callsign || "FLIGHT", 40),
+      country: sanitizeText(it?.country || "", 80),
+    }));
+  }
+  if (layerId === "satellites") {
+    return items.map((it) => ({
+      ...it,
+      name: sanitizeText(it?.name || "SAT", 80),
+      source: sanitizeText(it?.source || "orbital", 60),
+    }));
+  }
+  return items;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -757,7 +836,7 @@ export async function fetchLayerLive(
       const data = await fetchJsonSafe(`${base}/api/layers/${layerId}${bboxQuery}`, 4500);
       if (data && Array.isArray(data.items) && (data.items.length > 0 || bboxQuery)) {
         return {
-          items: data.items,
+          items: sanitizeLayerItems(layerId, data.items),
           source: bboxQuery ? "backend-bbox" : "backend",
           aisConfigured: Boolean(data.ais_configured),
         };
@@ -777,7 +856,10 @@ export async function fetchLayerLive(
       try {
         const data = await fetchJsonSafe(`${base}/api/layers/cctv${bboxQuery}`, 4500);
         if (data && Array.isArray(data.items) && data.items.length > 100) {
-          return { items: data.items, source: bboxQuery ? "backend-bbox" : "backend" };
+          return {
+            items: sanitizeLayerItems("cctv", data.items),
+            source: bboxQuery ? "backend-bbox" : "backend",
+          };
         }
       } catch {
         // Fall through to direct browser global CCTV networks
@@ -794,8 +876,8 @@ export async function fetchLayerLive(
       .map((c) => ({
         iso2: String(c.cca2).toUpperCase(),
         iso3: String(c.cca3 || "").toUpperCase(),
-        name: String(c.name.common),
-        capital: Array.isArray(c.capital) && c.capital[0] ? String(c.capital[0]) : "",
+        name: sanitizeText(c.name.common, 100),
+        capital: Array.isArray(c.capital) && c.capital[0] ? sanitizeText(c.capital[0], 100) : "",
         lat: Number(c.latlng[0]),
         lon: Number(c.latlng[1]),
         population: pops[String(c.cca3 || "").toUpperCase()] ?? null,
@@ -839,13 +921,13 @@ export async function fetchLayerLive(
     );
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const items: LiveNewsItem[] = (raw.features || []).slice(0, 20).map((f: any) => ({
-      id: f.id,
-      title: f.properties?.title || f.properties?.place || "Significant global event",
-      summary: `Magnitude ${f.properties?.mag ?? "?"} event reported via USGS.`,
-      link: f.properties?.url || "",
-      published: f.properties?.time ? new Date(f.properties.time).toUTCString() : "",
+      id: sanitizeText(f.id, 80),
+      title: sanitizeText(f.properties?.title || f.properties?.place || "Significant global event", 240),
+      summary: sanitizeText(`Magnitude ${f.properties?.mag ?? "?"} event reported via USGS.`, 400),
+      link: safeHttpUrl(f.properties?.url) || "",
+      published: f.properties?.time ? sanitizeText(new Date(f.properties.time).toUTCString(), 80) : "",
       source: "usgs-significant",
-      location: f.properties?.place || "Global",
+      location: sanitizeText(f.properties?.place || "Global", 120),
       lat: Number(f.geometry.coordinates[1]),
       lon: Number(f.geometry.coordinates[0]),
       geocoded: true,
@@ -859,11 +941,11 @@ export async function fetchLayerLive(
     );
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const items: EarthquakeItem[] = (raw.features || []).slice(0, 50).map((f: any) => ({
-      id: f.id,
+      id: sanitizeText(f.id, 80),
       lat: Number(f.geometry.coordinates[1]),
       lon: Number(f.geometry.coordinates[0]),
       mag: f.properties?.mag,
-      place: f.properties?.place || "Unknown",
+      place: sanitizeText(f.properties?.place || "Unknown", 200),
     }));
     return { items, source: "usgs-direct" };
   }
@@ -874,7 +956,7 @@ export async function fetchLayerLive(
     );
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const items: NewsIncidentItem[] = (raw.features || []).slice(0, 30).map((f: any) => ({
-      name: f.properties?.title || f.properties?.place || "Significant event",
+      name: sanitizeText(f.properties?.title || f.properties?.place || "Significant event", 220),
       count: f.properties?.felt || 1,
       lat: Number(f.geometry.coordinates[1]),
       lon: Number(f.geometry.coordinates[0]),
@@ -892,9 +974,9 @@ export async function fetchLayerLive(
       const latest = ev.geometry?.[ev.geometry.length - 1];
       if (latest?.type === "Point" && latest.coordinates?.length >= 2) {
         items.push({
-          id: ev.id,
-          title: ev.title || "Natural event",
-          category: ev.categories?.[0]?.title || "Event",
+          id: sanitizeText(ev.id, 80),
+          title: sanitizeText(ev.title || "Natural event", 200),
+          category: sanitizeText(ev.categories?.[0]?.title || "Event", 80),
           lon: Number(latest.coordinates[0]),
           lat: Number(latest.coordinates[1]),
         });
@@ -934,9 +1016,9 @@ export async function fetchLayerLive(
       .filter((_: unknown, i: number) => i % step === 0)
       .slice(0, limit)
       .map((s: any[]) => ({
-        id: s[0],
-        callsign: String(s[1] || s[0] || "FLIGHT").trim(),
-        country: s[2] || "",
+        id: sanitizeText(s[0], 40),
+        callsign: sanitizeText(s[1] || s[0] || "FLIGHT", 40),
+        country: sanitizeText(s[2] || "", 80),
         lon: Number(s[5]),
         lat: Number(s[6]),
         altitude_m: Math.round(Number(s[7] || 0)),
@@ -962,8 +1044,8 @@ export async function fetchLayerLive(
           .filter((_, i) => i % step === 0)
           .map((pt) => [pt[1], pt[0]]);
         items.push({
-          id: feat.properties?.id || feat.properties?.name,
-          name: feat.properties?.name || "Submarine Cable",
+          id: sanitizeText(feat.properties?.id || feat.properties?.name, 80),
+          name: sanitizeText(feat.properties?.name || "Submarine Cable", 120),
           color: feat.properties?.color || "#38bdf8",
           coords,
         });
@@ -1214,7 +1296,7 @@ export async function fetchRainRadarFrames(): Promise<{
   frames: RainFrame[];
 }> {
   const data = await fetchJsonSafe("https://api.rainviewer.com/public/weather-maps.json", 8000);
-  const host = data?.host || "https://tilecache.rainviewer.com";
+  const host = safeHttpUrl(data?.host)?.replace(/\/+$/, "") || "https://tilecache.rainviewer.com";
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const past: RainFrame[] = (data?.radar?.past || []).map((f: any) => ({
     time: f.time,
@@ -1347,12 +1429,12 @@ export async function fetchSweepLive(
       if (dist <= radiusKm) {
         hits.push({
           layer: layerName,
-          title: it.title || it.name || it.place || it.callsign || it.city || layerName,
+          title: sanitizeText(it.title || it.name || it.place || it.callsign || it.city || layerName, 200),
           lat: Number(it.lat.toFixed(6)),
           lon: Number(it.lon.toFixed(6)),
           distance_km: Number(dist.toFixed(2)),
-          source: it.source || layerName,
-          url: it.url || it.link || null,
+          source: sanitizeText(it.source || layerName, 80),
+          url: safeHttpUrl(it.url || it.link),
         });
       }
     }

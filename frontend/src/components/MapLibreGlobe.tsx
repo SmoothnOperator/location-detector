@@ -25,6 +25,7 @@ import type {
   WeatherGridItem,
   WildfireItem,
 } from "@/types/osint";
+import { safeHttpUrl, sanitizeText } from "@/lib/security";
 
 function buildGeofencePolygon(
   lat: number,
@@ -733,7 +734,7 @@ export default function MapLibreGlobe({
             labelFeatures.push({
               type: "Feature",
               properties: {
-                name: String(rawName).toUpperCase(),
+                name: sanitizeText(rawName, 80).toUpperCase(),
                 rank: Number.isFinite(Number(p?.LABELRANK)) ? Number(p.LABELRANK) : 6,
               },
               geometry: { type: "Point", coordinates: [lx, ly] },
@@ -756,16 +757,16 @@ export default function MapLibreGlobe({
         map.on("mouseenter", layerId, (e) => {
           map.getCanvas().style.cursor = "pointer";
           const f = e.features?.[0];
-          const label = f?.properties?.label;
+          const label = sanitizeText(f?.properties?.label, 240);
           if (label && e.lngLat) {
-            popup.setLngLat(e.lngLat).setText(String(label)).addTo(map);
+            popup.setLngLat(e.lngLat).setText(label).addTo(map);
           }
         });
         map.on("mousemove", layerId, (e) => {
           const f = e.features?.[0];
-          const label = f?.properties?.label;
+          const label = sanitizeText(f?.properties?.label, 240);
           if (label && e.lngLat) {
-            popup.setLngLat(e.lngLat).setText(String(label));
+            popup.setLngLat(e.lngLat).setText(label);
           }
         });
         map.on("mouseleave", layerId, () => {
@@ -1082,7 +1083,7 @@ export default function MapLibreGlobe({
       "cables-src",
       cables.map((c) => ({
         type: "Feature",
-        properties: { color: c.color || "#38bdf8", label: c.name },
+        properties: { color: c.color || "#38bdf8", label: sanitizeText(c.name, 160) },
         geometry: {
           type: "LineString",
           coordinates: c.coords.map((pt) => [pt[1], pt[0]]),
@@ -1106,7 +1107,10 @@ export default function MapLibreGlobe({
             type: "Feature",
             properties: {
               color: windHex(spd),
-              label: `${w.city}: ${w.temp_c ?? "?"}°C · ${spd} km/h · ${w.precip_mm ?? 0}mm`,
+              label: sanitizeText(
+                `${sanitizeText(w.city, 80)}: ${w.temp_c ?? "?"}°C · ${spd} km/h · ${w.precip_mm ?? 0}mm`,
+                200
+              ),
             },
             geometry: {
               type: "LineString",
@@ -1185,7 +1189,12 @@ export default function MapLibreGlobe({
         ? [
             {
               type: "Feature",
-              properties: { label: `Recon Host: ${reconArc.label || "Target Server"}` },
+              properties: {
+                label: sanitizeText(
+                  `Recon Host: ${sanitizeText(reconArc.label, 120) || "Target Server"}`,
+                  160
+                ),
+              },
               geometry: { type: "Point", coordinates: [reconArc.endLng, reconArc.endLat] },
             },
           ]
@@ -1206,12 +1215,16 @@ export default function MapLibreGlobe({
       countries.map((c) => {
         const pop = Number(c.population) || 100000;
         const radius = Math.min(7.5, Math.max(3.2, 1.5 + Math.log10(Math.max(1000, pop)) * 0.62));
+        const safeCap = sanitizeText(c.capital, 100);
         return {
           type: "Feature",
           properties: {
             iso2: c.iso2,
             radius,
-            label: `${c.flag_emoji || ""} ${c.name}${c.capital ? " — " + c.capital : ""} (click to inspect)`.trim(),
+            label: sanitizeText(
+              `${sanitizeText(c.flag_emoji, 16)} ${sanitizeText(c.name, 100)}${safeCap ? " — " + safeCap : ""} (click to inspect)`,
+              220
+            ),
           },
           geometry: { type: "Point", coordinates: [c.lon, c.lat] },
         };
@@ -1222,7 +1235,10 @@ export default function MapLibreGlobe({
       "hubs-src",
       hubs.map((h) => ({
         type: "Feature",
-        properties: { kind: h.kind, label: `${h.kind === "port" ? "⚓" : "✈"} ${h.name}` },
+        properties: {
+          kind: h.kind,
+          label: sanitizeText(`${h.kind === "port" ? "⚓" : "✈"} ${sanitizeText(h.name, 120)}`, 160),
+        },
         geometry: { type: "Point", coordinates: [h.lon, h.lat] },
       }))
     );
@@ -1231,7 +1247,9 @@ export default function MapLibreGlobe({
       "capitals-src",
       capitals.map((c) => ({
         type: "Feature",
-        properties: { label: `★ ${c.city}, ${c.country}` },
+        properties: {
+          label: sanitizeText(`★ ${sanitizeText(c.city, 100)}, ${sanitizeText(c.country, 100)}`, 200),
+        },
         geometry: { type: "Point", coordinates: [c.lon, c.lat] },
       }))
     );
@@ -1240,7 +1258,12 @@ export default function MapLibreGlobe({
       "maritime-src",
       maritime.map((m) => ({
         type: "Feature",
-        properties: { label: `⚓ ${m.name} (${m.kind} · ${m.source || "curated"})` },
+        properties: {
+          label: sanitizeText(
+            `⚓ ${sanitizeText(m.name, 120)} (${sanitizeText(m.kind, 40)} · ${sanitizeText(m.source, 60) || "curated"})`,
+            220
+          ),
+        },
         geometry: { type: "Point", coordinates: [m.lon, m.lat] },
       }))
     );
@@ -1249,7 +1272,12 @@ export default function MapLibreGlobe({
       "flights-src",
       flights.map((f) => ({
         type: "Feature",
-        properties: { label: `✈ ${f.callsign} (${f.country || ""}) · ${f.altitude_m}m` },
+        properties: {
+          label: sanitizeText(
+            `✈ ${sanitizeText(f.callsign, 40)} (${sanitizeText(f.country, 60)}) · ${f.altitude_m}m`,
+            180
+          ),
+        },
         geometry: { type: "Point", coordinates: [f.lon, f.lat] },
       }))
     );
@@ -1262,7 +1290,7 @@ export default function MapLibreGlobe({
           type: "Feature",
           properties: {
             radius: Math.min(12, Math.max(4.5, (mag - 3.5) * 2.5)),
-            label: `M${eq.mag ?? "?"} — ${eq.place}`,
+            label: sanitizeText(`M${eq.mag ?? "?"} — ${sanitizeText(eq.place, 160)}`, 200),
           },
           geometry: { type: "Point", coordinates: [eq.lon, eq.lat] },
         };
@@ -1273,7 +1301,9 @@ export default function MapLibreGlobe({
       "wildfires-src",
       wildfires.map((ev) => ({
         type: "Feature",
-        properties: { label: `${ev.category}: ${ev.title}` },
+        properties: {
+          label: sanitizeText(`${sanitizeText(ev.category, 60)}: ${sanitizeText(ev.title, 160)}`, 220),
+        },
         geometry: { type: "Point", coordinates: [ev.lon, ev.lat] },
       }))
     );
@@ -1282,7 +1312,7 @@ export default function MapLibreGlobe({
       "news-src",
       news.map((n) => ({
         type: "Feature",
-        properties: { label: `${n.name} (${n.count})` },
+        properties: { label: sanitizeText(`${sanitizeText(n.name, 180)} (${n.count})`, 220) },
         geometry: { type: "Point", coordinates: [n.lon, n.lat] },
       }))
     );
@@ -1325,7 +1355,11 @@ export default function MapLibreGlobe({
       type: "FeatureCollection",
       features: cctv.map((cam) => {
         const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
-        const place = [cam.city, cam.country].filter(Boolean).join(", ");
+        const safeName = sanitizeText(cam.name, 140) || "Camera";
+        const safeCity = sanitizeText(cam.city, 80);
+        const safeCountry = sanitizeText(cam.country, 80);
+        const safeSource = sanitizeText(cam.source, 60) || "public";
+        const place = [safeCity, safeCountry].filter(Boolean).join(", ");
         const badge =
           cam.media_type === "hls"
             ? "HLS"
@@ -1340,7 +1374,10 @@ export default function MapLibreGlobe({
           type: "Feature",
           properties: {
             id: cid,
-            label: `${cam.name}${place ? ` · ${place}` : ""} [${badge} · ${cam.source || "public"}]`,
+            label: sanitizeText(
+              `${safeName}${place ? ` · ${place}` : ""} [${badge} · ${safeSource}]`,
+              240
+            ),
           },
           geometry: { type: "Point", coordinates: [cam.lon, cam.lat] },
         };
@@ -1378,9 +1415,22 @@ export default function MapLibreGlobe({
       const el = document.createElement("div");
       const pct = (p.probability * 100).toFixed(1);
       if (p.rank === 1) {
-        el.innerHTML = `<div class="pulse-pin" title="#1 Prediction (${pct}%)"><div class="ring"></div><div class="core"></div></div>`;
+        const pin = document.createElement("div");
+        pin.className = "pulse-pin";
+        pin.setAttribute("title", `#1 Prediction (${pct}%)`);
+        const ring = document.createElement("div");
+        ring.className = "ring";
+        const core = document.createElement("div");
+        core.className = "core";
+        pin.appendChild(ring);
+        pin.appendChild(core);
+        el.appendChild(pin);
       } else {
-        el.innerHTML = `<div class="rank-pin" title="#${p.rank} Prediction (${pct}%)">${p.rank}</div>`;
+        const pin = document.createElement("div");
+        pin.className = "rank-pin";
+        pin.setAttribute("title", `#${p.rank} Prediction (${pct}%)`);
+        pin.textContent = String(p.rank);
+        el.appendChild(pin);
       }
       markersRef.current.push(
         new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map)
@@ -1389,7 +1439,10 @@ export default function MapLibreGlobe({
 
     if (actual) {
       const el = document.createElement("div");
-      el.innerHTML = `<div class="actual-pin" title="Actual Location"></div>`;
+      const pin = document.createElement("div");
+      pin.className = "actual-pin";
+      pin.setAttribute("title", "Actual Location");
+      el.appendChild(pin);
       markersRef.current.push(
         new maplibregl.Marker({ element: el }).setLngLat([actual.lon, actual.lat]).addTo(map)
       );
@@ -1397,10 +1450,25 @@ export default function MapLibreGlobe({
 
     satellites.forEach((sat) => {
       const el = document.createElement("div");
-      const isIss = sat.name?.includes("ISS");
+      const safeSatName = sanitizeText(sat.name, 120) || "SAT";
+      const safeSatSource = sanitizeText(sat.source, 60) || "live";
+      const isIss = safeSatName.includes("ISS");
       const border = isIss ? "#38bdf8" : "#71717a";
-      const label = isIss ? "ISS" : sat.name?.slice(0, 6);
-      el.innerHTML = `<div style="padding:1px 5px;border-radius:4px;background:#09090b;border:1px solid ${border};color:#e4e4e7;font-family:ui-monospace,monospace;font-size:8px;font-weight:600;white-space:nowrap;" title="${sat.name} (${sat.altitude_km} km alt · ${sat.source || "live"})">${label}</div>`;
+      const label = isIss ? "ISS" : safeSatName.slice(0, 6);
+      const altText = Number.isFinite(Number(sat.altitude_km)) ? String(sat.altitude_km) : "?";
+      const badge = document.createElement("div");
+      badge.style.padding = "1px 5px";
+      badge.style.borderRadius = "4px";
+      badge.style.background = "#09090b";
+      badge.style.border = `1px solid ${border}`;
+      badge.style.color = "#e4e4e7";
+      badge.style.fontFamily = "ui-monospace,monospace";
+      badge.style.fontSize = "8px";
+      badge.style.fontWeight = "600";
+      badge.style.whiteSpace = "nowrap";
+      badge.setAttribute("title", `${safeSatName} (${altText} km alt · ${safeSatSource})`);
+      badge.textContent = label;
+      el.appendChild(badge);
       markersRef.current.push(
         new maplibregl.Marker({ element: el }).setLngLat([sat.lon, sat.lat]).addTo(map)
       );
@@ -1428,8 +1496,8 @@ export default function MapLibreGlobe({
       const h = canvas.clientHeight;
       const placed: { cam: CctvFeed; x: number; y: number }[] = [];
       for (const cam of cctvRef.current) {
-        const preview = cam.preview_url;
-        if (!preview || !(preview.startsWith("https://") || preview.startsWith("http://"))) {
+        const safePreview = safeHttpUrl(cam.preview_url);
+        if (!safePreview) {
           continue;
         }
         if (!bounds.contains([cam.lon, cam.lat])) continue;
@@ -1511,19 +1579,22 @@ export default function MapLibreGlobe({
       {showCctvPreviews && previewCards.length > 0 && (
         <div className="pointer-events-none fixed inset-0 z-[950] overflow-hidden">
           {previewCards.map(({ cam, x, y }) => {
+            const safePreview = safeHttpUrl(cam.preview_url);
+            if (!safePreview) return null;
             const cid = cam.id || `${cam.lat.toFixed(4)}-${cam.lon.toFixed(4)}`;
+            const safeCamName = sanitizeText(cam.name, 140) || "Camera";
             const isMp4 = cam.media_type === "mp4" || Boolean(cam.stream_url?.toLowerCase().includes(".mp4"));
             const isMjpeg = cam.media_type === "mjpeg";
             const imgSrc = isMjpeg
-              ? cam.preview_url!
-              : `${cam.preview_url}${cam.preview_url!.includes("?") ? "&" : "?"}_t=${previewNonce}`;
+              ? safePreview
+              : `${safePreview}${safePreview.includes("?") ? "&" : "?"}_t=${previewNonce}`;
             return (
               <button
                 key={cid}
                 type="button"
                 onClick={() => onSelectCctvRef.current?.(cam)}
                 style={{ left: x, top: y }}
-                title={`Open ${cam.name} in Camera Wall`}
+                title={`Open ${safeCamName} in Camera Wall`}
                 className="pointer-events-auto group absolute w-[132px] -translate-x-1/2 -translate-y-[calc(100%+12px)] overflow-hidden rounded-lg border border-emerald-500/55 bg-zinc-950/95 text-left shadow-[0_8px_24px_rgba(0,0,0,0.75)] backdrop-blur-sm transition hover:z-20 hover:scale-105 hover:border-amber-400"
               >
                 <div className="relative h-[74px] w-full overflow-hidden bg-black">
@@ -1544,14 +1615,14 @@ export default function MapLibreGlobe({
                   </span>
                   <img
                     src={imgSrc}
-                    alt={cam.name}
+                    alt={safeCamName}
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
                 </div>
                 <div className="truncate border-t border-emerald-500/25 bg-zinc-950 px-1.5 py-0.5 font-mono text-[7.5px] uppercase tracking-wide text-emerald-200 group-hover:text-amber-200">
-                  {cam.name}
+                  {safeCamName}
                 </div>
               </button>
             );
