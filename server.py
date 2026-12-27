@@ -717,12 +717,15 @@ def tactical_aircraft(
     if cached and (now - cached[0]) < _ADSB_TTL_S:
         return cached[1]
 
+    if not target_url.startswith("https://api.adsb.lol/"):
+        raise HTTPException(status_code=400, detail="Disallowed upstream URL")
+
     try:
         req = urllib.request.Request(
             target_url,
             headers={"User-Agent": "GeoDetector/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:  # nosec B310
             raw = json.loads(resp.read().decode("utf-8", "ignore"))
     except Exception as exc:
         raise HTTPException(
