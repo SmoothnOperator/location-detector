@@ -252,9 +252,11 @@ export default function Traveller3D({
   const chunkRef = useRef<DistrictChunkData | null>(null);
   const styleRef = useRef<TravellerVisualStyle>(visualStyle);
   const bandwidthRef = useRef<BandwidthTracker>(new BandwidthTracker());
+  const viewModeRef = useRef<TravellerViewMode>(viewMode);
   const originRef = useRef<GeoPoint>(origin);
   originRef.current = origin;
   styleRef.current = visualStyle;
+  viewModeRef.current = viewMode;
 
   useEffect(() => {
     if (!open) return;
@@ -263,17 +265,23 @@ export default function Traveller3D({
     setActiveTimezone(approxTimezoneFromLon(initialLon));
   }, [open, initialLat, initialLon, initialLabel]);
 
-  // Escape key closes Traveller (only when pointer isn't locked)
+  // Escape key steps out of Street View -> popovers -> Traveller cleanly
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.pointerLockElement) {
+      if (e.key !== "Escape" || document.pointerLockElement) return;
+      if (viewModeRef.current === "streetview") {
+        setViewMode("3d");
+      } else if (showDestinations || showTilesPanel) {
+        setShowDestinations(false);
+        setShowTilesPanel(false);
+      } else {
         onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, showDestinations, showTilesPanel]);
 
   // Local timezone clock ticker
   useEffect(() => {
@@ -494,6 +502,8 @@ export default function Traveller3D({
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
+      // Pause 3D GPU rendering while 360° street-level panorama is open
+      if (viewModeRef.current === "streetview") return;
       elapsedSec += dt;
 
       controller.update(dt, camera);
