@@ -31,6 +31,7 @@ import {
 import { buildDistrictScene, type BuiltDistrictScene } from "@/lib/traveller/sceneBuilder";
 import { createLiveTrafficSystem, type LiveTrafficSystem } from "@/lib/traveller/liveTraffic";
 import { TerrainSampler } from "@/lib/traveller/terrain";
+import TravellerHudOverlay from "@/components/TravellerHudOverlay";
 import {
   TRAVELLER_DESTINATIONS,
   type BandwidthProfile,
@@ -38,6 +39,7 @@ import {
   type GeoPoint,
   type TravellerDestination,
   type TravellerMode,
+  type TravellerPresetCandidate,
   type TravellerTelemetry,
   type TravellerVisualStyle,
 } from "@/lib/traveller/types";
@@ -193,6 +195,16 @@ export default function Traveller3D({
   const [bandwidthProfile, setBandwidthProfile] = useState<BandwidthProfile>("auto");
   const [showDestinations, setShowDestinations] = useState(false);
   const [isPointerLocked, setIsPointerLocked] = useState(false);
+  const [candidates, setCandidates] = useState<TravellerPresetCandidate[]>(() =>
+    TRAVELLER_DESTINATIONS.slice(0, 4).map((d, idx) => ({
+      id: d.id,
+      code: d.code,
+      name: d.label.toUpperCase(),
+      status: idx === 0 ? "SCAN" : "CLEAR",
+      lat: d.lat,
+      lon: d.lon,
+    }))
+  );
   const [clockText, setClockText] = useState(() =>
     formatClockForTimezone(new Date(), approxTimezoneFromLon(initialLon))
   );
@@ -351,6 +363,30 @@ export default function Traveller3D({
 
       chunkRef.current = chunk;
       controller.setWorldData(chunk.buildings, chunk.rails);
+
+      // Update tactical CANDIDATES radar with live OSM stations/landmarks + preset fallback
+      if (chunk.pois.length > 0) {
+        const poiItems: TravellerPresetCandidate[] = chunk.pois.slice(0, 4).map((p, idx) => ({
+          id: p.id,
+          code: p.kind === "station" ? `ST0${idx + 1}` : `LM0${idx + 1}`,
+          name: p.name.toUpperCase().slice(0, 18),
+          status: idx === 0 ? "SCAN" : "CLEAR",
+          lat: p.lat,
+          lon: p.lon,
+        }));
+        setCandidates(poiItems);
+      } else {
+        setCandidates(
+          TRAVELLER_DESTINATIONS.slice(0, 4).map((d, idx) => ({
+            id: d.id,
+            code: d.code,
+            name: d.label.toUpperCase(),
+            status: idx === 0 ? "SCAN" : "CLEAR",
+            lat: d.lat,
+            lon: d.lon,
+          }))
+        );
+      }
     };
 
     // Frame 1: Render instant deterministic district immediately (zero wait!)
@@ -516,6 +552,19 @@ export default function Traveller3D({
       <div
         ref={containerRef}
         className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
+      />
+
+      {/* Sci-Fi Tactical HUD Overlay (reticle, altitude ladder, candidates, touch pad) */}
+      <TravellerHudOverlay
+        telemetry={telemetry}
+        visualStyle={visualStyle}
+        candidates={candidates}
+        onSelectCandidate={(c) => {
+          setOrigin({ lat: c.lat, lon: c.lon });
+          setLocationLabel(c.name);
+          setActiveTimezone(approxTimezoneFromLon(c.lon));
+        }}
+        onVirtualMove={(x, z, y) => controllerRef.current?.setVirtualMove(x, z, y)}
       />
 
       {/* Top Bar Controls */}
