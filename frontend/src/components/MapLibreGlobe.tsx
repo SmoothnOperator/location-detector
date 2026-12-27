@@ -292,6 +292,32 @@ export default function MapLibreGlobe({
             maxzoom: 14,
           },
           "country-borders-src": { type: "geojson", data: emptyFC() },
+          "world-tint-src": {
+            type: "geojson",
+            data: {
+              type: "FeatureCollection",
+              features: [
+                [-180, -90], [-90, 0], [0, 90], [90, 180],
+              ].flatMap(([w, e]) => [
+                {
+                  type: "Feature" as const,
+                  properties: {},
+                  geometry: {
+                    type: "Polygon" as const,
+                    coordinates: [[[w, -85], [e, -85], [e, 0], [w, 0], [w, -85]]],
+                  },
+                },
+                {
+                  type: "Feature" as const,
+                  properties: {},
+                  geometry: {
+                    type: "Polygon" as const,
+                    coordinates: [[[w, 0], [e, 0], [e, 85], [w, 85], [w, 0]]],
+                  },
+                },
+              ]),
+            },
+          },
           "country-names-src": { type: "geojson", data: emptyFC() },
           "highlight-src": { type: "geojson", data: emptyFC() },
           "sweep-src": { type: "geojson", data: emptyFC() },
@@ -335,6 +361,17 @@ export default function MapLibreGlobe({
               "raster-brightness-min": 0,
               "raster-brightness-max": 0.58,
               "raster-contrast": 0.32,
+            },
+          },
+          {
+            id: "theme-tint-layer",
+            type: "fill",
+            source: "world-tint-src",
+            layout: { visibility: "none" },
+            paint: {
+              "fill-color": "#10b981",
+              "fill-opacity": 0.22,
+              "fill-antialias": false,
             },
           },
           {
@@ -982,13 +1019,43 @@ export default function MapLibreGlobe({
     map.setLayoutProperty("base-esri-dark", "visibility", isEarth ? "none" : "visible");
     map.setLayoutProperty("base-esri-dark-labels", "visibility", isEarth ? "none" : "visible");
 
-    // World_Dark_Gray_Base already bakes country names + borders into its raster tiles.
-    // Only show Natural Earth country borders/names in Earth (Satellite) mode below zoom 5.0.
+    // Country borders visible in Earth (subtle), Tactical (emerald), and Thermal (amber).
+    // Only show Natural Earth country names in Earth mode (Dark Gray Base already bakes them).
     if (map.getLayer("country-borders-layer")) {
-      map.setLayoutProperty("country-borders-layer", "visibility", isEarth ? "visible" : "none");
+      map.setLayoutProperty(
+        "country-borders-layer",
+        "visibility",
+        isEarth || isTactical || isThermal ? "visible" : "none"
+      );
+      map.setPaintProperty(
+        "country-borders-layer",
+        "line-color",
+        isTactical ? "#34d399" : isThermal ? "#fbbf24" : "rgba(255, 255, 255, 0.28)"
+      );
+      map.setPaintProperty(
+        "country-borders-layer",
+        "line-opacity",
+        isTactical ? 0.52 : isThermal ? 0.55 : 0.45
+      );
     }
     if (map.getLayer("country-names-layer")) {
       map.setLayoutProperty("country-names-layer", "visibility", isEarth ? "visible" : "none");
+    }
+
+    // Globe-clipped NVG (Tactical) / FLIR (Thermal) tint layer (keeps space starfield pure black!)
+    if (map.getLayer("theme-tint-layer")) {
+      map.setLayoutProperty(
+        "theme-tint-layer",
+        "visibility",
+        isTactical || isThermal ? "visible" : "none"
+      );
+      if (isTactical) {
+        map.setPaintProperty("theme-tint-layer", "fill-color", "#10b981");
+        map.setPaintProperty("theme-tint-layer", "fill-opacity", 0.24);
+      } else if (isThermal) {
+        map.setPaintProperty("theme-tint-layer", "fill-color", "#ea580c");
+        map.setPaintProperty("theme-tint-layer", "fill-opacity", 0.26);
+      }
     }
 
     // Theme-tuned 3D buildings palette + opacity
@@ -1045,10 +1112,11 @@ export default function MapLibreGlobe({
 
     // Theme-tuned Dark Gray Canvas paint grading (zero extra tile downloads!)
     if (!isEarth) {
-      map.setPaintProperty("base-esri-dark", "raster-saturation", isTactical || isThermal ? -0.35 : -1);
-      map.setPaintProperty("base-esri-dark", "raster-hue-rotate", isTactical ? 135 : isThermal ? 28 : 0);
-      map.setPaintProperty("base-esri-dark", "raster-brightness-max", isTactical ? 0.56 : isThermal ? 0.62 : 0.58);
-      map.setPaintProperty("base-esri-dark", "raster-contrast", isTactical ? 0.42 : isThermal ? 0.38 : 0.32);
+      map.setPaintProperty("base-esri-dark", "raster-saturation", -1);
+      map.setPaintProperty("base-esri-dark", "raster-hue-rotate", 0);
+      map.setPaintProperty("base-esri-dark", "raster-brightness-min", isTactical ? 0.04 : isThermal ? 0.06 : 0);
+      map.setPaintProperty("base-esri-dark", "raster-brightness-max", isTactical ? 0.68 : isThermal ? 0.72 : 0.58);
+      map.setPaintProperty("base-esri-dark", "raster-contrast", isTactical ? 0.52 : isThermal ? 0.54 : 0.32);
     }
 
     // Live 3D atmosphere horizon halo per theme
