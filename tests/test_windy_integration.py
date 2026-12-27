@@ -84,7 +84,7 @@ class TestWindyWebcamsIntegration(unittest.TestCase):
                         "latitude": 6.45,
                         "longitude": 3.39,
                         "city": "Lagos",
-                        "countryCode": "NG",
+                        "country_code": "NG",
                     },
                     "images": {"current": {"preview": "https://imgproxy.windy.com/cam/1001.jpg?token=abc"}},
                     "player": {"live": "https://webcams.windy.com/webcams/public/embed/player/1001/live"},
@@ -94,7 +94,7 @@ class TestWindyWebcamsIntegration(unittest.TestCase):
                     # Duplicate webcamId should be deduplicated
                     "webcamId": 1001,
                     "title": "Duplicate",
-                    "location": {"latitude": 6.45, "longitude": 3.39, "countryCode": "NG"},
+                    "location": {"latitude": 6.45, "longitude": 3.39, "country_code": "NG"},
                 },
                 {
                     # Unsafe javascript: URI must be stripped
@@ -104,7 +104,7 @@ class TestWindyWebcamsIntegration(unittest.TestCase):
                         "latitude": 18.94,
                         "longitude": 72.82,
                         "city": "Mumbai",
-                        "countryCode": "IN",
+                        "country_code": "IN",
                     },
                     "images": {"current": {"preview": "javascript:alert(1)"}},
                     "urls": {"detail": "https://www.windy.com/webcams/1002"},

@@ -1302,7 +1302,7 @@ def _fetch_windy_webcams(
                         "id": cid,
                         "name": str(wc.get("title") or "Windy Webcam").strip()[:140],
                         "city": str(loc.get("city") or "").strip()[:80],
-                        "country": str(loc.get("countryCode") or "").strip().upper()[:8],
+                        "country": str(loc.get("country_code") or loc.get("countryCode") or "").strip().upper()[:8],
                         "lat": flat,
                         "lon": flon,
                         "url": stream,
