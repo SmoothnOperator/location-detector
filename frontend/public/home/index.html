@@ -12,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Space+Grotesk:wght@300;400;500&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css?v=3" />
+    <link rel="stylesheet" href="./styles.css?v=4" />
   </head>
   <body>
     <!-- Preloaded live dashboard (same-origin, relative subpath for GitHub Pages) -->
@@ -101,15 +101,60 @@
         <span id="audio-label" class="audio-label">SOUND</span>
       </button>
 
-      <!-- Bottom-right monochrome Team info block -->
-      <aside class="team-credits" aria-label="Team">
+      <!-- Bottom-right monochrome Team box (click to expand glass squircle) -->
+      <button
+        id="team-box"
+        type="button"
+        class="team-credits"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="team-modal"
+        title="View team contributions"
+      >
         <div class="team-heading">TEAM</div>
         <div class="team-name">NIKHIL</div>
         <div class="team-name">VENUGOPAL</div>
         <div class="team-name">HARSH</div>
-      </aside>
+      </button>
+
+      <!-- Centered soft-glass squircle modal for team contributions -->
+      <div id="team-backdrop" class="team-backdrop" aria-hidden="true"></div>
+      <section
+        id="team-modal"
+        class="team-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="team-modal-title"
+        aria-hidden="true"
+      >
+        <div class="team-modal-header">
+          <h2 id="team-modal-title" class="team-modal-title">TEAM</h2>
+          <button
+            id="team-close"
+            type="button"
+            class="team-close"
+            aria-label="Close team contributions"
+          >
+            &times;
+          </button>
+        </div>
+        <div class="team-modal-list">
+          <div class="team-member">
+            <div class="team-member-name">NIKHIL</div>
+            <div class="team-member-role">worked on rendering of globe</div>
+          </div>
+          <div class="team-member">
+            <div class="team-member-name">VENUGOPAL</div>
+            <div class="team-member-role">handled the frontend</div>
+          </div>
+          <div class="team-member">
+            <div class="team-member-name">HARSH</div>
+            <div class="team-member-role">helped manage datasets</div>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <script type="module" src="./homepage.js?v=3"></script>
+    <script type="module" src="./homepage.js?v=4"></script>
   </body>
 </html>

@@ -27,6 +27,59 @@ const warpFlashEl = document.getElementById("warp-flash");
 const dashboardFrame = document.getElementById("dashboard-frame");
 const audioToggleBtn = document.getElementById("audio-toggle");
 const audioLabelEl = document.getElementById("audio-label");
+const teamBoxEl = document.getElementById("team-box");
+const teamModalEl = document.getElementById("team-modal");
+const teamBackdropEl = document.getElementById("team-backdrop");
+const teamCloseEl = document.getElementById("team-close");
+
+let teamOpen = false;
+
+function setTeamModalOpen(open) {
+  if (!teamBoxEl || !teamModalEl || !teamBackdropEl) return;
+  if (open && transitionState !== "idle") return;
+  teamOpen = open;
+  if (open) {
+    // Compute exact vector from viewport center to the TEAM button so the squircle
+    // expands directly out of the bottom-right rectangular box!
+    const rect = teamBoxEl.getBoundingClientRect();
+    const dx = rect.left + rect.width * 0.5 - window.innerWidth * 0.5;
+    const dy = rect.top + rect.height * 0.5 - window.innerHeight * 0.5;
+    teamModalEl.style.setProperty("--origin-dx", `${Math.round(dx)}px`);
+    teamModalEl.style.setProperty("--origin-dy", `${Math.round(dy)}px`);
+    // Force layout flush so the transition animates from the box origin cleanly
+    void teamModalEl.offsetWidth;
+  }
+  teamModalEl.classList.toggle("open", open);
+  teamBackdropEl.classList.toggle("open", open);
+  teamBoxEl.classList.toggle("is-hidden", open);
+  teamBoxEl.setAttribute("aria-expanded", String(open));
+  teamModalEl.setAttribute("aria-hidden", String(!open));
+  teamBackdropEl.setAttribute("aria-hidden", String(!open));
+}
+
+if (teamBoxEl) {
+  teamBoxEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setTeamModalOpen(true);
+  });
+}
+if (teamCloseEl) {
+  teamCloseEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setTeamModalOpen(false);
+  });
+}
+if (teamBackdropEl) {
+  teamBackdropEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setTeamModalOpen(false);
+  });
+}
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && teamOpen) {
+    setTeamModalOpen(false);
+  }
+});
 
 const isEmbedded =
   new URLSearchParams(window.location.search).get("embedded") === "1" &&
@@ -516,8 +569,9 @@ function currentGlobeRadius() {
 window.addEventListener("pointermove", (e) => {
   pointerNormX = (e.clientX / Math.max(1, W) - 0.5) * 2;
   pointerNormY = (e.clientY / Math.max(1, H) - 0.5) * 2;
-  if (transitionState !== "idle") {
+  if (transitionState !== "idle" || teamOpen || (e.target.closest && (e.target.closest("#team-box") || e.target.closest("#team-modal")))) {
     pointerOverGlobe = false;
+    if (!teamOpen) heroStage.style.cursor = "default";
     return;
   }
   const dist = Math.hypot(e.clientX - W * 0.5, e.clientY - H * 0.5);
@@ -527,8 +581,16 @@ window.addEventListener("pointermove", (e) => {
 
 // Clicking directly ON the 3D wireframe Earth also shatters it & enters the dashboard!
 heroStage.addEventListener("click", (e) => {
-  if (transitionState !== "idle") return;
-  if (e.target.closest("#audio-toggle") || e.target.closest("#explore-btn")) return;
+  if (transitionState !== "idle" || teamOpen) return;
+  if (
+    e.target.closest("#audio-toggle") ||
+    e.target.closest("#explore-btn") ||
+    e.target.closest("#team-box") ||
+    e.target.closest("#team-modal") ||
+    e.target.closest("#team-backdrop")
+  ) {
+    return;
+  }
   const dist = Math.hypot(e.clientX - W * 0.5, e.clientY - H * 0.5);
   if (dist <= currentGlobeRadius() * 1.04) {
     startExplorationTransition();
@@ -660,6 +722,7 @@ if (!isEmbedded && dashboardFrame) {
 
 function startExplorationTransition() {
   if (transitionState !== "idle") return;
+  if (teamOpen) setTeamModalOpen(false);
   lockShatterPiecesFromLastFrame();
   transitionState = "warping";
   warpStart = performance.now();
