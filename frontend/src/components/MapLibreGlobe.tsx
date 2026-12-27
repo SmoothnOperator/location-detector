@@ -1992,10 +1992,10 @@ export default function MapLibreGlobe({
             style={{ left: dockLeftOffset + 10 }}
             className="pointer-events-none fixed bottom-14 z-[1001] flex max-w-[calc(100vw-84px)] flex-wrap items-end gap-2 transition-[left] duration-300"
           >
-            {/* Temperature gradient & °C range box */}
-            <div className="pointer-events-auto flex min-w-[188px] flex-col gap-1.5 rounded-lg border border-amber-500/35 bg-zinc-950/95 px-2.5 py-1.5 font-mono shadow-xl backdrop-blur-md">
-              <div className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-1.5 text-[9px] font-semibold tracking-wider text-amber-200">
+            {/* Temperature gradient & °C range box (liquid glass) */}
+            <div className="gd-liquid-glass pointer-events-auto relative flex min-w-[196px] flex-col gap-1.5 rounded-2xl px-3 py-2 font-mono">
+              <div className="relative z-10 flex items-center justify-between gap-3">
+                <span className="flex items-center gap-1.5 text-[9px] font-semibold tracking-wider text-amber-100">
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
                       thermalStatus === "loading"
@@ -2008,17 +2008,17 @@ export default function MapLibreGlobe({
                   {legend.title}
                 </span>
                 {thermalStatus === "loading" ? (
-                  <span className="text-[8.5px] text-zinc-400">LOADING…</span>
+                  <span className="text-[8.5px] text-zinc-200/80">LOADING…</span>
                 ) : thermalStatus === "error" ? (
                   <button
                     type="button"
                     onClick={() => setThermalRetryTick((t) => t + 1)}
-                    className="rounded border border-red-400/40 px-1.5 py-0.5 text-[8.5px] text-red-300 transition hover:bg-red-500/15"
+                    className="rounded-full border border-red-400/40 bg-red-500/10 px-1.5 py-0.5 text-[8.5px] text-red-200 transition hover:bg-red-500/20"
                   >
                     RETRY
                   </button>
                 ) : (
-                  <span className="text-[8.5px] tabular-nums text-zinc-400">
+                  <span className="text-[8.5px] tabular-nums text-zinc-200/80">
                     {activeThermalSource === "open-meteo" && thermalMeta
                       ? `${thermalMeta.minC}° / ${thermalMeta.maxC}°C`
                       : legend.note}
@@ -2027,11 +2027,11 @@ export default function MapLibreGlobe({
               </div>
 
               <div
-                className="h-2.5 w-full rounded-full border border-white/15"
+                className="gd-liquid-bar relative z-10 h-2.5 w-full rounded-full"
                 style={{ background: legend.gradientCss }}
               />
 
-              <div className="flex items-center justify-between text-[9px] tabular-nums text-zinc-300">
+              <div className="relative z-10 flex items-center justify-between text-[9px] tabular-nums text-zinc-100/90">
                 {legend.ticks.map((t, idx) => (
                   <span key={`${activeThermalSource}-${idx}`}>
                     {t}
@@ -2041,20 +2041,20 @@ export default function MapLibreGlobe({
               </div>
             </div>
 
-            {/* Source toggle right beside the gradient box */}
+            {/* Source toggle right beside the gradient box (liquid glass) */}
             <div
               role="group"
               aria-label="Thermal data source"
-              className="pointer-events-auto flex items-center overflow-hidden rounded-lg border border-amber-500/35 bg-zinc-950/95 p-0.5 font-mono text-[9.5px] shadow-xl backdrop-blur-md"
+              className="gd-liquid-glass pointer-events-auto relative flex items-center gap-0.5 rounded-full p-1 font-mono text-[9.5px]"
             >
               <button
                 type="button"
                 onClick={() => setThermalSource("open-meteo")}
                 aria-pressed={activeThermalSource === "open-meteo"}
-                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 font-semibold transition ${
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition ${
                   activeThermalSource === "open-meteo"
-                    ? "bg-amber-500/25 text-amber-200 shadow-inner"
-                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+                    ? "gd-liquid-glass-active"
+                    : "border border-transparent text-zinc-200/75 hover:bg-white/10 hover:text-white"
                 }`}
                 title="Live Open-Meteo global 2m air temperature"
               >
@@ -2064,10 +2064,10 @@ export default function MapLibreGlobe({
                 type="button"
                 onClick={() => setThermalSource("nasa")}
                 aria-pressed={activeThermalSource === "nasa"}
-                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 font-semibold transition ${
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition ${
                   activeThermalSource === "nasa"
-                    ? "bg-amber-500/25 text-amber-200 shadow-inner"
-                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+                    ? "gd-liquid-glass-active"
+                    : "border border-transparent text-zinc-200/75 hover:bg-white/10 hover:text-white"
                 }`}
                 title="NASA GIBS VIIRS NOAA-20 satellite land surface temperature"
               >
@@ -2078,15 +2078,15 @@ export default function MapLibreGlobe({
         );
       })()}
 
-      {/* Live zero-lag orbital cursor telemetry HUD (hides cleanly when drawer is open on narrow screens so it never collides with zoom/RAIN bars) */}
+      {/* Live zero-lag orbital cursor telemetry HUD (liquid glass, hides cleanly when drawer is open on narrow screens) */}
       <div
         style={{ left: dockLeftOffset + 10 }}
-        className={`gd-telemetry-pill pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-950/85 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300 shadow-lg backdrop-blur-md transition-[left] duration-300 ${
+        className={`gd-liquid-glass pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-mono text-[10px] text-zinc-100 transition-[left] duration-300 ${
           dockLeftOffset > 100 ? "2xl:flex" : "md:flex"
         }`}
       >
-        <span className="gd-accent-dot h-1.5 w-1.5 rounded-full" />
-        <span ref={telemetryRef} className="tabular-nums tracking-tight">
+        <span className="gd-accent-dot relative z-10 h-1.5 w-1.5 rounded-full" />
+        <span ref={telemetryRef} className="relative z-10 tabular-nums tracking-tight">
           20.00°N · 20.00°E · Z1.8 · 9.2k km
         </span>
       </div>
