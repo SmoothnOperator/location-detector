@@ -230,7 +230,23 @@ export async function fetchGlobalCctvLive(
 
   // Seed landmark directory links immediately only if nothing loaded yet after bundle
   const prefix = getStaticAssetPrefix();
+  const apiBase = getApiBase();
+  const isStaticPagesHost =
+    typeof window !== "undefined" &&
+    window.location.hostname.endsWith(".github.io") &&
+    !apiBase;
   const tasks: Promise<void>[] = [
+    // 0. Optional backend Windy Webcams API v3 (fills Africa/Middle East/India/LatAm/Japan/EU)
+    ...(!isStaticPagesHost
+      ? [
+          fetchJsonSafe(`${apiBase}/api/layers/cctv/windy`, 9000)
+            .then((payload) => {
+              if (!payload?.configured || !Array.isArray(payload.items)) return;
+              ingestBatch(sanitizeLayerItems("cctv", payload.items));
+            })
+            .catch(() => {}),
+        ]
+      : []),
     // A. Pre-synced verified open-gov snapshot bundle (FL, GA, PA, ON, AB, ID, SK, NS, NB, ZA, NO, NZ, ES)
     fetchJsonSafe(`${prefix}/data/global_cameras.json`, 12000)
       .then((payload) => {

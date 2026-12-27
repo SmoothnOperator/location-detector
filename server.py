@@ -79,6 +79,8 @@ from security_middleware import (
 )
 from backend_data import (
     ais_configured,
+    windy_configured,
+    get_windy_webcams_cached,
     build_geojson_feature_collection,
     clear_scans,
     filter_items_by_bbox,
@@ -447,6 +449,7 @@ def health():
         "ocr_available": is_ocr_available(),
         "vlm_available": is_vlm_available(),
         "ais_configured": ais_configured(),
+        "windy_configured": windy_configured(),
         "loaded_regions": list(_PREDICTORS.keys()),
         "uptime_s": round(time.time() - _START_TIME, 1),
         "total_inferences": total,
@@ -526,6 +529,8 @@ def get_layer(
             payload["cap"] = 250
         if name == "maritime":
             payload["ais_configured"] = ais_configured()
+        if name == "cctv":
+            payload["windy_configured"] = windy_configured()
         return payload
     if name == "landmarks":
         if lat is None or lon is None:
@@ -537,6 +542,36 @@ def get_layer(
         items = get_nearby_landmarks(coords.lat, coords.lon)
         return {"layer": "landmarks", "count": len(items), "items": items}
     raise HTTPException(status_code=404, detail="Unknown layer")
+
+
+@api_router.get(
+    "/api/layers/cctv/windy",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def layer_cctv_windy(countries: Optional[str] = None, limit: Optional[int] = None):
+    """Return fresh cached Windy Webcams API v3 feeds (8-min TTL for tokenized URLs)."""
+    if not windy_configured():
+        return {
+            "layer": "cctv-windy",
+            "configured": False,
+            "count": 0,
+            "cache_ttl_s": 480,
+            "items": [],
+        }
+    try:
+        items = get_windy_webcams_cached(countries=countries, max_cameras=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "layer": "cctv-windy",
+        "configured": True,
+        "count": len(items),
+        "cache_ttl_s": 480,
+        "items": items,
+    }
 
 
 @api_router.post(

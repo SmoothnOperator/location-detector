@@ -1143,42 +1143,204 @@ def _fetch_hongkong_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
         return []
 
 
-def _fetch_windy_webcams(limit: int = 40) -> List[Dict[str, Any]]:
-    """Fetch global webcams from Windy Webcams API v3 when `WINDY_API_KEY` is configured."""
+# Priority ISO2 countries where free open-gov CCTV APIs are sparse or unavailable.
+# Used when WINDY_API_KEY is set and WINDY_COUNTRIES is omitted.
+_WINDY_DEFAULT_COUNTRIES: Tuple[str, ...] = (
+    # Africa
+    "NG", "EG", "KE", "MA", "ET", "GH", "TZ", "SN", "DZ", "TN",
+    # Middle East
+    "AE", "SA", "TR", "QA", "IL", "JO",
+    # South Asia (India & neighbors)
+    "IN", "PK", "BD", "LK",
+    # East & SE Asia
+    "JP", "KR", "TH", "VN", "MY", "PH",
+    # South & Central America
+    "BR", "AR", "CL", "CO", "PE", "MX",
+    # Europe gaps
+    "FR", "IT", "DE", "NL", "PL", "SE", "GR", "PT", "CH", "AT", "IE", "IS",
+    # Oceania
+    "AU",
+)
+_WINDY_CACHE_TTL_S = 8 * 60  # 8 min (free-tier Windy tokens expire after ~10-15 min)
+_WINDY_CACHE_LOCK = threading.Lock()
+_WINDY_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+
+def windy_configured() -> bool:
+    """Return True when WINDY_API_KEY is configured for live global webcams."""
+    return bool(os.getenv("WINDY_API_KEY", "").strip())
+
+
+def _parse_windy_countries(raw: Optional[str] = None) -> List[str]:
+    """Validate and normalize comma-separated ISO2 country codes for Windy v3."""
+    source = raw if raw is not None else os.getenv("WINDY_COUNTRIES", "")
+    if not source or not source.strip():
+        return list(_WINDY_DEFAULT_COUNTRIES)
+    out: List[str] = []
+    seen = set()
+    for part in source.split(","):
+        cc = part.strip().upper()
+        if not cc:
+            continue
+        if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
+            raise ValueError(f"Invalid ISO2 country code for Windy filter: {cc!r}")
+        if cc not in seen:
+            seen.add(cc)
+            out.append(cc)
+    return out or list(_WINDY_DEFAULT_COUNTRIES)
+
+
+def _safe_http_str(url: Any) -> Optional[str]:
+    if not isinstance(url, str):
+        return None
+    s = url.strip()
+    if s.startswith("https://") or s.startswith("http://"):
+        return s
+    return None
+
+
+def _fetch_windy_webcams(
+    limit: Optional[int] = None,
+    countries: Optional[List[str]] = None,
+    max_cameras: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch balanced global webcams from Windy Webcams API v3 when `WINDY_API_KEY` is set.
+
+    Uses `countries=` batching + `limit=50` pagination (respecting the free-tier
+    `offset<=1000` cap) so gap regions (Africa, Middle East, India, South America,
+    Japan, Europe) all receive coverage without exhausting quota on one country.
+    """
     key = os.getenv("WINDY_API_KEY", "").strip()
     if not key:
         return []
+
+    if max_cameras is None:
+        env_cap = os.getenv("WINDY_MAX_CAMERAS", "500").strip()
+        try:
+            total_cap = int(env_cap)
+        except ValueError:
+            total_cap = 500
+    else:
+        total_cap = int(max_cameras)
+    total_cap = max(1, min(1000, total_cap))
+    page_size = max(1, min(50, int(limit) if limit is not None else 50))
+
     try:
-        url = f"https://api.windy.com/webcams/api/v3/webcams?limit={limit}&include=location,images,urls"
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "LocationDetectorHUD/2.0", "x-windy-api-key": key},
-        )
-        with _safe_urlopen(req, timeout=8) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        out: List[Dict[str, Any]] = []
-        for wc in payload.get("webcams") or []:
-            loc = wc.get("location") or {}
-            lat = loc.get("latitude")
-            lon = loc.get("longitude")
-            if lat is None or lon is None:
-                continue
-            urls = wc.get("urls") or {}
-            imgs = (wc.get("images") or {}).get("current") or {}
-            out.append(
-                {
-                    "id": f"windy-{wc.get('webcamId')}",
-                    "name": wc.get("title") or "Windy Webcam",
-                    "lat": float(lat),
-                    "lon": float(lon),
-                    "stream_url": urls.get("detail") or urls.get("player"),
-                    "preview_url": imgs.get("preview") or imgs.get("thumbnail"),
-                    "source": "windy-v3",
-                }
+        target_countries = countries if countries is not None else _parse_windy_countries()
+    except ValueError:
+        target_countries = list(_WINDY_DEFAULT_COUNTRIES)
+
+    # Chunk countries (up to 10 per group) so each region gets a fair share of total_cap
+    chunks: List[List[str]] = [
+        target_countries[i : i + 10] for i in range(0, len(target_countries), 10)
+    ] or [[]]
+    per_chunk_cap = max(1, min(1000, (total_cap + len(chunks) - 1) // len(chunks)))
+
+    out: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for chunk in chunks:
+        if len(out) >= total_cap:
+            break
+        offset = 0
+        fetched_in_chunk = 0
+        while (
+            fetched_in_chunk < per_chunk_cap
+            and len(out) < total_cap
+            and offset < 1000
+        ):
+            req_limit = min(page_size, per_chunk_cap - fetched_in_chunk, total_cap - len(out))
+            params = {
+                "limit": str(req_limit),
+                "offset": str(offset),
+                "include": "location,images,player,urls",
+            }
+            if chunk:
+                params["countries"] = ",".join(chunk)
+            url = f"https://api.windy.com/webcams/api/v3/webcams?{urllib.parse.urlencode(params)}"
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "LocationDetectorHUD/2.0", "x-windy-api-key": key},
             )
-        return out
-    except Exception:
+            try:
+                with _safe_urlopen(req, timeout=10) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                break
+            cams = payload.get("webcams") or []
+            if not cams:
+                break
+            for wc in cams:
+                wid = wc.get("webcamId")
+                cid = f"windy-{wid}"
+                if wid is None or cid in seen_ids:
+                    continue
+                loc = wc.get("location") or {}
+                lat = loc.get("latitude")
+                lon = loc.get("longitude")
+                if lat is None or lon is None:
+                    continue
+                try:
+                    flat, flon = float(lat), float(lon)
+                except (TypeError, ValueError):
+                    continue
+                if not (-90.0 <= flat <= 90.0 and -180.0 <= flon <= 180.0):
+                    continue
+                urls = wc.get("urls") or {}
+                player = wc.get("player") or {}
+                imgs = (wc.get("images") or {}).get("current") or {}
+                preview = _safe_http_str(imgs.get("preview")) or _safe_http_str(imgs.get("thumbnail"))
+                stream = (
+                    _safe_http_str(player.get("live"))
+                    or _safe_http_str(player.get("day"))
+                    or _safe_http_str(urls.get("detail"))
+                    or _safe_http_str(urls.get("player"))
+                    or preview
+                )
+                seen_ids.add(cid)
+                out.append(
+                    {
+                        "id": cid,
+                        "name": str(wc.get("title") or "Windy Webcam").strip()[:140],
+                        "city": str(loc.get("city") or "").strip()[:80],
+                        "country": str(loc.get("countryCode") or "").strip().upper()[:8],
+                        "lat": flat,
+                        "lon": flon,
+                        "url": stream,
+                        "stream_url": stream,
+                        "preview_url": preview,
+                        "media_type": "jpg" if preview else "link",
+                        "source": "windy-v3",
+                    }
+                )
+                fetched_in_chunk += 1
+                if len(out) >= total_cap or fetched_in_chunk >= per_chunk_cap:
+                    break
+            if len(cams) < req_limit:
+                break
+            offset += len(cams)
+    return out
+
+
+def get_windy_webcams_cached(
+    countries: Optional[str] = None,
+    max_cameras: Optional[int] = None,
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """Return cached Windy v3 webcams (8-min TTL to keep tokenized URLs valid)."""
+    if not windy_configured():
         return []
+    parsed_countries = _parse_windy_countries(countries)
+    cache_key = f"{','.join(sorted(parsed_countries))}|{max_cameras or ''}"
+    now = time.time()
+    if not force_refresh:
+        with _WINDY_CACHE_LOCK:
+            hit = _WINDY_CACHE.get(cache_key)
+            if hit and (now - hit[0]) < _WINDY_CACHE_TTL_S:
+                return list(hit[1])
+    items = _fetch_windy_webcams(countries=parsed_countries, max_cameras=max_cameras)
+    with _WINDY_CACHE_LOCK:
+        _WINDY_CACHE[cache_key] = (now, items)
+    return list(items)
 
 
 def _fetch_ottawa_cameras(limit: int = 600) -> List[Dict[str, Any]]:
