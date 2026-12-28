@@ -1559,13 +1559,16 @@ export default function MapLibreGlobe({
   }, [rainFrame, styleTick]);
 
   // Live Thermal Overlay (Open-Meteo 2m temp grid OR NASA GIBS VIIRS NOAA-20 Land Surface Temp)
-  // Uses raster tiles so it drapes seamlessly in BOTH 3D Globe and 2D Mercator (including 360° wrap).
+  // Cross-fades smoothly between dual raster layers so switching 3D or 2D never flashes blank.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
-    const srcId = "thermal-overlay-src";
-    const layerId = "thermal-overlay-layer";
-    const removeThermal = () => {
+
+    const layers: Record<ThermalSource, { srcId: string; layerId: string; targetOpacity: number }> = {
+      "open-meteo": { srcId: "thermal-om-src", layerId: "thermal-om-layer", targetOpacity: 0.72 },
+      nasa: { srcId: "thermal-nasa-src", layerId: "thermal-nasa-layer", targetOpacity: 0.86 },
+    };
+    const safeRemove = (srcId: string, layerId: string) => {
       try {
         if (map.getLayer(layerId)) map.removeLayer(layerId);
         if (map.getSource(srcId)) map.removeSource(srcId);
@@ -1573,14 +1576,62 @@ export default function MapLibreGlobe({
         // Ignore transient style teardown
       }
     };
+    const getOpacity = (layerId: string): number => {
+      try {
+        const val = map.getLayer(layerId)
+          ? (map.getPaintProperty(layerId, "raster-opacity") as number | undefined)
+          : 0;
+        return typeof val === "number" && Number.isFinite(val) ? val : 0;
+      } catch {
+        return 0;
+      }
+    };
+    const setOpacity = (layerId: string, value: number) => {
+      try {
+        if (map.getLayer(layerId)) {
+          map.setPaintProperty(layerId, "raster-opacity", value);
+        }
+      } catch {
+        // Ignore transient style teardown
+      }
+    };
 
     if (resolvedTheme !== "thermal") {
-      removeThermal();
+      safeRemove(layers["open-meteo"].srcId, layers["open-meteo"].layerId);
+      safeRemove(layers.nasa.srcId, layers.nasa.layerId);
       setThermalStatus("idle");
       return;
     }
 
     let cancelled = false;
+    let fadeRaf = 0;
+
+    const crossFadeTo = (incomingKey: ThermalSource) => {
+      const incoming = layers[incomingKey];
+      const outgoingKey: ThermalSource = incomingKey === "nasa" ? "open-meteo" : "nasa";
+      const outgoing = layers[outgoingKey];
+      const startIn = getOpacity(incoming.layerId);
+      const startOut = getOpacity(outgoing.layerId);
+      const durationMs = 460;
+      const startTime = performance.now();
+
+      const step = (now: number) => {
+        if (cancelled) return;
+        const rawT = Math.min(1, (now - startTime) / durationMs);
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        setOpacity(incoming.layerId, startIn + (incoming.targetOpacity - startIn) * eased);
+        if (map.getLayer(outgoing.layerId)) {
+          setOpacity(outgoing.layerId, startOut * (1 - eased));
+        }
+        if (rawT < 1) {
+          fadeRaf = requestAnimationFrame(step);
+        } else {
+          safeRemove(outgoing.srcId, outgoing.layerId);
+        }
+      };
+      fadeRaf = requestAnimationFrame(step);
+    };
+
     const beforeLayer = map.getLayer("base-esri-dark-labels")
       ? "base-esri-dark-labels"
       : map.getLayer("country-borders-layer")
@@ -1588,35 +1639,39 @@ export default function MapLibreGlobe({
         : undefined;
 
     if (activeThermalSource === "nasa") {
-      removeThermal();
       try {
-        map.addSource(srcId, {
-          type: "raster",
-          tiles: [NASA_GIBS_LST_TILE_URL],
-          tileSize: 256,
-          maxzoom: 7,
-          attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 LST)",
-        });
-        map.addLayer(
-          {
-            id: layerId,
+        const { srcId, layerId } = layers.nasa;
+        if (!map.getSource(srcId)) {
+          map.addSource(srcId, {
             type: "raster",
-            source: srcId,
-            paint: {
-              "raster-opacity": 0.86,
-              "raster-fade-duration": 180,
-              "raster-resampling": "linear",
+            tiles: [NASA_GIBS_LST_TILE_URL],
+            tileSize: 256,
+            maxzoom: 7,
+            attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 LST)",
+          });
+          map.addLayer(
+            {
+              id: layerId,
+              type: "raster",
+              source: srcId,
+              paint: {
+                "raster-opacity": 0,
+                "raster-fade-duration": 220,
+                "raster-resampling": "linear",
+              },
             },
-          },
-          beforeLayer
-        );
+            beforeLayer
+          );
+        }
         setThermalMeta(null);
         setThermalStatus("ready");
+        crossFadeTo("nasa");
       } catch {
         setThermalStatus("error");
       }
       return () => {
         cancelled = true;
+        if (fadeRaf) cancelAnimationFrame(fadeRaf);
       };
     }
 
@@ -1628,38 +1683,47 @@ export default function MapLibreGlobe({
     fetchOpenMeteoThermalGrid(forceRefresh)
       .then(({ meta, version }) => {
         if (cancelled || !mapRef.current || !readyRef.current) return;
-        removeThermal();
-        map.addSource(srcId, {
-          type: "raster",
-          tiles: [thermalOpenMeteoTileUrl(version)],
-          tileSize: 256,
-          maxzoom: 6,
-          attribution: "Open-Meteo",
-        });
-        map.addLayer(
-          {
-            id: layerId,
+        const { srcId, layerId } = layers["open-meteo"];
+        if (!map.getSource(srcId)) {
+          map.addSource(srcId, {
             type: "raster",
-            source: srcId,
-            paint: {
-              "raster-opacity": 0.72,
-              "raster-fade-duration": 220,
-              "raster-resampling": "linear",
+            tiles: [thermalOpenMeteoTileUrl(version)],
+            tileSize: 256,
+            maxzoom: 6,
+            attribution: "Open-Meteo",
+          });
+          map.addLayer(
+            {
+              id: layerId,
+              type: "raster",
+              source: srcId,
+              paint: {
+                "raster-opacity": 0,
+                "raster-fade-duration": 220,
+                "raster-resampling": "linear",
+              },
             },
-          },
-          beforeLayer
-        );
+            beforeLayer
+          );
+        } else {
+          const existing = map.getSource(srcId) as maplibregl.RasterTileSource | undefined;
+          if (forceRefresh && existing) {
+            existing.setTiles([thermalOpenMeteoTileUrl(version)]);
+          }
+        }
         setThermalMeta(meta);
         setThermalStatus("ready");
+        crossFadeTo("open-meteo");
       })
       .catch(() => {
         if (cancelled) return;
-        removeThermal();
+        safeRemove(layers["open-meteo"].srcId, layers["open-meteo"].layerId);
         setThermalStatus("error");
       });
 
     return () => {
       cancelled = true;
+      if (fadeRaf) cancelAnimationFrame(fadeRaf);
     };
   }, [resolvedTheme, activeThermalSource, styleTick, thermalRetryTick]);
 
@@ -2787,20 +2851,26 @@ export default function MapLibreGlobe({
         </div>
       )}
 
-      {/* Bottom-left Thermal temperature gradient legend + Open-Meteo / NASA LST switcher */}
+      {/* Bottom-left Thermal temperature gradient legend + gliding Open-Meteo / NASA LST switch (soft glass) */}
       {resolvedTheme === "thermal" && (() => {
-        const legend = THERMAL_LEGENDS[activeThermalSource];
+        const isNasa = activeThermalSource === "nasa";
+        const omLegend = THERMAL_LEGENDS["open-meteo"];
+        const nasaLegend = THERMAL_LEGENDS.nasa;
+        const activeLegend = isNasa ? nasaLegend : omLegend;
         return (
           <div
             style={{ left: dockLeftOffset + 10 }}
             className="pointer-events-none fixed bottom-14 z-[1001] flex max-w-[calc(100vw-84px)] flex-wrap items-end gap-2 transition-[left] duration-300"
           >
-            {/* Temperature gradient & °C range box (liquid glass) */}
-            <div className="gd-liquid-glass pointer-events-auto relative flex min-w-[196px] flex-col gap-1.5 rounded-2xl px-3 py-2 font-mono">
-              <div className="relative z-10 flex items-center justify-between gap-3">
-                <span className="flex items-center gap-1.5 text-[9px] font-semibold tracking-wider text-amber-100">
+            {/* Smoothly expanding & cross-fading temperature gradient box */}
+            <div
+              style={{ width: isNasa ? 298 : 264 }}
+              className="gd-liquid-glass pointer-events-auto relative flex flex-col gap-1.5 rounded-2xl px-3 py-2 font-mono transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            >
+              <div className="relative z-10 flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1.5 text-[9px] font-semibold tracking-wider text-amber-100">
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       thermalStatus === "loading"
                         ? "animate-pulse bg-amber-400"
                         : thermalStatus === "error"
@@ -2808,56 +2878,107 @@ export default function MapLibreGlobe({
                           : "bg-emerald-400"
                     }`}
                   />
-                  {legend.title}
+                  <span className="relative h-3.5 w-[144px] overflow-hidden whitespace-nowrap">
+                    <span
+                      className={`absolute inset-0 flex items-center transition-all duration-300 ${
+                        isNasa ? "-translate-y-1 opacity-0" : "translate-y-0 opacity-100"
+                      }`}
+                    >
+                      {omLegend.title}
+                    </span>
+                    <span
+                      className={`absolute inset-0 flex items-center transition-all duration-300 ${
+                        isNasa ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0"
+                      }`}
+                    >
+                      {nasaLegend.title}
+                    </span>
+                  </span>
                 </span>
                 {thermalStatus === "loading" ? (
-                  <span className="text-[8.5px] text-zinc-200/80">LOADING…</span>
+                  <span className="shrink-0 text-[8.5px] text-zinc-200/80">LOADING…</span>
                 ) : thermalStatus === "error" ? (
                   <button
                     type="button"
                     onClick={() => setThermalRetryTick((t) => t + 1)}
-                    className="rounded-full border border-red-400/40 bg-red-500/10 px-1.5 py-0.5 text-[8.5px] text-red-200 transition hover:bg-red-500/20"
+                    className="shrink-0 rounded-full border border-red-400/40 bg-red-500/10 px-1.5 py-0.5 text-[8.5px] text-red-200 transition hover:bg-red-500/20"
                   >
                     RETRY
                   </button>
                 ) : (
-                  <span className="text-[8.5px] tabular-nums text-zinc-200/80">
-                    {activeThermalSource === "open-meteo" && thermalMeta
+                  <span className="shrink-0 whitespace-nowrap text-[8.5px] tabular-nums text-zinc-200/80 transition-opacity duration-300">
+                    {!isNasa && thermalMeta
                       ? `${thermalMeta.minC}° / ${thermalMeta.maxC}°C`
-                      : legend.note}
+                      : activeLegend.note}
                   </span>
                 )}
               </div>
 
-              <div
-                className="gd-liquid-bar relative z-10 h-2.5 w-full rounded-full"
-                style={{ background: legend.gradientCss }}
-              />
+              {/* Stacked dual gradient strips for silky cross-fade + expansion */}
+              <div className="gd-liquid-bar relative z-10 h-2.5 w-full overflow-hidden rounded-full">
+                <div
+                  className="gd-thermal-grad-layer"
+                  style={{
+                    background: omLegend.gradientCss,
+                    opacity: isNasa ? 0 : 1,
+                    transform: isNasa ? "scaleX(0.92)" : "scaleX(1)",
+                  }}
+                />
+                <div
+                  className="gd-thermal-grad-layer"
+                  style={{
+                    background: nasaLegend.gradientCss,
+                    opacity: isNasa ? 1 : 0,
+                    transform: isNasa ? "scaleX(1)" : "scaleX(0.88)",
+                  }}
+                />
+              </div>
 
-              <div className="relative z-10 flex items-center justify-between text-[9px] tabular-nums text-zinc-100/90">
-                {legend.ticks.map((t, idx) => (
-                  <span key={`${activeThermalSource}-${idx}`}>
-                    {t}
-                    {idx === legend.ticks.length - 1 ? "C" : ""}
-                  </span>
-                ))}
+              {/* Stacked °C ticks cross-fade smoothly with zero height jump */}
+              <div className="relative z-10 h-3.5 text-[9px] tabular-nums text-zinc-100/90">
+                <div
+                  className={`absolute inset-0 flex items-center justify-between transition-all duration-300 ease-out ${
+                    isNasa ? "-translate-y-1 opacity-0" : "translate-y-0 opacity-100"
+                  }`}
+                >
+                  {omLegend.ticks.map((t, idx) => (
+                    <span key={`om-${idx}`}>
+                      {t}
+                      {idx === omLegend.ticks.length - 1 ? "C" : ""}
+                    </span>
+                  ))}
+                </div>
+                <div
+                  className={`absolute inset-0 flex items-center justify-between transition-all duration-300 ease-out ${
+                    isNasa ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0"
+                  }`}
+                >
+                  {nasaLegend.ticks.map((t, idx) => (
+                    <span key={`nasa-${idx}`}>
+                      {t}
+                      {idx === nasaLegend.ticks.length - 1 ? "C" : ""}
+                    </span>
+                  ))}
+                </div>
               </div>
             </div>
 
-            {/* Source toggle right beside the gradient box (liquid glass) */}
+            {/* Gliding soft-glass switch beside the gradient box */}
             <div
               role="group"
               aria-label="Thermal data source"
-              className="gd-liquid-glass pointer-events-auto relative flex items-center gap-0.5 rounded-full p-1 font-mono text-[9.5px]"
+              className="gd-liquid-glass pointer-events-auto relative grid grid-cols-2 items-center rounded-full p-1 font-mono text-[9.5px]"
             >
+              <span
+                aria-hidden="true"
+                className={`gd-thermal-thumb ${isNasa ? "is-nasa" : ""}`}
+              />
               <button
                 type="button"
                 onClick={() => setThermalSource("open-meteo")}
-                aria-pressed={activeThermalSource === "open-meteo"}
-                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition ${
-                  activeThermalSource === "open-meteo"
-                    ? "gd-liquid-glass-active"
-                    : "border border-transparent text-zinc-200/75 hover:bg-white/10 hover:text-white"
+                aria-pressed={!isNasa}
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition-colors duration-300 ${
+                  !isNasa ? "text-amber-200" : "text-zinc-200/70 hover:text-white"
                 }`}
                 title="Live Open-Meteo global 2m air temperature"
               >
@@ -2866,11 +2987,9 @@ export default function MapLibreGlobe({
               <button
                 type="button"
                 onClick={() => setThermalSource("nasa")}
-                aria-pressed={activeThermalSource === "nasa"}
-                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition ${
-                  activeThermalSource === "nasa"
-                    ? "gd-liquid-glass-active"
-                    : "border border-transparent text-zinc-200/75 hover:bg-white/10 hover:text-white"
+                aria-pressed={isNasa}
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition-colors duration-300 ${
+                  isNasa ? "text-amber-200" : "text-zinc-200/70 hover:text-white"
                 }`}
                 title="NASA GIBS VIIRS NOAA-20 satellite land surface temperature"
               >
