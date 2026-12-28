@@ -64,12 +64,16 @@ function HlsVideoPlayer({
             hlsInstance = new Hls({
               enableWorker: true,
               lowLatencyMode: true,
-              maxBufferLength: 10,
+              capLevelToPlayerSize: true,
+              startLevel: -1,
+              maxBufferLength: 8,
+              maxMaxBufferLength: 16,
+              backBufferLength: 8,
             });
             hlsInstance.loadSource(src);
             hlsInstance.attachMedia(video);
             hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-              video.play().catch(() => {});
+              if (!document.hidden) video.play().catch(() => {});
             });
             hlsInstance.on(Hls.Events.ERROR, (_ev: unknown, data: { fatal?: boolean }) => {
               if (data?.fatal && !destroyed) onError();
@@ -83,8 +87,18 @@ function HlsVideoPlayer({
         });
     }
 
+    const onVisibility = () => {
+      if (document.hidden) {
+        video.pause();
+      } else if (!destroyed) {
+        video.play().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
       destroyed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       if (hlsInstance) {
         try {
           hlsInstance.destroy();
@@ -289,6 +303,7 @@ function CameraTile({
             src={withCacheBust(previewUrl, nonce)}
             alt={safeName}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
             className="h-full w-full object-cover"

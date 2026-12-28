@@ -1405,19 +1405,20 @@ def _fetch_hongkong_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
 # Used when WINDY_API_KEY is set and WINDY_COUNTRIES is omitted.
 _WINDY_DEFAULT_COUNTRIES: Tuple[str, ...] = (
     # Africa
-    "NG", "EG", "KE", "MA", "ET", "GH", "TZ", "SN", "DZ", "TN",
+    "NG", "EG", "KE", "MA", "ET", "GH", "TZ", "SN", "DZ", "TN", "MU", "NA",
     # Middle East
-    "AE", "SA", "TR", "QA", "IL", "JO",
+    "AE", "SA", "TR", "QA", "IL", "JO", "KW", "OM", "BH",
     # South Asia (India & neighbors)
-    "IN", "PK", "BD", "LK",
+    "IN", "PK", "BD", "LK", "NP",
     # East & SE Asia
-    "JP", "KR", "TH", "VN", "MY", "PH",
+    "JP", "KR", "TH", "VN", "MY", "PH", "ID", "TW",
     # South & Central America
-    "BR", "AR", "CL", "CO", "PE", "MX",
+    "BR", "AR", "CL", "CO", "PE", "MX", "EC", "UY", "CR", "PA",
     # Europe gaps
-    "FR", "IT", "DE", "NL", "PL", "SE", "GR", "PT", "CH", "AT", "IE", "IS",
+    "FR", "IT", "DE", "NL", "BE", "PL", "SE", "DK", "GR", "PT", "CH", "AT", "IE", "IS",
+    "CZ", "SK", "HU", "RO", "BG", "HR", "UA", "EE", "LV", "LT",
     # Oceania
-    "AU",
+    "AU", "NZ",
 )
 _WINDY_CACHE_TTL_S = 8 * 60  # 8 min (free-tier Windy tokens expire after ~10-15 min)
 _WINDY_CACHE_LOCK = threading.Lock()
@@ -1635,31 +1636,33 @@ def _fetch_ottawa_cameras(limit: int = 600) -> List[Dict[str, Any]]:
 
 
 def _load_global_bundle_cameras() -> List[Dict[str, Any]]:
-    """Load pre-synced verified open-gov snapshot bundle (15k+ global cams)."""
-    bundle_path = Path(__file__).parent / "frontend" / "public" / "data" / "global_cameras.json"
-    if not bundle_path.exists():
-        return []
-    try:
-        payload = json.loads(bundle_path.read_text(encoding="utf-8"))
-        rows = payload.get("cams") or []
-        out: List[Dict[str, Any]] = []
-        for r in rows:
-            if not isinstance(r, list) or len(r) < 8:
-                continue
-            out.append(
-                {
-                    "id": str(r[0]),
-                    "name": str(r[1]),
-                    "lat": float(r[2]),
-                    "lon": float(r[3]),
-                    "stream_url": str(r[4]),
-                    "preview_url": str(r[4]),
-                    "source": str(r[7]),
-                }
-            )
-        return out
-    except Exception:
-        return []
+    """Load pre-synced verified open-gov snapshot bundles (global_cameras.json + les_verified.json)."""
+    data_dir = Path(__file__).parent / "frontend" / "public" / "data"
+    out: List[Dict[str, Any]] = []
+    for fname in ("global_cameras.json", "les_verified.json"):
+        bundle_path = data_dir / fname
+        if not bundle_path.exists():
+            continue
+        try:
+            payload = json.loads(bundle_path.read_text(encoding="utf-8"))
+            rows = payload.get("cams") or []
+            for r in rows:
+                if not isinstance(r, list) or len(r) < 8:
+                    continue
+                out.append(
+                    {
+                        "id": str(r[0]),
+                        "name": str(r[1]),
+                        "lat": float(r[2]),
+                        "lon": float(r[3]),
+                        "stream_url": str(r[4]),
+                        "preview_url": str(r[4]) if (len(r) < 9 or r[8] in ("jpg", "mjpeg")) else None,
+                        "source": str(r[7]),
+                    }
+                )
+        except Exception:
+            continue
+    return out
 
 
 def sync_cctv_cameras() -> int:

@@ -24,6 +24,7 @@ from __future__ import annotations
 import concurrent.futures
 import gzip
 import json
+import math
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -50,6 +51,25 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 OUT_PATH = Path(__file__).resolve().parent.parent / "frontend" / "public" / "data" / "global_cameras.json"
+LES_OUT_PATH = Path(__file__).resolve().parent.parent / "frontend" / "public" / "data" / "les_verified.json"
+
+VERIFIED_LES_FAMILIES = {
+    "caltrans",
+    "vdot",
+    "mndot",
+    "mdsha",
+    "seattle_sdot",
+    "ladotd_511",
+    "deldot",
+    "vegvesen_video",
+    "cctv-jogjakota",
+    "atcs-cianjur",
+    "cctv-kebumen",
+    "atcs-tasikmalaya",
+    "cctv-padang",
+    "tdx_city_cctv",
+    "hessen_mobil",
+}
 
 CR511_SITES: List[Tuple[str, str, str, str, str]] = [
     # (prefix, host, country, region, label)
@@ -100,7 +120,50 @@ _COUNTRY_BOUNDS: Dict[str, Tuple[float, float, float, float]] = {
     "ZA": (-36.0, -21.0, 15.0, 34.0),
     "NO": (57.0, 81.5, 3.0, 33.0),
     "ES": (27.0, 44.5, -19.0, 5.0),
+    "DE": (47.0, 55.2, 5.5, 15.5),
+    "ID": (-11.5, 6.5, 94.5, 141.5),
+    "TW": (21.5, 25.5, 119.0, 122.5),
 }
+
+
+def _utm30n_to_wgs84(easting: float, northing: float) -> Tuple[float, float]:
+    """Convert EPSG:25830 (UTM Zone 30N, ETRS89/WGS84) coordinates to (lat, lon)."""
+    a = 6378137.0
+    e2 = 0.0066943799901413165
+    e1 = (1.0 - math.sqrt(1.0 - e2)) / (1.0 + math.sqrt(1.0 - e2))
+    k0 = 0.9996
+    x = easting - 500000.0
+    y = northing
+    m = y / k0
+    mu = m / (a * (1.0 - e2 / 4.0 - 3.0 * e2**2 / 64.0 - 5.0 * e2**3 / 256.0))
+    phi1 = (
+        mu
+        + (3.0 * e1 / 2.0 - 27.0 * e1**3 / 32.0) * math.sin(2.0 * mu)
+        + (21.0 * e1**2 / 16.0 - 55.0 * e1**4 / 32.0) * math.sin(4.0 * mu)
+        + (151.0 * e1**3 / 96.0) * math.sin(6.0 * mu)
+        + (1097.0 * e1**4 / 512.0) * math.sin(8.0 * mu)
+    )
+    ep2 = e2 / (1.0 - e2)
+    sin_p = math.sin(phi1)
+    cos_p = math.cos(phi1)
+    tan_p = math.tan(phi1)
+    c1 = ep2 * cos_p**2
+    t1 = tan_p**2
+    n1 = a / math.sqrt(1.0 - e2 * sin_p**2)
+    r1 = a * (1.0 - e2) / ((1.0 - e2 * sin_p**2) ** 1.5)
+    d = x / (n1 * k0)
+    lat = phi1 - (n1 * tan_p / r1) * (
+        d**2 / 2.0
+        - (5.0 + 3.0 * t1 + 10.0 * c1 - 4.0 * c1**2 - 9.0 * ep2) * d**4 / 24.0
+        + (61.0 + 90.0 * t1 + 298.0 * c1 + 45.0 * t1**2 - 252.0 * ep2 - 3.0 * c1**2) * d**6 / 720.0
+    )
+    lon0 = math.radians(-3.0)  # UTM zone 30N central meridian
+    lon = lon0 + (
+        d
+        - (1.0 + 2.0 * t1 + c1) * d**3 / 6.0
+        + (5.0 - 2.0 * c1 + 28.0 * t1 - 3.0 * c1**2 + 8.0 * ep2 + 24.0 * t1**2) * d**5 / 120.0
+    ) / cos_p
+    return math.degrees(lat), math.degrees(lon)
 
 
 def _coord_in_country(country: str, lat: float, lon: float) -> bool:
@@ -286,6 +349,177 @@ def fetch_nzta() -> Tuple[str, List[List[Any]]]:
         return label, []
 
 
+def fetch_drivebc() -> Tuple[str, List[List[Any]]]:
+    label = "DriveBC"
+    try:
+        data = _get_json("https://www.drivebc.ca/api/webcams/", timeout=25)
+        items = data if isinstance(data, list) else []
+        rows: List[List[Any]] = []
+        for c in items:
+            if c.get("is_on") is False:
+                continue
+            cid = c.get("id")
+            coords = (c.get("location") or {}).get("coordinates") or []
+            if cid is None or len(coords) < 2:
+                continue
+            lon, lat = float(coords[0]), float(coords[1])
+            if not _coord_in_country("CA", lat, lon):
+                continue
+            img_url = f"https://www.drivebc.ca/images/{cid}.jpg"
+            name = str(c.get("name") or f"DriveBC Cam {cid}").strip()
+            region = str(c.get("region_name") or "British Columbia").strip()
+            rows.append([
+                f"bc-{cid}",
+                name[:80],
+                round(lat, 5),
+                round(lon, 5),
+                img_url,
+                region[:60],
+                "CA",
+                label,
+                "jpg",
+            ])
+        return label, rows
+    except Exception as exc:
+        print(f"[warn] {label} failed: {exc}")
+        return label, []
+
+
+def _check_https_image(url: str) -> bool:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"})
+        with _safe_urlopen(req, timeout=8) as resp:
+            ct = (resp.headers.get("Content-Type") or "").lower()
+            return resp.status == 200 and ct.startswith("image/")
+    except Exception:
+        return False
+
+
+def fetch_euskadi() -> Tuple[str, List[List[Any]]]:
+    label = "Euskadi Traffic"
+    rows: List[List[Any]] = []
+    host_https_ok: Dict[str, bool] = {}
+    try:
+        page = 1
+        total_pages = 1
+        while page <= total_pages and page <= 30:
+            data = _get_json(f"https://api.euskadi.eus/traffic/v1.0/cameras?page={page}", timeout=20)
+            total_pages = int(data.get("totalPages") or 1)
+            cams = data.get("cameras") or []
+            if not cams:
+                break
+            for c in cams:
+                raw_img = str(c.get("urlImage") or "").strip()
+                if not raw_img:
+                    continue
+                img_url = "https://" + raw_img[len("http://"):] if raw_img.startswith("http://") else raw_img
+                if not img_url.startswith("https://"):
+                    continue
+                host = urllib.parse.urlparse(img_url).netloc.lower()
+                if not host:
+                    continue
+                if host not in host_https_ok:
+                    host_https_ok[host] = _check_https_image(img_url)
+                if not host_https_ok[host]:
+                    continue
+                try:
+                    raw_lat = float(c.get("latitude"))
+                    raw_lon = float(c.get("longitude"))
+                except (TypeError, ValueError):
+                    continue
+                # Euskadi API returns UTM Zone 30N (EPSG:25830) meters when magnitude > 180
+                if abs(raw_lat) > 90 or abs(raw_lon) > 180:
+                    lat, lon = _utm30n_to_wgs84(raw_lon, raw_lat)
+                else:
+                    lat, lon = raw_lat, raw_lon
+                if not _coord_in_country("ES", lat, lon):
+                    continue
+                cid = str(c.get("cameraId") or len(rows) + 1)
+                name = str(c.get("cameraName") or "").strip() or f"Euskadi Cam {cid}"
+                road = str(c.get("road") or "").strip()
+                addr = str(c.get("address") or "Basque Country").strip()
+                title = f"{road} · {name}" if road else name
+                rows.append([
+                    f"es-eus-{cid}",
+                    title[:80],
+                    round(lat, 5),
+                    round(lon, 5),
+                    img_url,
+                    addr[:60],
+                    "ES",
+                    label,
+                    "jpg",
+                ])
+            page += 1
+        return label, rows
+    except Exception as exc:
+        print(f"[warn] {label} failed: {exc}")
+        return label, []
+
+
+def sync_les_verified() -> None:
+    """Build compact verified CC-BY-4.0 Live-Environment-Streams bundle (`les_verified.json`)."""
+    url = "https://raw.githubusercontent.com/william-ricchiuti/Live-Environment-Streams/main/streams.geojson"
+    try:
+        data = _get_json(url, timeout=30)
+        features = data.get("features") or []
+        rows: List[List[Any]] = []
+        sources: Dict[str, int] = {}
+        seen = set()
+        for i, f in enumerate(features):
+            p = f.get("properties") or {}
+            coords = (f.get("geometry") or {}).get("coordinates") or []
+            fam = str(p.get("source_family") or "")
+            if fam not in VERIFIED_LES_FAMILIES or len(coords) < 2:
+                continue
+            stream_url = str(p.get("url") or "").strip()
+            if not stream_url.startswith("https://"):
+                continue
+            lon, lat = float(coords[0]), float(coords[1])
+            cc = str(p.get("country_code") or "").upper()
+            if not _coord_in_country(cc, lat, lon):
+                continue
+            raw_type = str(p.get("url_type") or "").lower()
+            if raw_type == "hls" or ".m3u8" in stream_url:
+                mtype = "hls"
+            elif raw_type == "mp4" or ".mp4" in stream_url:
+                mtype = "mp4"
+            elif raw_type == "mjpeg":
+                mtype = "mjpeg"
+            else:
+                continue
+            cid = f"les-{fam}-{i}"
+            if cid in seen:
+                continue
+            seen.add(cid)
+            name = str(p.get("name") or p.get("display_name") or "Live Stream").strip()[:90]
+            city = str(p.get("display_name") or cc).strip()[:60]
+            src_label = str(p.get("attribution") or fam).strip()[:60]
+            rows.append([
+                cid,
+                name,
+                round(lat, 5),
+                round(lon, 5),
+                stream_url,
+                city,
+                cc,
+                src_label,
+                mtype,
+            ])
+            sources[fam] = sources.get(fam, 0) + 1
+        payload = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(rows),
+            "license": "CC-BY-4.0 (Live-Environment-Streams)",
+            "sources": dict(sorted(sources.items(), key=lambda kv: -kv[1])),
+            "cams": rows,
+        }
+        LES_OUT_PATH.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+        print(f"Wrote {len(rows)} verified LES streams -> {LES_OUT_PATH} ({LES_OUT_PATH.stat().st_size / 1024:.1f} KB)")
+    except Exception as exc:
+        print(f"[warn] LES verified bundle failed: {exc}")
+
+
 def main() -> None:
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     all_rows: List[List[Any]] = []
@@ -296,7 +530,9 @@ def main() -> None:
         futs = [ex.submit(fetch_cr511, spec) for spec in CR511_SITES]
         futs.append(ex.submit(fetch_norway))
         futs.append(ex.submit(fetch_nzta))
+        futs.append(ex.submit(fetch_drivebc))
         futs.append(ex.submit(fetch_spain_catalonia))
+        futs.append(ex.submit(fetch_euskadi))
         for fut in concurrent.futures.as_completed(futs):
             label, rows = fut.result()
             added = 0
@@ -319,6 +555,7 @@ def main() -> None:
     OUT_PATH.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
     size_kb = OUT_PATH.stat().st_size / 1024
     print(f"Wrote {len(all_rows)} cameras -> {OUT_PATH} ({size_kb:.1f} KB)")
+    sync_les_verified()
 
 
 if __name__ == "__main__":
