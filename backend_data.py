@@ -1025,7 +1025,7 @@ def _fetch_digitraffic_ais(limit: int = 45) -> List[Dict[str, Any]]:
             "Accept-Encoding": "gzip",
         },
     )
-    with urllib.request.urlopen(req, timeout=7, context=get_ssl_context()) as resp:
+    with _safe_urlopen(req, timeout=7) as resp:
         raw_bytes = resp.read()
         if resp.headers.get("Content-Encoding", "").lower() == "gzip":
             raw_bytes = gzip.decompress(raw_bytes)
@@ -2013,7 +2013,7 @@ def get_air_quality_grid() -> List[Dict[str, Any]]:
     )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=8) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw if isinstance(raw, list) else [raw]
         items: List[Dict[str, Any]] = []
@@ -2090,7 +2090,7 @@ def get_internet_outages(limit: int = 80) -> List[Dict[str, Any]]:
                     "Authorization": f"Bearer {cf_token}",
                 },
             )
-            with urllib.request.urlopen(cf_req, timeout=8, context=get_ssl_context()) as resp:
+            with _safe_urlopen(cf_req, timeout=8) as resp:
                 cf_raw = json.loads(resp.read().decode("utf-8"))
             annotations = (cf_raw.get("result") or {}).get("annotations") or []
             for ann in annotations:
@@ -2131,7 +2131,7 @@ def get_internet_outages(limit: int = 80) -> List[Dict[str, Any]]:
     )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-        with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=10) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         for alert in raw.get("data") or []:
             entity = alert.get("entity") or {}
@@ -2206,8 +2206,8 @@ def get_disasters(limit: int = 35) -> List[Dict[str, Any]]:
             "https://www.gdacs.org/xml/rss.xml",
             headers={"User-Agent": "LocationDetectorHUD/2.1"},
         )
-        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
-            root = ET.fromstring(resp.read())
+        with _safe_urlopen(req, timeout=8) as resp:
+            root = _safe_parse_xml(resp.read())
         ns = {
             "georss": "http://www.georss.org/georss",
             "gdacs": "http://www.gdacs.org",
@@ -2244,7 +2244,7 @@ def get_disasters(limit: int = 35) -> List[Dict[str, Any]]:
                 {"appname": rw_app, "limit": "15", "preset": "latest"}
             )
             req = urllib.request.Request(rw_url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-            with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
+            with _safe_urlopen(req, timeout=8) as resp:
                 rw_raw = json.loads(resp.read().decode("utf-8"))
             countries_by_name = {c["name"].lower(): c for c in get_countries()}
             for d in rw_raw.get("data") or []:
@@ -2315,7 +2315,7 @@ def get_cyclones(limit: int = 20) -> List[Dict[str, Any]]:
             "https://www.nhc.noaa.gov/CurrentStorms.json",
             headers={"User-Agent": "LocationDetectorHUD/2.1"},
         )
-        with urllib.request.urlopen(req, timeout=7, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=7) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         for storm in raw.get("activeStorms") or []:
             lat = storm.get("latitudeNumeric")
@@ -2654,7 +2654,7 @@ def _fetch_wb_bulk_indicator(indicator: str) -> Dict[str, Tuple[float, str]]:
     )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-        with urllib.request.urlopen(req, timeout=12, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         out: Dict[str, Tuple[float, str]] = {}
@@ -3007,7 +3007,13 @@ def lookup_host_geoip(target: str) -> Dict[str, Any]:
         host = urllib.parse.urlparse(raw).hostname or ""
     else:
         host = raw.split("/")[0].split(":")[0].strip()
-    if not host or host.lower() in ("localhost", "0.0.0.0"):
+    if not host or host.lower() == "localhost":
+        raise ValueError("Localhost targets are not allowed")
+    try:
+        parsed_literal = ipaddress.ip_address(host)
+    except ValueError:
+        parsed_literal = None
+    if parsed_literal is not None and parsed_literal.is_unspecified:
         raise ValueError("Localhost targets are not allowed")
 
     try:
@@ -3044,7 +3050,7 @@ def lookup_host_geoip(target: str) -> Dict[str, Any]:
 
     url = f"https://ipwho.is/{urllib.parse.quote(resolved_ip)}"
     req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
-    with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
+    with _safe_urlopen(req, timeout=6) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data.get("success", True):
         raise ValueError(data.get("message") or "GeoIP lookup failed")

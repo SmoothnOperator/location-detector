@@ -53,6 +53,19 @@ _CACHE_LOCK = threading.RLock()
 _CACHE: Dict[str, Dict[str, Any]] = {}
 _LAYER_META: Dict[str, Dict[str, Any]] = {}
 
+
+def _safe_parse_xml(raw_xml: bytes) -> ET.Element:
+    """Parse XML safely via defusedxml when available, rejecting DTD/entities otherwise."""
+    try:
+        import defusedxml.ElementTree as defused_et  # type: ignore
+
+        return defused_et.fromstring(raw_xml)
+    except ImportError:
+        head = raw_xml[:4096].upper()
+        if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+            raise ValueError("XML DTD/entity declarations are forbidden")
+        return ET.fromstring(raw_xml)  # nosec B314 — DTD/entities rejected above
+
 # Credit / rate-limit state for OpenSky & AviationWeather.gov
 _OPENSKY_STATE: Dict[str, Any] = {
     "day": "",
@@ -679,7 +692,7 @@ def _fetch_gdacs_alerts(limit: int = 20) -> List[Dict[str, Any]]:
     """Parse UN/EC GDACS RSS alerts with GeoRSS coordinates."""
     try:
         xml_bytes = _fetch_bytes("https://www.gdacs.org/xml/rss.xml", timeout=8)
-        root = ET.fromstring(xml_bytes)
+        root = _safe_parse_xml(xml_bytes)
         ns = {
             "georss": "http://www.georss.org/georss",
             "gdacs": "http://www.gdacs.org",

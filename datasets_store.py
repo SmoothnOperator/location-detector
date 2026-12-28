@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import threading
+import urllib.parse
 import urllib.request
 import zipfile
 from contextlib import closing
@@ -413,10 +414,12 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
 
 
 def _download_bytes(url: str, timeout: int = 30) -> bytes:
+    if urllib.parse.urlparse(url).scheme not in ("http", "https"):
+        raise ValueError("Disallowed outbound URL scheme")
     req = urllib.request.Request(
         url, headers={"User-Agent": "LocationDetectorHUD/2.0"}
     )
-    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:  # nosec B310 — scheme validated above
         return resp.read()
 
 
@@ -434,11 +437,28 @@ def _record_sync(conn: sqlite3.Connection, name: str, count: int, url: str) -> N
     )
 
 
+_TABLE_COUNT_QUERIES: Dict[str, str] = {
+    "geonames_cities": "SELECT COUNT(*) FROM geonames_cities",
+    "airports": "SELECT COUNT(*) FROM airports",
+    "ports": "SELECT COUNT(*) FROM ports",
+    "power_plants": "SELECT COUNT(*) FROM power_plants",
+    "india_pincodes": "SELECT COUNT(*) FROM india_pincodes",
+    "india_rto": "SELECT COUNT(*) FROM india_rto",
+    "india_rail_stations": "SELECT COUNT(*) FROM india_rail_stations",
+    "india_std_codes": "SELECT COUNT(*) FROM india_std_codes",
+    "cctv_feeds": "SELECT COUNT(*) FROM cctv_feeds",
+    "news_sources": "SELECT COUNT(*) FROM news_sources",
+}
+
+
 def _table_count(table: str) -> int:
+    sql = _TABLE_COUNT_QUERIES.get(table)
+    if not sql:
+        raise ValueError(f"Unknown dataset table: {table}")
     init_geo_tables()
     with _DB_LOCK:
         with closing(_connect()) as conn:
-            row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+            row = conn.execute(sql).fetchone()
             return int(row[0] or 0)
 
 
@@ -1343,24 +1363,12 @@ def match_ocr_to_locations(clues: Iterable[str]) -> List[Dict[str, Any]]:
 def get_geo_dataset_stats() -> Dict[str, Any]:
     """Return row counts and sync timestamps for all SQLite geo reference tables."""
     init_geo_tables()
-    tables = [
-        "geonames_cities",
-        "airports",
-        "ports",
-        "power_plants",
-        "india_pincodes",
-        "india_rto",
-        "india_rail_stations",
-        "india_std_codes",
-        "cctv_feeds",
-        "news_sources",
-    ]
     counts: Dict[str, int] = {}
     meta: Dict[str, Any] = {}
     with _DB_LOCK:
         with closing(_connect()) as conn:
-            for tbl in tables:
-                counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0] or 0)
+            for tbl, sql in _TABLE_COUNT_QUERIES.items():
+                counts[tbl] = int(conn.execute(sql).fetchone()[0] or 0)
             for row in conn.execute("SELECT * FROM dataset_sync_meta").fetchall():
                 meta[row["dataset_name"]] = {
                     "row_count": int(row["row_count"]),

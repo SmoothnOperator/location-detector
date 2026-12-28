@@ -11,12 +11,20 @@ from __future__ import annotations
 import csv
 import io
 import json
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from datasets_store import get_geo_dataset_stats, sync_all_geo_datasets
 from geo_utils import get_ssl_context, is_in_india
+
+
+def _safe_urlopen(req: urllib.request.Request, timeout: float = 30.0):
+    """Open an outbound HTTP/HTTPS request after validating URL scheme."""
+    if urllib.parse.urlparse(req.full_url).scheme not in ("http", "https"):
+        raise ValueError("Disallowed outbound URL scheme")
+    return urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context())  # nosec B310 — scheme validated above
 
 BASE_DIR = Path(__file__).parent
 DATASETS_DIR = BASE_DIR / "datasets"
@@ -187,7 +195,7 @@ def fetch_osv5m_subset(
     coords_for_gallery: List[Dict[str, Any]] = []
     scanned = 0
 
-    with urllib.request.urlopen(req, timeout=30, context=get_ssl_context()) as resp:
+    with _safe_urlopen(req, timeout=30) as resp:
         text_stream = io.TextIOWrapper(resp, encoding="utf-8", errors="ignore")
         reader = csv.DictReader(text_stream)
         for row in reader:
@@ -216,9 +224,7 @@ def fetch_osv5m_subset(
                             thumb_url,
                             headers={"User-Agent": "LocationDetectorHUD/2.0"},
                         )
-                        with urllib.request.urlopen(
-                            ireq, timeout=10, context=get_ssl_context()
-                        ) as ir:
+                        with _safe_urlopen(ireq, timeout=10) as ir:
                             data = ir.read(5 * 1024 * 1024)
                         if len(data) > 512:
                             dest.write_bytes(data)
@@ -286,7 +292,7 @@ def fetch_mp16_subset(
     rows_out: List[Dict[str, Any]] = []
     scanned = 0
 
-    with urllib.request.urlopen(req, timeout=30, context=get_ssl_context()) as resp:
+    with _safe_urlopen(req, timeout=30) as resp:
         text_stream = io.TextIOWrapper(resp, encoding="utf-8", errors="ignore")
         reader = csv.DictReader(text_stream)
         for row in reader:
