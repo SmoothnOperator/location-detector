@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>GEO DETECTOR — Explore the Planet Like Never Before</title>
+    <link rel="preconnect" href="https://fonts.cdnfonts.com" crossorigin="anonymous" />
+    <link
+      href="https://fonts.cdnfonts.com/css/nasalization"
+      rel="stylesheet"
+      integrity="sha384-OduGR3ZBUZ9j9+mIo7YcI+w5TmykOVJC851T6TvVhLvualDMbwuXHYglsr3doX+9"
+      crossorigin="anonymous"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+    <!-- Google Fonts CSS is dynamically tailored per User-Agent, so static SRI is omitted to avoid breaking browsers -->
+    <link
+      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700&family=Space+Grotesk:wght@300;400;500&display=swap"
+      rel="stylesheet"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="./styles.css?v=5" />
+  </head>
+  <body>
+    <!-- Preloaded live dashboard (same-origin, relative subpath for GitHub Pages) -->
+    <iframe
+      id="dashboard-frame"
+      class="dashboard-frame"
+      src="../?dashboard=1"
+      title="GeoDetector Dashboard"
+      sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-downloads"
+      referrerpolicy="no-referrer"
+      aria-hidden="true"
+    ></iframe>
+
+    <!-- Reveal framing overlay for center-Earth iris -> side floating panels entrance -->
+    <div id="portal-veil" class="portal-veil" aria-hidden="true">
+      <div class="portal-wing portal-wing-left"></div>
+      <div class="portal-wing portal-wing-right"></div>
+    </div>
+
+    <!-- Main monochrome sci-fi homepage stage -->
+    <main id="hero-stage" class="hero-stage">
+      <!-- Deep-space stars, shooting comets, 3D halftone dot Earth, snap dust & warp streaks -->
+      <canvas id="space-canvas" class="space-canvas"></canvas>
+
+      <!-- Subtle monochrome film grain & edge vignette -->
+      <div class="space-vignette" aria-hidden="true"></div>
+
+      <!-- Minimal HUD corner coordinate readout (monochrome sci-fi touch) -->
+      <div class="hud-corner hud-top-left" aria-hidden="true">
+        <span class="hud-dot"></span>
+        <span id="hud-telemetry">LAT 20.00° · LON 78.00°</span>
+      </div>
+      <div class="hud-corner hud-top-right" aria-hidden="true">
+        <span id="hud-mode">ORBITAL HOLOGRAM · LIVE</span>
+      </div>
+
+      <!-- Centered vertical layout: Title above Earth, Earth center, CTA below Earth -->
+      <div class="hero-overlay">
+        <header class="hero-header">
+          <h1 id="hero-title" class="hero-title" data-text="GEO DETECTOR">
+            GEO DETECTOR
+          </h1>
+        </header>
+
+        <!-- Transparent interaction spacer over the 3D rotating Earth center -->
+        <div class="globe-spacer" aria-hidden="true"></div>
+
+        <footer class="hero-footer">
+          <button
+            id="explore-btn"
+            type="button"
+            class="explore-cta"
+            aria-label="Explore the planet like never before — enter dashboard"
+          >
+            <span id="explore-text" class="explore-text">
+              explore the planet like never before
+            </span>
+            <span class="explore-underline" aria-hidden="true"></span>
+          </button>
+          <p id="hero-hint" class="hero-hint">
+            click earth or text to enter · scroll to zoom
+          </p>
+        </footer>
+      </div>
+
+      <!-- Flash peak at end of 1-second hyperspace warp -->
+      <div id="warp-flash" class="warp-flash" aria-hidden="true"></div>
+
+      <!-- Small monochrome Interstellar space audio mute button (bottom-left) -->
+      <button
+        id="audio-toggle"
+        type="button"
+        class="audio-toggle"
+        aria-label="Mute or unmute ambient space music"
+        aria-pressed="false"
+        title="Toggle space soundtrack"
+      >
+        <span id="audio-icon" class="audio-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path class="wave wave-1" d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path class="wave wave-2" d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+        </span>
+        <span id="audio-bars" class="audio-bars" aria-hidden="true">
+          <i></i><i></i><i></i>
+        </span>
+        <span id="audio-label" class="audio-label">SOUND</span>
+      </button>
+
+      <!-- Bottom-right monochrome Team box (click to expand glass squircle) -->
+      <button
+        id="team-box"
+        type="button"
+        class="team-credits"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="team-modal"
+        title="View team contributions"
+      >
+        <div class="team-heading">TEAM</div>
+        <div class="team-name">NIKHIL</div>
+        <div class="team-name">VENUGOPAL</div>
+        <div class="team-name">HARSH</div>
+      </button>
+
+      <!-- Centered soft-glass squircle modal for team contributions -->
+      <div id="team-backdrop" class="team-backdrop" aria-hidden="true"></div>
+      <section
+        id="team-modal"
+        class="team-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="team-modal-title"
+        aria-hidden="true"
+      >
+        <div class="team-modal-header">
+          <h2 id="team-modal-title" class="team-modal-title">TEAM</h2>
+          <button
+            id="team-close"
+            type="button"
+            class="team-close"
+            aria-label="Close team contributions"
+          >
+            &times;
+          </button>
+        </div>
+        <div class="team-modal-list">
+          <div class="team-member">
+            <div class="team-member-name">NIKHIL</div>
+            <div class="team-member-role">worked on rendering of globe</div>
+          </div>
+          <div class="team-member">
+            <div class="team-member-name">VENUGOPAL</div>
+            <div class="team-member-role">handled the frontend</div>
+          </div>
+          <div class="team-member">
+            <div class="team-member-name">HARSH</div>
+            <div class="team-member-role">helped manage datasets</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./homepage.js?v=6"></script>
+  </body>
+</html>
