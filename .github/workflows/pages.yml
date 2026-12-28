@@ -39,6 +39,17 @@ jobs:
           NEXT_BASE_PATH: /location-detector
         run: npm run build
 
+      - name: Setup Python for flights snapshot
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bundle global flights snapshot for static Pages
+        working-directory: .
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python scripts/build_flights_snapshot.py --out frontend/out/data/flights_snapshot.json
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

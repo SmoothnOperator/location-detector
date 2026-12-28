@@ -1149,28 +1149,34 @@ export async function fetchLayerLive(
   }
 
   if (layerId === "flights") {
-    // On static hosts without a backend, OpenSky enforces origin CORS, so gracefully skip errors
-    const raw = await fetchJsonSafe("https://opensky-network.org/api/states/all", 9000);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const valid = (raw.states || []).filter((s: any[]) => s.length >= 8 && s[5] !== null && s[6] !== null);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const items: FlightItem[] = valid.map((s: any[]) => ({
-      id: sanitizeText(s[0], 40),
-      callsign: sanitizeText(s[1] || s[0] || "FLIGHT", 40),
-      country: sanitizeText(s[2] || "", 80),
-      lon: Number(s[5]),
-      lat: Number(s[6]),
-      altitude_m: Math.round(Number(s[7] || 0)),
-      velocity_ms: s[9] != null ? Math.round(Number(s[9]) * 10) / 10 : 0,
-      track: s[10] != null ? Math.round(Number(s[10]) * 10) / 10 : 0,
-      vertical_rate_ms: s[11] != null ? Number(s[11]) : null,
-      squawk: s[14] != null ? sanitizeText(s[14], 8) : null,
-      category: "commercial" as FlightCategory,
-      on_ground: Boolean(s[8]),
-      emergency: s[14] === "7500" || s[14] === "7600" || s[14] === "7700",
-      source: "opensky-direct",
-    }));
-    return { items, source: "opensky-direct" };
+    // On static hosts without a Cloud Backend, OpenSky / adsb.lol / adsb.fi block browser
+    // CORS or return HTTP 429. Load the same-origin snapshot baked during Pages deploy instead
+    // (clearly tagged source="snapshot" so the UI never disguises a snapshot as live 30s).
+    const basePrefix =
+      typeof window !== "undefined" &&
+      window.location.pathname.startsWith("/location-detector")
+        ? "/location-detector"
+        : "";
+    try {
+      const snap = await fetchJsonSafe(`${basePrefix}/data/flights_snapshot.json`, 12000);
+      if (snap && Array.isArray(snap.items) && snap.items.length > 0) {
+        const flightMeta: FlightFeedMeta = {
+          updatedAt: typeof snap.updated_at === "string" ? snap.updated_at : null,
+          countriesActive: Number(snap.countries_active) || 0,
+          statusCounts: snap.status_counts || {},
+          countries: Array.isArray(snap.countries) ? snap.countries : [],
+          sources: Array.isArray(snap.sources) ? snap.sources : ["snapshot"],
+        };
+        return {
+          items: sanitizeLayerItems("flights", snap.items),
+          source: "snapshot",
+          flightMeta,
+        };
+      }
+    } catch {
+      // Snapshot unavailable (e.g. first deploy or upstream timeout during build)
+    }
+    return { items: [], source: "snapshot-unavailable" };
   }
 
   if (layerId === "cables") {

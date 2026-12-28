@@ -92,6 +92,7 @@ interface RightLayersDeckProps {
   onSetAviationLayers?: (enableAll: boolean) => void;
   onRefreshFlights?: () => void;
   flightsUpdatedAt?: string | null;
+  flightsIsSnapshot?: boolean;
   flightsError?: string | null;
   selectedFlightCountry?: string | null;
   onSelectFlightCountry?: (countryIsoOrName: string | null) => void;
@@ -137,6 +138,7 @@ export default function RightLayersDeck({
   onSetAviationLayers,
   onRefreshFlights,
   flightsUpdatedAt = null,
+  flightsIsSnapshot = false,
   flightsError = null,
   selectedFlightCountry = null,
   onSelectFlightCountry,
@@ -809,13 +811,17 @@ export default function RightLayersDeck({
                           : `${aviationStats.filteredTotal.toLocaleString()} / ${aviationStats.total.toLocaleString()}`}
                       </span>
                     </div>
-                    <div className={`truncate text-[8.5px] ${flightsError && aviationStats.total === 0 ? "text-amber-300" : "text-zinc-500"}`}>
+                    <div className={`truncate text-[8.5px] ${flightsError && aviationStats.total === 0 ? "text-amber-300" : flightsIsSnapshot ? "text-amber-300/80" : "text-zinc-500"}`}>
                       {flightsError && aviationStats.total === 0
                         ? flightsError
                         : `${aviationStats.countriesActive} countries${
-                            flightsUpdatedAt
-                              ? ` · ${flightsUpdatedAt.slice(11, 19)} UTC`
-                              : " · live 30s"
+                            flightsIsSnapshot
+                              ? flightsUpdatedAt
+                                ? ` · snapshot ${flightsUpdatedAt.slice(11, 16)} UTC`
+                                : " · snapshot (add backend)"
+                              : flightsUpdatedAt
+                                ? ` · ${flightsUpdatedAt.slice(11, 19)} UTC`
+                                : " · live 30s"
                           }`}
                     </div>
                   </div>

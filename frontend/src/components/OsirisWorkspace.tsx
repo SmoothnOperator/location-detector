@@ -398,6 +398,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [cameraWall, setCameraWall] = useState<CctvFeed[]>([]);
   const [selectedFlight, setSelectedFlight] = useState<FlightItem | null>(null);
   const [flightsUpdatedAt, setFlightsUpdatedAt] = useState<string | null>(null);
+  const [flightsIsSnapshot, setFlightsIsSnapshot] = useState(false);
   const [flightsError, setFlightsError] = useState<string | null>(null);
   const [selectedFlightCountry, setSelectedFlightCountry] = useState<string | null>(null);
   const [selectedFlightStatus, setSelectedFlightStatus] = useState<"all" | FlightStatus>("all");
@@ -605,15 +606,20 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       setLayerLoading((prev) => ({ ...prev, flights: true }));
       fetchLayerLive("flights")
         .then(({ items, source, flightMeta }) => {
+          setFlightsIsSnapshot(source === "snapshot");
           if (items.length > 0) {
             setLayerData((prev) => ({ ...prev, flights: items }));
             setFlightsError(null);
+          } else if (source === "snapshot-unavailable") {
+            setFlightsError("Connect Cloud Backend in Settings for live flights");
           }
           if (flightMeta?.updatedAt) {
             setFlightsUpdatedAt(flightMeta.updatedAt);
           }
           pushLog(
-            `Live aviation online: ${items.length.toLocaleString()} aircraft across ${flightMeta?.countriesActive || 0} countries (${source})`
+            items.length > 0
+              ? `${source === "snapshot" ? "Aviation snapshot" : "Live aviation"} online: ${items.length.toLocaleString()} aircraft across ${flightMeta?.countriesActive || 0} countries (${source})`
+              : "No live flight backend connected — set URL in Settings"
           );
         })
         .catch(() => {
@@ -665,6 +671,15 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
   useEffect(() => {
     const base = getApiBase();
+    const isStaticPages =
+      typeof window !== "undefined" &&
+      window.location.hostname.endsWith(".github.io") &&
+      !base;
+    if (isStaticPages) {
+      setDevice("LIVE WEB");
+      pushLog("Static web mode active — connect Cloud Backend in Settings for live AI/flights");
+      return;
+    }
     fetch(`${base}/api/health`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((data) => {
@@ -1409,9 +1424,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     setLayerLoading((prev) => ({ ...prev, flights: true }));
     fetchLayerLive("flights")
       .then(({ items, source, flightMeta }) => {
+        setFlightsIsSnapshot(source === "snapshot");
         if (items.length > 0) {
           setLayerData((prev) => ({ ...prev, flights: items }));
           setFlightsError(null);
+        } else if (source === "snapshot-unavailable") {
+          setFlightsError("Connect Cloud Backend in Settings for live flights");
         } else {
           setFlightsError("No aircraft returned — retrying…");
         }
@@ -1523,11 +1541,17 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     ).filter((id) => activeLayers[id]);
     if (refreshIds.length === 0 && !anyAviation && !activeLayers.rainRadar) return;
 
-    const flightsTimer = anyAviation
+    const isStaticNoBackend =
+      typeof window !== "undefined" &&
+      window.location.hostname.endsWith(".github.io") &&
+      !getApiBase();
+
+    const flightsTimer = anyAviation && !isStaticNoBackend
       ? setInterval(() => {
           if (document.hidden) return;
           fetchLayerLive("flights")
-            .then(({ items, flightMeta }) => {
+            .then(({ items, source, flightMeta }) => {
+              setFlightsIsSnapshot(source === "snapshot");
               if (items.length > 0) {
                 setLayerData((prev) => ({ ...prev, flights: items }));
                 setFlightsError(null);
@@ -2195,6 +2219,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               onSetAviationLayers={handleSetAviationLayers}
               onRefreshFlights={handleRefreshFlights}
               flightsUpdatedAt={flightsUpdatedAt}
+              flightsIsSnapshot={flightsIsSnapshot}
               flightsError={flightsError}
               selectedFlightCountry={selectedFlightCountry}
               onSelectFlightCountry={setSelectedFlightCountry}
