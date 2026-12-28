@@ -46,7 +46,7 @@ def export_geoclip_vision_int8(output_path: Path = DEFAULT_OUTPUT, verify: bool 
     print(f"Exporting FP32 ONNX graph -> {fp32_path}")
     torch.onnx.export(
         wrapper,
-        dummy_input,
+        dummy_input, # type: ignore
         str(fp32_path),
         export_params=True,
         opset_version=17,
@@ -76,7 +76,7 @@ def export_geoclip_vision_int8(output_path: Path = DEFAULT_OUTPUT, verify: bool 
         ort_out = sess.run(None, {"pixel_values": dummy_input.numpy()})[0]
 
         pt_flat = pt_out.reshape(-1)
-        ort_flat = ort_out.reshape(-1)
+        ort_flat = ort_out.reshape(-1) # type: ignore
         cos_sim = float(
             np.dot(pt_flat, ort_flat)
             / (np.linalg.norm(pt_flat) * np.linalg.norm(ort_flat) + 1e-12)
