@@ -361,6 +361,9 @@ interface MapLibreGlobeProps {
   lowPower?: boolean;
   perfTier?: ResolvedPerf;
   showClouds?: boolean;
+  ambientActive?: boolean;
+  ambientRotate?: boolean;
+  ambientSpeed?: number;
 }
 
 function MapLibreGlobe({
@@ -408,6 +411,9 @@ function MapLibreGlobe({
   lowPower = false,
   perfTier,
   showClouds,
+  ambientActive = false,
+  ambientRotate = false,
+  ambientSpeed = 1.4,
 }: MapLibreGlobeProps) {
   const effectiveTier: ResolvedPerf = perfTier ?? (lowPower ? "lite" : "full");
   const tierLimits = getTierLimits(effectiveTier);
@@ -1576,6 +1582,40 @@ function MapLibreGlobe({
       mapRef.current.triggerRepaint();
     }
   }, [predictions, selectedRank, sweepCircle, resolvedTheme, styleTick]);
+
+  // Sync live cursor telemetry visibility & ambient orbital auto-rotation (tier-paced, pauses on user input)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current || !ambientActive || !ambientRotate || mapMode === "2d") return;
+
+    let pausedUntil = 0;
+    const pause = () => {
+      pausedUntil = performance.now() + 3500;
+    };
+    const events = ["dragstart", "zoomstart", "rotatestart", "wheel", "pointerdown", "touchstart"] as const;
+    for (const ev of events) map.on(ev, pause);
+
+    const stepMs = effectiveTier === "lite" ? 80 : effectiveTier === "balanced" ? 42 : 20;
+    let lastTs = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.2, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      if (document.hidden || now < pausedUntil) return;
+      try {
+        const c = map.getCenter();
+        const nextLng = ((c.lng + ambientSpeed * dt + 540) % 360) - 180;
+        map.setCenter([nextLng, c.lat]);
+      } catch {
+        // Ignore teardown transition
+      }
+    }, stepMs);
+
+    return () => {
+      window.clearInterval(timer);
+      for (const ev of events) map.off(ev, pause);
+    };
+  }, [ambientActive, ambientRotate, ambientSpeed, effectiveTier, mapMode, styleTick]);
 
   // Apply 4 cinematic themes (Obsidian / Earth / Tactical / Thermal)
   // via zero-cost GPU raster paint grading + live MapLibre sky atmosphere.
@@ -3441,7 +3481,8 @@ function MapLibreGlobe({
         );
       })()}
 
-      {/* Live zero-lag orbital cursor telemetry HUD (liquid glass, hides cleanly when drawer is open on narrow screens) */}
+      {/* Live zero-lag orbital cursor telemetry HUD (hidden cleanly in Ambient Mode) */}
+      {!ambientActive && (
       <div
         style={{ left: dockLeftOffset + 10 }}
         className={`gd-liquid-glass pointer-events-none fixed bottom-4 z-[999] hidden items-center gap-1.5 rounded-full px-3 py-1.5 font-mono text-[10px] text-zinc-100 transition-[left] duration-300 ${
@@ -3453,7 +3494,9 @@ function MapLibreGlobe({
           20.00°N · 20.00°E · Z1.8 · 9.2k km
         </span>
       </div>
+      )}
 
+      {!ambientActive && (
       <div
         style={{ left: dockLeftOffset, right: dockRightOffset }}
         className="pointer-events-none fixed bottom-4 z-[1000] flex justify-center transition-[left,right] duration-300"
@@ -3535,6 +3578,7 @@ function MapLibreGlobe({
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 }

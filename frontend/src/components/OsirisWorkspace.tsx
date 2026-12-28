@@ -38,9 +38,20 @@ import {
   Ruler,
   Radar,
   Shield,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import { usePerfMode, type PerfMode } from "@/lib/perfMode";
+import {
+  AMBIENT_TOUR_STOPS,
+  DEFAULT_AMBIENT_PREFS,
+  getAmbientVibe,
+  loadAmbientPrefs,
+  saveAmbientPrefs,
+  type AmbientPrefs,
+} from "@/lib/ambientMode";
+import { ambientAudio } from "@/lib/ambientAudio";
+import AmbientHud from "@/components/AmbientHud";
 import MapLibreGlobe from "@/components/MapLibreGlobe";
 import CctvWallModal from "@/components/CctvWallModal";
 import AircraftIntelModal from "@/components/AircraftIntelModal";
@@ -532,18 +543,160 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     setLogs((prev) => [...prev.slice(-19), `[${ts}] ${line}`]);
   }, []);
 
+  const [ambientActive, setAmbientActive] = useState(false);
+  const [ambientPrefs, setAmbientPrefs] = useState<AmbientPrefs>(() => ({ ...DEFAULT_AMBIENT_PREFS }));
+  const [ambientTourIdx, setAmbientTourIdx] = useState(0);
+  const preAmbientRef = useRef<{
+    theme: GlobeTheme;
+    clouds: boolean;
+    mapMode: "3d" | "2d";
+    drawerOpen: boolean;
+    showRightDeck: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    setAmbientPrefs(loadAmbientPrefs());
+  }, []);
+
+  const updateAmbientPrefs = useCallback((patch: Partial<AmbientPrefs>) => {
+    setAmbientPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveAmbientPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const ambientCountryCount = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of layerData.flights) {
+      const key = f.country_iso || f.country;
+      if (key) s.add(key);
+    }
+    return s.size;
+  }, [layerData.flights]);
+
+  const enterAmbientMode = useCallback(() => {
+    if (ambientActive) return;
+    preAmbientRef.current = {
+      theme,
+      clouds: activeLayers.clouds,
+      mapMode,
+      drawerOpen,
+      showRightDeck,
+    };
+    const vibe = getAmbientVibe(ambientPrefs.vibe);
+    setDrawerOpen(false);
+    setShowRightDeck(false);
+    setTravellerMenuOpen(false);
+    setSearchOpen(false);
+    if (mapMode !== "3d") setMapMode("3d");
+    setTheme(vibe.theme);
+    setGlobeSkin(vibe.theme === "earth" ? "day" : "night");
+    setActiveLayers((prev) => ({ ...prev, clouds: vibe.clouds }));
+    setAmbientActive(true);
+    pushLog(`Ambient Mode ON (${vibe.label}) — press Esc to exit`);
+  }, [ambientActive, ambientPrefs.vibe, activeLayers.clouds, drawerOpen, mapMode, pushLog, showRightDeck, theme]);
+
+  const exitAmbientMode = useCallback(() => {
+    ambientAudio.stop();
+    setAmbientPrefs((prev) => (prev.audioEnabled ? { ...prev, audioEnabled: false } : prev));
+    const snap = preAmbientRef.current;
+    preAmbientRef.current = null;
+    if (snap) {
+      setTheme(snap.theme);
+      setGlobeSkin(snap.theme === "earth" ? "day" : "night");
+      setActiveLayers((prev) => ({ ...prev, clouds: snap.clouds }));
+      setMapMode(snap.mapMode);
+      setDrawerOpen(snap.drawerOpen);
+      setShowRightDeck(snap.showRightDeck);
+    }
+    setAmbientActive(false);
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    pushLog("Ambient Mode OFF — workspace restored");
+  }, [pushLog]);
+
+  // Apply selected Ambient vibe live while already in Ambient Mode
+  useEffect(() => {
+    if (!ambientActive) return;
+    const vibe = getAmbientVibe(ambientPrefs.vibe);
+    setTheme(vibe.theme);
+    setGlobeSkin(vibe.theme === "earth" ? "day" : "night");
+    setActiveLayers((prev) => (prev.clouds === vibe.clouds ? prev : { ...prev, clouds: vibe.clouds }));
+  }, [ambientActive, ambientPrefs.vibe]);
+
+  // Sync optional procedural Web Audio pad (strictly OFF unless explicitly toggled)
+  useEffect(() => {
+    if (ambientActive && ambientPrefs.audioEnabled) {
+      ambientAudio.start(ambientPrefs.audioVolume);
+    } else {
+      ambientAudio.stop();
+    }
+    return () => {
+      ambientAudio.stop();
+    };
+  }, [ambientActive, ambientPrefs.audioEnabled, ambientPrefs.audioVolume]);
+
+  // Optional 10-city guided world tour while Ambient Mode is active
+  useEffect(() => {
+    if (!ambientActive || !ambientPrefs.tourEnabled) return;
+    const flyToStop = (idx: number) => {
+      const stop = AMBIENT_TOUR_STOPS[idx % AMBIENT_TOUR_STOPS.length];
+      setFlyTarget({
+        lat: stop.lat,
+        lng: stop.lon,
+        zoom: stop.zoom,
+        ts: Date.now(),
+      });
+    };
+    flyToStop(ambientTourIdx);
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      setAmbientTourIdx((prev) => {
+        const next = (prev + 1) % AMBIENT_TOUR_STOPS.length;
+        flyToStop(next);
+        return next;
+      });
+    }, 20000);
+    return () => clearInterval(id);
+    // Intentionally reset timer only when toggling Ambient or Tour
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ambientActive, ambientPrefs.tourEnabled]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((v) => !v);
       } else if (e.key === "Escape") {
         setSearchOpen(false);
+        if (ambientActive) exitAmbientMode();
+      } else if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "a") {
+          if (ambientActive) exitAmbientMode();
+          else enterAmbientMode();
+        } else if (k === "f" && ambientActive) {
+          if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(() => {});
+          } else {
+            document.exitFullscreen().catch(() => {});
+          }
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [ambientActive, enterAmbientMode, exitAmbientMode]);
 
   // Read shareable URL params (?lat=&lng=&z=&layers=) on load
   useEffect(() => {
@@ -1749,6 +1902,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             lowPower={isLite}
             perfTier={resolvedPerf}
             showClouds={activeLayers.clouds && perfLimits.cloudTexWidth > 0}
+            ambientActive={ambientActive}
+            ambientRotate={!ambientPrefs.rotatePaused && !ambientPrefs.tourEnabled}
+            ambientSpeed={ambientPrefs.rotateSpeed}
             predictions={predictions}
             actual={actual}
             onMapClick={handleMapClick}
@@ -1801,7 +1957,19 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           />
         </div>
 
+        <AmbientHud
+          active={ambientActive}
+          prefs={ambientPrefs}
+          onChangePrefs={updateAmbientPrefs}
+          onExit={exitAmbientMode}
+          flightCount={layerData.flights.length}
+          countryCount={ambientCountryCount}
+          tourStop={AMBIENT_TOUR_STOPS[ambientTourIdx] ?? null}
+          perfLabel={perfLimits.label}
+        />
+
         {/* Centered bottom stack for Ruler, Wind Legend, and Rain Radar scrubber */}
+        {!ambientActive && (
         <div
           style={{
             left: drawerOpen ? 410 : 60,
@@ -1914,6 +2082,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             )}
           </AnimatePresence>
         </div>
+        )}
 
         {/* Global Search Modal (Ctrl+K) */}
         <AnimatePresence>
@@ -2257,7 +2426,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
         {/* Right OSINT Layers Deck */}
         <AnimatePresence>
-          {showRightDeck && (
+          {!ambientActive && showRightDeck && (
             <RightLayersDeck
               activeLayers={activeLayers}
               layerData={layerData}
@@ -2317,6 +2486,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         </AnimatePresence>
 
         {/* Left Floating OSIRIS-style Icon Pill Rail */}
+        {!ambientActive && (
         <motion.nav
           aria-label="Workspace navigation"
           initial={{ opacity: 0, x: -14 }}
@@ -2424,6 +2594,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             )}
           </div>
         </motion.nav>
+        )}
 
         <AnimatePresence>
           {travellerMenuOpen && (
@@ -3827,6 +3998,55 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                         ) : null}
                       </div>
 
+                      <div className="space-y-2 border-t border-zinc-800 pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                            <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+                            Ambient Mode
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => (ambientActive ? exitAmbientMode() : enterAmbientMode())}
+                            className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold uppercase text-sky-200 transition hover:bg-sky-500/25"
+                          >
+                            {ambientActive ? "Exit" : "Launch (A)"}
+                          </button>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-zinc-500">
+                          Hides panels for a calm, slowly rotating display with optional 10-city tour, dimming, and synthesized space audio. Adapts to <span className="text-zinc-300">{perfLimits.label}</span> mode automatically.
+                        </p>
+                        <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                          <span>Orbit Speed</span>
+                          <span>{ambientPrefs.rotateSpeed.toFixed(1)}°/s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={3.0}
+                          step={0.1}
+                          value={ambientPrefs.rotateSpeed}
+                          onChange={(e) =>
+                            updateAmbientPrefs({ rotateSpeed: Number(e.target.value) })
+                          }
+                          className="h-1.5 w-full cursor-pointer accent-sky-400"
+                        />
+                        <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                          <span>Dim Level</span>
+                          <span>{ambientPrefs.dimPercent}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={50}
+                          step={5}
+                          value={ambientPrefs.dimPercent}
+                          onChange={(e) =>
+                            updateAmbientPrefs({ dimPercent: Number(e.target.value) })
+                          }
+                          className="h-1.5 w-full cursor-pointer accent-amber-400"
+                        />
+                      </div>
+
                       <div className="space-y-1.5 border-t border-zinc-800 pt-3 text-[11px] text-zinc-500">
                         <div className="font-medium text-zinc-300">Frontend Stack</div>
                         <p className="font-mono text-[10px] text-zinc-400">
@@ -3842,6 +4062,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         </AnimatePresence>
 
         {/* Top Floating Status Bar */}
+        {!ambientActive && (
         <div className="pointer-events-none fixed left-2.5 right-2.5 top-3 z-[1000] flex items-center gap-1.5 overflow-hidden">
           <div className="pointer-events-auto flex shrink-0 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/95 px-2.5 py-1.5 text-xs shadow-lg">
             <motion.span
@@ -3946,6 +4167,16 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
             <button
               type="button"
+              onClick={() => enterAmbientMode()}
+              title="Enter Ambient Mode (A) — Zen full-globe screensaver"
+              className="pointer-events-auto flex items-center gap-1 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950/95 px-2 py-1.5 font-mono text-[10px] font-semibold text-zinc-300 shadow-lg transition hover:border-sky-400/50 hover:text-sky-200"
+            >
+              <Sparkles className="h-3 w-3 text-sky-400" />
+              <span className="hidden lg:inline">Ambient</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowRightDeck((v) => !v)}
               className={`pointer-events-auto flex items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-[11px] font-medium shadow-lg transition ${
                 showRightDeck
@@ -3965,7 +4196,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             <UtcClock intervalMs={perfLimits.clockMs} />
           </div>
         </div>
+        )}
 
+        {!ambientActive && (
         <motion.div
           animate={{ left: drawerOpen ? 410 : 60 }}
           transition={{ type: "spring", stiffness: 320, damping: 32 }}
@@ -3973,6 +4206,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         >
           Click globe to drop actual pin · Ctrl+V to paste image
         </motion.div>
+        )}
 
         {travellerOpen && (
           <Traveller3D
