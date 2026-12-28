@@ -319,9 +319,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     mode: perfMode,
     resolvedMode: resolvedPerf,
     isLite,
+    limits: perfLimits,
+    profile: perfProfile,
+    measuredFps,
+    fpsCalibrated,
+    autoAdjustedNote,
     setMode: setPerfMode,
-    detectedReasons: perfReasons,
-    autoDetectedLite,
   } = usePerfMode();
   const [clock, setClock] = useState(() => formatUtc(new Date()));
 
@@ -470,9 +473,9 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   useEffect(() => {
     const id = setInterval(() => {
       if (!document.hidden) setClock(formatUtc(new Date()));
-    }, isLite ? 5000 : 1000);
+    }, perfLimits.clockMs);
     return () => clearInterval(id);
-  }, [isLite]);
+  }, [perfLimits.clockMs]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1526,7 +1529,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             .catch(() => {
               setFlightsError("Retrying live feed…");
             });
-        }, flightsEmpty ? 4000 : isLite ? 60000 : 30000)
+        }, flightsEmpty ? 4000 : perfLimits.flightsPollMs)
       : null;
 
     const timer = refreshIds.length
@@ -1539,7 +1542,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               })
               .catch(() => {});
           });
-        }, isLite ? 120000 : 60000)
+        }, perfLimits.layersPollMs)
       : null;
 
     const radarTimer = activeLayers.rainRadar
@@ -1553,7 +1556,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               }
             })
             .catch(() => {});
-        }, isLite ? 600000 : 300000)
+        }, perfLimits.radarPollMs)
       : null;
 
     return () => {
@@ -1561,7 +1564,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       if (timer) clearInterval(timer);
       if (radarTimer) clearInterval(radarTimer);
     };
-  }, [activeLayers, flightsEmpty, isLite]);
+  }, [activeLayers, flightsEmpty, perfLimits.flightsPollMs, perfLimits.layersPollMs, perfLimits.radarPollMs]);
 
   const visibleFlights = useMemo(() => {
     const enabled = new Set<FlightCategory>();
@@ -1651,7 +1654,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       }
       sparkSize={8}
       sparkRadius={18}
-      sparkCount={isLite ? 0 : 8}
+      sparkCount={perfLimits.showClickSpark ? 8 : 0}
     >
       <div
         data-theme={theme}
@@ -1661,11 +1664,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           {showIntro && <IntroSplash key="intro" onFinish={() => setShowIntro(false)} />}
         </AnimatePresence>
 
-        <SpaceBackdrop lowPower={isLite} />
+        <SpaceBackdrop lowPower={isLite} perfTier={resolvedPerf} />
 
         <div className="relative z-10 h-full w-full">
           <MapLibreGlobe
             lowPower={isLite}
+            perfTier={resolvedPerf}
             predictions={predictions}
             actual={actual}
             onMapClick={handleMapClick}
@@ -2324,7 +2328,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               transition={{ duration: 0.18 }}
               className="fixed left-[58px] top-[58px] bottom-4 z-[1010] flex w-[340px] max-w-[calc(100vw-72px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl backdrop-blur-md"
             >
-              {!isLite && (
+              {perfLimits.showWebglParticles && (
                 <div className="pointer-events-none absolute inset-0 z-0 opacity-40">
                   <Particles
                     particleColors={["#ffffff", "#38bdf8", "#10b981"]}
@@ -3535,21 +3539,82 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                       <div className="space-y-2 border-t border-zinc-800 pt-3">
                         <div className="flex items-center justify-between">
                           <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
-                            <Zap className={`h-3.5 w-3.5 ${isLite ? "text-amber-400" : "text-zinc-500"}`} />
+                            <Zap
+                              className={`h-3.5 w-3.5 ${
+                                resolvedPerf === "lite"
+                                  ? "text-amber-400"
+                                  : resolvedPerf === "balanced"
+                                    ? "text-sky-400"
+                                    : "text-emerald-400"
+                              }`}
+                            />
                             Performance Mode
                           </span>
-                          <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] uppercase text-zinc-400 ring-1 ring-zinc-800">
-                            {resolvedPerf}
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ring-1 ${
+                              resolvedPerf === "lite"
+                                ? "bg-amber-500/15 text-amber-200 ring-amber-400/40"
+                                : resolvedPerf === "balanced"
+                                  ? "bg-sky-500/15 text-sky-200 ring-sky-400/40"
+                                  : "bg-emerald-500/15 text-emerald-200 ring-emerald-400/40"
+                            }`}
+                          >
+                            {perfMode === "auto" ? `AUTO · ${perfLimits.label}` : perfLimits.label}
                           </span>
                         </div>
                         <p className="text-[11px] leading-relaxed text-zinc-500">
-                          Lite mode optimizes for Intel Core i3 / integrated graphics / 4 GB RAM laptops by disabling extra WebGL particle layers, backdrop blur, 3D buildings, sky shader, and capping rendered aircraft silhouettes to 1,500 (full live counts remain visible).
+                          <strong className="font-medium text-zinc-300">Auto</strong> benchmarks your CPU, RAM, high-performance GPU, and real frame rate on startup, picking <span className="text-amber-300/90">Lite</span>, <span className="text-sky-300/90">Balanced</span>, or <span className="text-emerald-300/90">Full</span> automatically — and steps down if FPS drops.
                         </p>
-                        <div className="grid grid-cols-3 gap-1.5">
+
+                        {/* Hardware Capability Score Bar */}
+                        <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2 font-mono text-[9.5px]">
+                          <div className="mb-1 flex items-center justify-between text-zinc-300">
+                            <span>Capability Score</span>
+                            <span>
+                              {perfProfile.score}/100
+                              {measuredFps !== null ? ` · ${measuredFps} FPS` : ""}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                perfProfile.score < 40
+                                  ? "bg-amber-400"
+                                  : perfProfile.score < 75
+                                    ? "bg-sky-400"
+                                    : "bg-emerald-400"
+                              }`}
+                              style={{ width: `${Math.max(4, perfProfile.score)}%` }}
+                            />
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap gap-1 text-[8.5px] text-zinc-400">
+                            {perfProfile.cpuThreads > 0 && (
+                              <span className="rounded bg-zinc-950 px-1.5 py-0.5 ring-1 ring-zinc-800">
+                                {perfProfile.cpuThreads} threads
+                              </span>
+                            )}
+                            {perfProfile.memoryGb !== null && (
+                              <span className="rounded bg-zinc-950 px-1.5 py-0.5 ring-1 ring-zinc-800">
+                                {perfProfile.memoryGb >= 8 ? "8+ GB" : `${perfProfile.memoryGb} GB`} RAM
+                              </span>
+                            )}
+                            <span className="max-w-full truncate rounded bg-zinc-950 px-1.5 py-0.5 ring-1 ring-zinc-800">
+                              {perfProfile.gpuLabel}
+                            </span>
+                            <span className="rounded bg-zinc-950 px-1.5 py-0.5 ring-1 ring-zinc-800">
+                              {Number.isFinite(perfLimits.maxFlights)
+                                ? `${perfLimits.maxFlights.toLocaleString()} flights cap`
+                                : "All flights"}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-4 gap-1">
                           {(
                             [
                               { id: "auto", label: "Auto" },
-                              { id: "lite", label: "Lite (i3)" },
+                              { id: "lite", label: "Lite" },
+                              { id: "balanced", label: "Bal" },
                               { id: "full", label: "Full" },
                             ] as { id: PerfMode; label: string }[]
                           ).map((opt) => (
@@ -3562,7 +3627,13 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                               }}
                               className={`rounded-lg border py-1.5 font-mono text-[10px] font-semibold transition ${
                                 perfMode === opt.id
-                                  ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                                  ? opt.id === "lite"
+                                    ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                                    : opt.id === "balanced"
+                                      ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
+                                      : opt.id === "full"
+                                        ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                                        : "border-zinc-400/60 bg-zinc-200/15 text-zinc-100"
                                   : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
                               }`}
                             >
@@ -3570,11 +3641,23 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                             </button>
                           ))}
                         </div>
-                        {autoDetectedLite && perfReasons.length > 0 && (
-                          <div className="font-mono text-[9.5px] text-amber-300/90">
-                            Auto-detected low-config: {perfReasons.join(" · ")}
+                        {autoAdjustedNote ? (
+                          <div className="font-mono text-[9.5px] text-sky-300/90">
+                            {autoAdjustedNote}
                           </div>
-                        )}
+                        ) : perfMode === "auto" ? (
+                          <div className="font-mono text-[9.5px] text-zinc-400">
+                            {perfProfile.hardCapLite
+                              ? `Hardware limit detected → locked to Lite (${perfProfile.reasons.join(" · ")})`
+                              : `${perfProfile.summary}${
+                                  measuredFps !== null
+                                    ? ` · live ${measuredFps} FPS`
+                                    : fpsCalibrated
+                                      ? " · hardware-scored"
+                                      : " · calibrating FPS…"
+                                }`}
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="space-y-1.5 border-t border-zinc-800 pt-3 text-[11px] text-zinc-500">
@@ -3674,23 +3757,24 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             <button
               type="button"
               onClick={() => {
-                const next: PerfMode = isLite ? "full" : "lite";
+                const order: PerfMode[] = ["auto", "lite", "balanced", "full"];
+                const next = order[(order.indexOf(perfMode) + 1) % order.length];
                 setPerfMode(next);
                 pushLog(`Performance mode: ${next.toUpperCase()}`);
               }}
-              title={
-                isLite
-                  ? `Lite Mode ON${perfReasons.length ? ` (${perfReasons.join(", ")})` : ""} — click for Full Quality`
-                  : "Full Quality — click to switch to Lite Mode (recommended for i3 / low-RAM laptops)"
-              }
+              title={`${perfMode === "auto" ? "Auto" : "Manual"}: ${perfLimits.label} (score ${perfProfile.score}/100${measuredFps !== null ? `, ${measuredFps} FPS` : ""}) — ${perfProfile.gpuLabel}. Click to cycle Auto / Lite / Balanced / Full.`}
               className={`pointer-events-auto flex items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 font-mono text-[10px] font-semibold shadow-lg transition ${
-                isLite
+                resolvedPerf === "lite"
                   ? "border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
-                  : "border-zinc-800 bg-zinc-950/95 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100"
+                  : resolvedPerf === "balanced"
+                    ? "border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+                    : "border-emerald-400/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20"
               }`}
             >
               <Zap className="h-3 w-3" />
-              <span className="hidden sm:inline">{isLite ? "Lite" : "Full"}</span>
+              <span className="hidden sm:inline">
+                {perfMode === "auto" ? `Auto·${perfLimits.shortLabel}` : perfLimits.shortLabel}
+              </span>
             </button>
 
             <button

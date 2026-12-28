@@ -427,13 +427,18 @@ fetch("./world-borders.json")
 // ---------------------------------------------------------------------------
 const IS_LOW_POWER_HOME = (() => {
   try {
-    const cores = Number(navigator.hardwareConcurrency || 0);
-    const mem = Number(navigator.deviceMemory || 0);
-    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const saved = localStorage.getItem("geodetector_perf_mode");
     if (saved === "lite") return true;
-    if (saved === "full") return false;
-    return Boolean(reduce || (cores > 0 && cores <= 4) || (mem > 0 && mem <= 4));
+    if (saved === "full" || saved === "balanced") return false;
+    const cores = Number(navigator.hardwareConcurrency || 0);
+    const mem = Number(navigator.deviceMemory || 0);
+    const saveData = Boolean(navigator.connection && navigator.connection.saveData);
+    return Boolean(
+      saveData ||
+        (cores > 0 && cores <= 2) ||
+        (mem > 0 && mem <= 2) ||
+        (cores > 0 && cores <= 4 && mem > 0 && mem <= 4)
+    );
   } catch {
     return false;
   }

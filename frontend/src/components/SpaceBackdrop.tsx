@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import type { ResolvedPerf } from "@/lib/perfMode";
 import Particles from "./reactbits/Particles.jsx";
 
 function createRng(seed: number) {
@@ -191,7 +192,16 @@ function drawStaticGalaxy(width: number, height: number): HTMLCanvasElement {
   return off;
 }
 
-export default function SpaceBackdrop({ lowPower = false }: { lowPower?: boolean }) {
+export default function SpaceBackdrop({
+  lowPower = false,
+  perfTier,
+}: {
+  lowPower?: boolean;
+  perfTier?: ResolvedPerf;
+}) {
+  const tier: ResolvedPerf = perfTier ?? (lowPower ? "lite" : "full");
+  const isLite = tier === "lite";
+  const isFull = tier === "full";
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -200,16 +210,16 @@ export default function SpaceBackdrop({ lowPower = false }: { lowPower?: boolean
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dpr = lowPower ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = isLite ? 1 : tier === "balanced" ? Math.min(window.devicePixelRatio || 1, 1.25) : Math.min(window.devicePixelRatio || 1, 1.5);
     let width = 0;
     let height = 0;
     let staticLayer: HTMLCanvasElement | null = null;
     let rafId = 0;
 
     const rng = createRng(9917);
-    const twinklers = lowPower
+    const twinklers = isLite
       ? []
-      : Array.from({ length: 64 }, () => ({
+      : Array.from({ length: isFull ? 64 : 28 }, () => ({
           nx: rng(),
           ny: rng(),
           r: 0.9 + rng() * 1.25,
@@ -241,21 +251,22 @@ export default function SpaceBackdrop({ lowPower = false }: { lowPower?: boolean
     resize();
     window.addEventListener("resize", resize);
 
-    if (lowPower) {
+    if (isLite) {
       return () => {
         window.removeEventListener("resize", resize);
       };
     }
 
     let lastDraw = 0;
+    const frameGapMs = isFull ? 80 : 140;
     const draw = (now: number) => {
       if (width < 2 || height < 2 || !staticLayer || staticLayer.width < 1 || staticLayer.height < 1) {
         resize();
         rafId = requestAnimationFrame(draw);
         return;
       }
-      // Pause twinkling completely while tab is hidden; throttle to ~12 FPS otherwise
-      if (!document.hidden && now - lastDraw >= 80) {
+      // Pause twinkling completely while tab is hidden; throttle by tier otherwise
+      if (!document.hidden && now - lastDraw >= frameGapMs) {
         lastDraw = now;
         const t = now * 0.001;
         ctx.clearRect(0, 0, width, height);
@@ -278,12 +289,12 @@ export default function SpaceBackdrop({ lowPower = false }: { lowPower?: boolean
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
     };
-  }, [lowPower]);
+  }, [isLite, isFull, tier]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#030306]">
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
-      {!lowPower && (
+      {isFull && (
         <>
           <div className="space-dot-grid opacity-25" />
           <div className="absolute inset-0 opacity-45">

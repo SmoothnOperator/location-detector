@@ -697,3 +697,22 @@ html[data-perf="lite"] .rb-shiny-text {
 html[data-perf="lite"] .space-nebula {
   display: none !important;
 }
+
+/* Balanced Performance Mode (mid-range laptops / Iris Xe / 8 GB RAM):
+   keeps crisp UI & map while trimming expensive continuous backdrop blurs. */
+html[data-perf="balanced"] .backdrop-blur-md,
+html[data-perf="balanced"] .backdrop-blur-lg,
+html[data-perf="balanced"] .backdrop-blur-xl,
+html[data-perf="balanced"] .gd-liquid-glass {
+  -webkit-backdrop-filter: blur(8px) !important;
+  backdrop-filter: blur(8px) !important;
+}
+
+html[data-perf="balanced"] .space-nebula,
+html[data-perf="balanced"] .space-reticle-svg {
+  animation: none !important;
+}
+
+html[data-perf="balanced"] .space-nebula {
+  opacity: 0.06 !important;
+}
