@@ -215,6 +215,19 @@ export async function fetchGlobalCctvLive(
   const seen = new Set<string>();
   const merged: CctvFeed[] = [];
   let liveNetworks = 0;
+  let lastEmitTs = 0;
+  let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  let emittedFirst = false;
+
+  const flushEmit = () => {
+    if (pendingEmitTimer) {
+      clearTimeout(pendingEmitTimer);
+      pendingEmitTimer = null;
+    }
+    lastEmitTs = Date.now();
+    emittedFirst = true;
+    onProgress?.([...merged], `global-${liveNetworks}-networks`);
+  };
 
   const ingestBatch = (batch: CctvFeed[], emit = true) => {
     if (!batch.length) return;
@@ -228,7 +241,12 @@ export async function fetchGlobalCctvLive(
       added += 1;
     }
     if (emit && added > 0 && onProgress) {
-      onProgress([...merged], `global-${liveNetworks}-networks`);
+      const elapsed = Date.now() - lastEmitTs;
+      if (!emittedFirst || elapsed >= 450) {
+        flushEmit();
+      } else if (!pendingEmitTimer) {
+        pendingEmitTimer = setTimeout(flushEmit, 450 - elapsed);
+      }
     }
   };
 
@@ -606,6 +624,10 @@ export async function fetchGlobalCctvLive(
   ];
 
   await Promise.allSettled(tasks);
+  if (pendingEmitTimer) {
+    clearTimeout(pendingEmitTimer);
+    pendingEmitTimer = null;
+  }
 
   for (const fallback of PUBLIC_CCTV_FEEDS) {
     if (fallback.id && !seen.has(fallback.id)) {
@@ -824,16 +846,112 @@ async function fetchJsonSafe(url: string, timeoutMs = 7000): Promise<any> {
 let _countriesMetaCache: any[] | null = null;
 let _wbPopCache: Record<string, number> | null = null;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+let _neBordersCache: any = null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 let _countriesGeoCache: any[] | null = null;
+
+const REF_DB_NAME = "geodetector_ref_cache_v1";
+const REF_STORE = "docs";
+const REF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+let _refDbPromise: Promise<IDBDatabase | null> | null = null;
+function openRefDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (_refDbPromise) return _refDbPromise;
+  _refDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(REF_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(REF_STORE)) {
+          req.result.createObjectStore(REF_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return _refDbPromise;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function readRefCache(key: string): Promise<any | null> {
+  const db = await openRefDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(REF_STORE, "readonly");
+      const req = tx.objectStore(REF_STORE).get(key);
+      req.onsuccess = () => {
+        const rec = req.result;
+        if (!rec || Date.now() > rec.expiresAt) resolve(null);
+        else resolve(rec.data);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function writeRefCache(key: string, data: any): void {
+  const save = () => {
+    void openRefDb().then((db) => {
+      if (!db) return;
+      try {
+        const tx = db.transaction(REF_STORE, "readwrite");
+        tx.objectStore(REF_STORE).put({ data, expiresAt: Date.now() + REF_TTL_MS }, key);
+      } catch {
+        // Ignore quota / private browsing errors
+      }
+    });
+  };
+  if (typeof window !== "undefined" && typeof (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback === "function") {
+    (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(save);
+  } else {
+    setTimeout(save, 120);
+  }
+}
+
+export async function fetchNeCountryBordersCached(): Promise<GeoJSON.FeatureCollection | null> {
+  if (_neBordersCache) return _neBordersCache;
+  const cached = await readRefCache("ne_110m_admin_0_countries");
+  if (cached && Array.isArray(cached.features)) {
+    _neBordersCache = cached;
+    return cached;
+  }
+  try {
+    const data = await fetchJsonSafe(
+      "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson",
+      10000
+    );
+    if (data && Array.isArray(data.features)) {
+      _neBordersCache = data;
+      writeRefCache("ne_110m_admin_0_countries", data);
+      return data;
+    }
+  } catch {
+    // Graceful fallback handled by caller
+  }
+  return null;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function fetchCountriesRaw(): Promise<any[]> {
   if (_countriesMetaCache) return _countriesMetaCache;
+  const cached = await readRefCache("mledoze_countries");
+  if (Array.isArray(cached) && cached.length > 0) {
+    _countriesMetaCache = cached;
+    return cached;
+  }
   const data = await fetchJsonSafe(
     "https://raw.githubusercontent.com/mledoze/countries/master/countries.json",
     12000
   );
   _countriesMetaCache = Array.isArray(data) ? data : [];
+  if (_countriesMetaCache.length > 0) writeRefCache("mledoze_countries", _countriesMetaCache);
   return _countriesMetaCache;
 }
 
@@ -1593,14 +1711,22 @@ export async function fetchCountryBorder(countryName: string): Promise<any | nul
   const target = countryName.trim().toLowerCase();
   if (!target) return null;
   if (!_countriesGeoCache) {
-    try {
-      const data = await fetchJsonSafe(
-        "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson",
-        10000
-      );
-      _countriesGeoCache = data?.features || [];
-    } catch {
-      _countriesGeoCache = [];
+    const cached = await readRefCache("geo_countries_geojson");
+    if (Array.isArray(cached) && cached.length > 0) {
+      _countriesGeoCache = cached;
+    } else {
+      try {
+        const data = await fetchJsonSafe(
+          "https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson",
+          10000
+        );
+        _countriesGeoCache = data?.features || [];
+        if (_countriesGeoCache && _countriesGeoCache.length > 0) {
+          writeRefCache("geo_countries_geojson", _countriesGeoCache);
+        }
+      } catch {
+        _countriesGeoCache = [];
+      }
     }
   }
   const aliases: Record<string, string> = {

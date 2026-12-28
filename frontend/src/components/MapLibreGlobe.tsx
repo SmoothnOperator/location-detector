@@ -34,6 +34,7 @@ import {
   type ResolvedPerf,
 } from "@/lib/perfMode";
 import { safeHttpUrl, sanitizeText } from "@/lib/security";
+import { fetchNeCountryBordersCached } from "@/lib/liveFeeds";
 import {
   NASA_GIBS_LST_TILE_URL,
   THERMAL_LEGENDS,
@@ -432,6 +433,7 @@ function MapLibreGlobe({
   const flightsWorkerRef = useRef<Worker | null>(null);
   const flightReqIdRef = useRef(0);
   const flightFlushRef = useRef<(() => void) | null>(null);
+  const prevGeoDepsRef = useRef<Record<string, unknown>>({});
   const mapModeRef = useRef(mapMode);
   useEffect(() => {
     mapModeRef.current = mapMode;
@@ -1223,12 +1225,8 @@ function MapLibreGlobe({
         // Safe degradation
       }
 
-      // Load clean country polygons + label centroids so zoomed-out Earth (Satellite) mode
-      // shows ONLY country names first, then state/city labels fade in at zoom 5.0+.
-      fetch(
-        "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"
-      )
-        .then((r) => (r.ok ? r.json() : null))
+      // Load clean country polygons + label centroids (cached in IndexedDB for 7 days)
+      fetchNeCountryBordersCached()
         .then((geo) => {
           if (aborted || !geo || !Array.isArray(geo.features)) return;
           const borderSrc = map.getSource("country-borders-src") as
@@ -1393,10 +1391,16 @@ function MapLibreGlobe({
       telemetryRef.current.textContent =
         `${Math.abs(hudLat).toFixed(2)}°${latDir} · ${Math.abs(hudLon).toFixed(2)}°${lonDir} · Z${z.toFixed(1)} · ${altStr}`;
     };
+    let hudRaf = 0;
     const onHudMove = (e: maplibregl.MapMouseEvent) => {
       hudLat = e.lngLat.lat;
       hudLon = e.lngLat.lng;
-      writeHud();
+      if (!hudRaf) {
+        hudRaf = requestAnimationFrame(() => {
+          hudRaf = 0;
+          writeHud();
+        });
+      }
     };
     const onHudCenterSync = () => {
       const c = map.getCenter();
@@ -1421,7 +1425,10 @@ function MapLibreGlobe({
     return () => {
       aborted = true;
       if (vpTimer) clearTimeout(vpTimer);
+      if (flightCullTimer) clearTimeout(flightCullTimer);
+      if (hudRaf) cancelAnimationFrame(hudRaf);
       map.off("moveend", emitViewport);
+      map.off("moveend", onFlightViewportMove);
       map.off("mousemove", onHudMove);
       map.off("moveend", onHudCenterSync);
       map.off("zoom", writeHud);
@@ -2420,248 +2427,296 @@ function MapLibreGlobe({
     }
   }, [highlightCountry, sweepCircle, styleTick]);
 
-  // Update all GPU GeoJSON layer sources
+  // Update all GPU GeoJSON layer sources (diffed per source so changing one layer never rebuilds the others)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
+
+    const prev = prevGeoDepsRef.current;
+    const styleChanged = prev.__styleTick !== styleTick;
+    prev.__styleTick = styleTick;
 
     const setData = (id: string, features: GeoJSON.Feature[]) => {
       const src = map.getSource(id) as maplibregl.GeoJSONSource | undefined;
       if (src) src.setData({ type: "FeatureCollection", features });
     };
 
-    setData(
-      "cables-src",
-      cables.map((c) => ({
-        type: "Feature",
-        properties: { color: c.color || "#38bdf8", label: sanitizeText(c.name, 160) },
-        geometry: {
-          type: "LineString",
-          coordinates: c.coords.map((pt) => [pt[1], pt[0]]),
-        },
-      }))
-    );
+    const changed = (key: string, val: unknown) => {
+      if (!styleChanged && prev[key] === val) return false;
+      prev[key] = val;
+      return true;
+    };
 
-    setData(
-      "wind-src",
-      weatherGrid
-        .filter((w) => Number.isFinite(Number(w.wind_kmh)) && Number.isFinite(Number(w.wind_dir_deg)))
-        .map((w) => {
-          const spd = Number(w.wind_kmh);
-          const fromDeg = Number(w.wind_dir_deg);
-          const towardRad = (((fromDeg + 180) % 360) * Math.PI) / 180;
-          const lenDeg = Math.min(8.0, Math.max(2.6, 2.2 + spd * 0.14));
-          const endLat = Math.max(-82, Math.min(82, w.lat + Math.cos(towardRad) * lenDeg));
-          const cosLat = Math.max(0.25, Math.cos((w.lat * Math.PI) / 180));
-          const endLng = w.lon + (Math.sin(towardRad) * lenDeg) / cosLat;
-          return {
-            type: "Feature",
-            properties: {
-              color: windHex(spd),
-              label: sanitizeText(
-                `${sanitizeText(w.city, 80)}: ${w.temp_c ?? "?"}°C · ${spd} km/h · ${w.precip_mm ?? 0}mm`,
-                200
-              ),
-            },
-            geometry: {
-              type: "LineString",
-              coordinates: [
-                [w.lon, w.lat],
-                [endLng, endLat],
-              ],
-            },
-          };
-        })
-    );
-
-    const arcFeatures: GeoJSON.Feature[] = [];
-    if (actual && predictions.length > 0) {
-      arcFeatures.push({
-        type: "Feature",
-        properties: { color: "#10b981", width: 2.2 },
-        geometry: {
-          type: "LineString",
-          coordinates: greatCircleLine(predictions[0].lat, predictions[0].lon, actual.lat, actual.lon),
-        },
-      });
+    if (changed("cables", cables)) {
+      setData(
+        "cables-src",
+        cables.map((c) => ({
+          type: "Feature",
+          properties: { color: c.color || "#38bdf8", label: sanitizeText(c.name, 160) },
+          geometry: {
+            type: "LineString",
+            coordinates: c.coords.map((pt) => [pt[1], pt[0]]),
+          },
+        }))
+      );
     }
-    if (showConfidenceArcs && predictions.length > 1) {
-      for (let i = 0; i < predictions.length - 1; i++) {
+
+    if (changed("weatherGrid", weatherGrid)) {
+      setData(
+        "wind-src",
+        weatherGrid
+          .filter((w) => Number.isFinite(Number(w.wind_kmh)) && Number.isFinite(Number(w.wind_dir_deg)))
+          .map((w) => {
+            const spd = Number(w.wind_kmh);
+            const fromDeg = Number(w.wind_dir_deg);
+            const towardRad = (((fromDeg + 180) % 360) * Math.PI) / 180;
+            const lenDeg = Math.min(8.0, Math.max(2.6, 2.2 + spd * 0.14));
+            const endLat = Math.max(-82, Math.min(82, w.lat + Math.cos(towardRad) * lenDeg));
+            const cosLat = Math.max(0.25, Math.cos((w.lat * Math.PI) / 180));
+            const endLng = w.lon + (Math.sin(towardRad) * lenDeg) / cosLat;
+            return {
+              type: "Feature",
+              properties: {
+                color: windHex(spd),
+                label: sanitizeText(
+                  `${sanitizeText(w.city, 80)}: ${w.temp_c ?? "?"}°C · ${spd} km/h · ${w.precip_mm ?? 0}mm`,
+                  200
+                ),
+              },
+              geometry: {
+                type: "LineString",
+                coordinates: [
+                  [w.lon, w.lat],
+                  [endLng, endLat],
+                ],
+              },
+            };
+          })
+      );
+    }
+
+    const arcsDirty =
+      styleChanged ||
+      prev.__pred !== predictions ||
+      prev.__actual !== actual ||
+      prev.__confArcs !== showConfidenceArcs ||
+      prev.__ruler !== rulerPoints ||
+      prev.__recon !== reconArc;
+    if (arcsDirty) {
+      prev.__pred = predictions;
+      prev.__actual = actual;
+      prev.__confArcs = showConfidenceArcs;
+      prev.__ruler = rulerPoints;
+      prev.__recon = reconArc;
+      const arcFeatures: GeoJSON.Feature[] = [];
+      if (actual && predictions.length > 0) {
         arcFeatures.push({
           type: "Feature",
-          properties: { color: "#38bdf8", width: 1.8 },
+          properties: { color: "#10b981", width: 2.2 },
+          geometry: {
+            type: "LineString",
+            coordinates: greatCircleLine(predictions[0].lat, predictions[0].lon, actual.lat, actual.lon),
+          },
+        });
+      }
+      if (showConfidenceArcs && predictions.length > 1) {
+        for (let i = 0; i < predictions.length - 1; i++) {
+          arcFeatures.push({
+            type: "Feature",
+            properties: { color: "#38bdf8", width: 1.8 },
+            geometry: {
+              type: "LineString",
+              coordinates: greatCircleLine(
+                predictions[i].lat,
+                predictions[i].lon,
+                predictions[i + 1].lat,
+                predictions[i + 1].lon
+              ),
+            },
+          });
+        }
+      }
+      if (rulerPoints.length === 2) {
+        arcFeatures.push({
+          type: "Feature",
+          properties: { color: "#f59e0b", width: 2.4 },
           geometry: {
             type: "LineString",
             coordinates: greatCircleLine(
-              predictions[i].lat,
-              predictions[i].lon,
-              predictions[i + 1].lat,
-              predictions[i + 1].lon
+              rulerPoints[0].lat,
+              rulerPoints[0].lon,
+              rulerPoints[1].lat,
+              rulerPoints[1].lon
             ),
           },
         });
       }
+      if (reconArc) {
+        arcFeatures.push({
+          type: "Feature",
+          properties: { color: "#a78bfa", width: 2.4 },
+          geometry: {
+            type: "LineString",
+            coordinates: greatCircleLine(
+              reconArc.startLat,
+              reconArc.startLng,
+              reconArc.endLat,
+              reconArc.endLng
+            ),
+          },
+        });
+      }
+      setData("arcs-src", arcFeatures);
     }
-    if (rulerPoints.length === 2) {
-      arcFeatures.push({
-        type: "Feature",
-        properties: { color: "#f59e0b", width: 2.4 },
-        geometry: {
-          type: "LineString",
-          coordinates: greatCircleLine(
-            rulerPoints[0].lat,
-            rulerPoints[0].lon,
-            rulerPoints[1].lat,
-            rulerPoints[1].lon
-          ),
-        },
-      });
-    }
-    if (reconArc) {
-      arcFeatures.push({
-        type: "Feature",
-        properties: { color: "#a78bfa", width: 2.4 },
-        geometry: {
-          type: "LineString",
-          coordinates: greatCircleLine(
-            reconArc.startLat,
-            reconArc.startLng,
-            reconArc.endLat,
-            reconArc.endLng
-          ),
-        },
-      });
-    }
-    setData("arcs-src", arcFeatures);
 
-    setData(
-      "recon-src",
-      reconArc
-        ? [
-            {
-              type: "Feature",
-              properties: {
-                label: sanitizeText(
-                  `Recon Host: ${sanitizeText(reconArc.label, 120) || "Target Server"}`,
-                  160
-                ),
+    if (changed("reconArc", reconArc)) {
+      setData(
+        "recon-src",
+        reconArc
+          ? [
+              {
+                type: "Feature",
+                properties: {
+                  label: sanitizeText(
+                    `Recon Host: ${sanitizeText(reconArc.label, 120) || "Target Server"}`,
+                    160
+                  ),
+                },
+                geometry: { type: "Point", coordinates: [reconArc.endLng, reconArc.endLat] },
               },
-              geometry: { type: "Point", coordinates: [reconArc.endLng, reconArc.endLat] },
+            ]
+          : []
+      );
+    }
+
+    if (changed("heatmapPoints", heatmapPoints)) {
+      setData(
+        "heatmap-src",
+        heatmapPoints.map((pt) => ({
+          type: "Feature",
+          properties: { label: `Saved scan: ${pt.lat.toFixed(3)}, ${pt.lon.toFixed(3)}` },
+          geometry: { type: "Point", coordinates: [pt.lon, pt.lat] },
+        }))
+      );
+    }
+
+    if (changed("countries", countries)) {
+      setData(
+        "countries-src",
+        countries.map((c) => {
+          const pop = Number(c.population) || 100000;
+          const radius = Math.min(7.5, Math.max(3.2, 1.5 + Math.log10(Math.max(1000, pop)) * 0.62));
+          const safeCap = sanitizeText(c.capital, 100);
+          return {
+            type: "Feature",
+            properties: {
+              iso2: c.iso2,
+              radius,
+              label: sanitizeText(
+                `${sanitizeText(c.flag_emoji, 16)} ${sanitizeText(c.name, 100)}${safeCap ? " — " + safeCap : ""} (click to inspect)`,
+                220
+              ),
             },
-          ]
-        : []
-    );
+            geometry: { type: "Point", coordinates: [c.lon, c.lat] },
+          };
+        })
+      );
+    }
 
-    setData(
-      "heatmap-src",
-      heatmapPoints.map((pt) => ({
-        type: "Feature",
-        properties: { label: `Saved scan: ${pt.lat.toFixed(3)}, ${pt.lon.toFixed(3)}` },
-        geometry: { type: "Point", coordinates: [pt.lon, pt.lat] },
-      }))
-    );
-
-    setData(
-      "countries-src",
-      countries.map((c) => {
-        const pop = Number(c.population) || 100000;
-        const radius = Math.min(7.5, Math.max(3.2, 1.5 + Math.log10(Math.max(1000, pop)) * 0.62));
-        const safeCap = sanitizeText(c.capital, 100);
-        return {
+    if (changed("hubs", hubs)) {
+      setData(
+        "hubs-src",
+        hubs.map((h) => ({
           type: "Feature",
           properties: {
-            iso2: c.iso2,
-            radius,
+            kind: h.kind,
+            label: sanitizeText(`${h.kind === "port" ? "⚓" : "✈"} ${sanitizeText(h.name, 120)}`, 160),
+          },
+          geometry: { type: "Point", coordinates: [h.lon, h.lat] },
+        }))
+      );
+    }
+
+    if (changed("capitals", capitals)) {
+      setData(
+        "capitals-src",
+        capitals.map((c) => ({
+          type: "Feature",
+          properties: {
+            label: sanitizeText(`★ ${sanitizeText(c.city, 100)}, ${sanitizeText(c.country, 100)}`, 200),
+          },
+          geometry: { type: "Point", coordinates: [c.lon, c.lat] },
+        }))
+      );
+    }
+
+    if (changed("maritime", maritime)) {
+      setData(
+        "maritime-src",
+        maritime.map((m) => ({
+          type: "Feature",
+          properties: {
             label: sanitizeText(
-              `${sanitizeText(c.flag_emoji, 16)} ${sanitizeText(c.name, 100)}${safeCap ? " — " + safeCap : ""} (click to inspect)`,
+              `⚓ ${sanitizeText(m.name, 120)} (${sanitizeText(m.kind, 40)} · ${sanitizeText(m.source, 60) || "curated"})`,
               220
             ),
           },
-          geometry: { type: "Point", coordinates: [c.lon, c.lat] },
-        };
-      })
-    );
+          geometry: { type: "Point", coordinates: [m.lon, m.lat] },
+        }))
+      );
+    }
 
-    setData(
-      "hubs-src",
-      hubs.map((h) => ({
-        type: "Feature",
-        properties: {
-          kind: h.kind,
-          label: sanitizeText(`${h.kind === "port" ? "⚓" : "✈"} ${sanitizeText(h.name, 120)}`, 160),
-        },
-        geometry: { type: "Point", coordinates: [h.lon, h.lat] },
-      }))
-    );
+    if (changed("earthquakes", earthquakes)) {
+      setData(
+        "earthquakes-src",
+        earthquakes.map((eq) => {
+          const mag = Number(eq.mag) || 4.5;
+          return {
+            type: "Feature",
+            properties: {
+              radius: Math.min(12, Math.max(4.5, (mag - 3.5) * 2.5)),
+              label: sanitizeText(`M${eq.mag ?? "?"} — ${sanitizeText(eq.place, 160)}`, 200),
+            },
+            geometry: { type: "Point", coordinates: [eq.lon, eq.lat] },
+          };
+        })
+      );
+    }
 
-    setData(
-      "capitals-src",
-      capitals.map((c) => ({
-        type: "Feature",
-        properties: {
-          label: sanitizeText(`★ ${sanitizeText(c.city, 100)}, ${sanitizeText(c.country, 100)}`, 200),
-        },
-        geometry: { type: "Point", coordinates: [c.lon, c.lat] },
-      }))
-    );
-
-    setData(
-      "maritime-src",
-      maritime.map((m) => ({
-        type: "Feature",
-        properties: {
-          label: sanitizeText(
-            `⚓ ${sanitizeText(m.name, 120)} (${sanitizeText(m.kind, 40)} · ${sanitizeText(m.source, 60) || "curated"})`,
-            220
-          ),
-        },
-        geometry: { type: "Point", coordinates: [m.lon, m.lat] },
-      }))
-    );
-
-    setData(
-      "earthquakes-src",
-      earthquakes.map((eq) => {
-        const mag = Number(eq.mag) || 4.5;
-        return {
+    if (changed("wildfires", wildfires)) {
+      setData(
+        "wildfires-src",
+        wildfires.map((ev) => ({
           type: "Feature",
           properties: {
-            radius: Math.min(12, Math.max(4.5, (mag - 3.5) * 2.5)),
-            label: sanitizeText(`M${eq.mag ?? "?"} — ${sanitizeText(eq.place, 160)}`, 200),
+            label: sanitizeText(`${sanitizeText(ev.category, 60)}: ${sanitizeText(ev.title, 160)}`, 220),
           },
-          geometry: { type: "Point", coordinates: [eq.lon, eq.lat] },
-        };
-      })
-    );
+          geometry: { type: "Point", coordinates: [ev.lon, ev.lat] },
+        }))
+      );
+    }
 
-    setData(
-      "wildfires-src",
-      wildfires.map((ev) => ({
-        type: "Feature",
-        properties: {
-          label: sanitizeText(`${sanitizeText(ev.category, 60)}: ${sanitizeText(ev.title, 160)}`, 220),
-        },
-        geometry: { type: "Point", coordinates: [ev.lon, ev.lat] },
-      }))
-    );
+    if (changed("news", news)) {
+      setData(
+        "news-src",
+        news.map((n) => ({
+          type: "Feature",
+          properties: { label: sanitizeText(`${sanitizeText(n.name, 180)} (${n.count})`, 220) },
+          geometry: { type: "Point", coordinates: [n.lon, n.lat] },
+        }))
+      );
+    }
 
-    setData(
-      "news-src",
-      news.map((n) => ({
-        type: "Feature",
-        properties: { label: sanitizeText(`${sanitizeText(n.name, 180)} (${n.count})`, 220) },
-        geometry: { type: "Point", coordinates: [n.lon, n.lat] },
-      }))
-    );
-
-    setData(
-      "ruler-src",
-      rulerPoints.map((pt, idx) => ({
-        type: "Feature",
-        properties: { label: `Ruler ${idx === 0 ? "A" : "B"}` },
-        geometry: { type: "Point", coordinates: [pt.lon, pt.lat] },
-      }))
-    );
+    if (changed("rulerPoints", rulerPoints)) {
+      setData(
+        "ruler-src",
+        rulerPoints.map((pt, idx) => ({
+          type: "Feature",
+          properties: { label: `Ruler ${idx === 0 ? "A" : "B"}` },
+          geometry: { type: "Point", coordinates: [pt.lon, pt.lat] },
+        }))
+      );
+    }
   }, [
     predictions,
     actual,

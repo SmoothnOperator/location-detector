@@ -54,7 +54,7 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     pixelRatioCap: 1,
     antialias: false,
     fadeDuration: 0,
-    maxTileCacheSize: 48,
+    maxTileCacheSize: 80,
     show3dBuildings: false,
     skyAtmosphere: 0,
     iconHaloWidth: 0,
@@ -89,7 +89,7 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     pixelRatioCap: 1.25,
     antialias: true,
     fadeDuration: 120,
-    maxTileCacheSize: 96,
+    maxTileCacheSize: 140,
     show3dBuildings: true, // minzoom 13.8 only
     skyAtmosphere: 0.35,
     iconHaloWidth: 0.55,
