@@ -328,13 +328,28 @@ export interface HistoryEntry {
   ts: string;
 }
 
+export interface EnvironmentSignals {
+  architecture?: string;
+  vegetation_terrain?: string;
+  road_and_traffic?: string;
+  signage_and_language?: string;
+  utilities_and_plates?: string;
+  climate_and_lighting?: string;
+}
+
 export interface ReasoningInfo {
   selected_rank?: number;
+  refined_lat?: number;
+  refined_lon?: number;
+  country_guess?: string;
+  region_guess?: string;
   confidence_tier?: string;
+  environment_signals?: EnvironmentSignals | null;
   ocr_match_summary?: string;
   evidence_clues?: string[];
   provider?: string;
   model?: string;
+  mode?: string;
 }
 
 export interface StreamStage {

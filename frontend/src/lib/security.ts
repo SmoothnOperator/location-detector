@@ -221,8 +221,50 @@ function sanitizeReasoning(raw: unknown): ReasoningInfo | null | undefined {
   if (typeof raw.selected_rank === "number" && Number.isFinite(raw.selected_rank)) {
     out.selected_rank = Math.floor(raw.selected_rank);
   }
+  if (
+    typeof raw.refined_lat === "number" &&
+    Number.isFinite(raw.refined_lat) &&
+    raw.refined_lat >= -90 &&
+    raw.refined_lat <= 90
+  ) {
+    out.refined_lat = raw.refined_lat;
+  }
+  if (
+    typeof raw.refined_lon === "number" &&
+    Number.isFinite(raw.refined_lon) &&
+    raw.refined_lon >= -180 &&
+    raw.refined_lon <= 180
+  ) {
+    out.refined_lon = raw.refined_lon;
+  }
+  if (typeof raw.country_guess === "string") {
+    out.country_guess = sanitizeText(raw.country_guess, 140);
+  }
+  if (typeof raw.region_guess === "string") {
+    out.region_guess = sanitizeText(raw.region_guess, 140);
+  }
   if (typeof raw.confidence_tier === "string") {
     out.confidence_tier = sanitizeText(raw.confidence_tier, 40);
+  }
+  if (isPlainObject(raw.environment_signals)) {
+    const src = raw.environment_signals;
+    const sig: NonNullable<ReasoningInfo["environment_signals"]> = {};
+    for (const key of [
+      "architecture",
+      "vegetation_terrain",
+      "road_and_traffic",
+      "signage_and_language",
+      "utilities_and_plates",
+      "climate_and_lighting",
+    ] as const) {
+      if (typeof src[key] === "string") {
+        const cleaned = sanitizeText(src[key], 180);
+        if (cleaned) sig[key] = cleaned;
+      }
+    }
+    if (Object.keys(sig).length > 0) {
+      out.environment_signals = sig;
+    }
   }
   if (typeof raw.ocr_match_summary === "string") {
     out.ocr_match_summary = sanitizeText(raw.ocr_match_summary, 300);
@@ -238,6 +280,9 @@ function sanitizeReasoning(raw: unknown): ReasoningInfo | null | undefined {
   }
   if (typeof raw.model === "string") {
     out.model = sanitizeText(raw.model, 80);
+  }
+  if (typeof raw.mode === "string") {
+    out.mode = sanitizeText(raw.mode, 32);
   }
   return out;
 }

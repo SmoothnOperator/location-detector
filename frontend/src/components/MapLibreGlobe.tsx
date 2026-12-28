@@ -317,6 +317,7 @@ function greatCircleLine(
 
 interface MapLibreGlobeProps {
   predictions: Prediction[];
+  refinedPin?: { lat: number; lon: number; label?: string } | null;
   actual: ActualPoint | null;
   onMapClick?: (lat: number, lon: number) => void;
   selectedRank: number | null;
@@ -368,6 +369,7 @@ interface MapLibreGlobeProps {
 
 function MapLibreGlobe({
   predictions,
+  refinedPin = null,
   actual,
   onMapClick,
   selectedRank,
@@ -3061,6 +3063,36 @@ function MapLibreGlobe({
       );
     });
 
+    if (
+      refinedPin &&
+      Number.isFinite(refinedPin.lat) &&
+      Number.isFinite(refinedPin.lon)
+    ) {
+      const el = document.createElement("div");
+      const badge = document.createElement("div");
+      badge.style.padding = "2px 6px";
+      badge.style.borderRadius = "999px";
+      badge.style.background = "rgba(16, 185, 129, 0.92)";
+      badge.style.border = "1.5px solid #d1fae5";
+      badge.style.color = "#052e16";
+      badge.style.fontFamily = "ui-monospace,monospace";
+      badge.style.fontSize = "9px";
+      badge.style.fontWeight = "700";
+      badge.style.boxShadow = "0 0 12px rgba(16, 185, 129, 0.65)";
+      badge.style.whiteSpace = "nowrap";
+      badge.textContent = "VLM";
+      badge.setAttribute(
+        "title",
+        sanitizeText(refinedPin.label || "Vision API refined location", 160)
+      );
+      el.appendChild(badge);
+      markersRef.current.push(
+        new maplibregl.Marker({ element: el })
+          .setLngLat([refinedPin.lon, refinedPin.lat])
+          .addTo(map)
+      );
+    }
+
     if (actual) {
       const el = document.createElement("div");
       const pin = document.createElement("div");
@@ -3097,7 +3129,7 @@ function MapLibreGlobe({
         new maplibregl.Marker({ element: el }).setLngLat([sat.lon, sat.lat]).addTo(map)
       );
     });
-  }, [predictions, actual, satellites, styleTick]);
+  }, [predictions, refinedPin, actual, satellites, styleTick]);
 
   // OSIRIS-style floating live snapshot bubbles anchored to up to 6 visible cams at city zoom
   useEffect(() => {

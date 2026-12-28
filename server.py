@@ -192,7 +192,59 @@ from layers import (
 )
 from ocr_utils import extract_ocr_clues, extract_ocr_clues_with_conf, get_ocr_languages, is_ocr_available
 from predictor import LocationPredictor, get_cuda_diagnostics
-from vlm_utils import fuse_evidence, is_vlm_available
+import importlib.util
+from vlm_utils import fuse_evidence, is_vlm_available, locate_with_vlm
+
+
+def _is_geoclip_available() -> bool:
+    """Return True if the `geoclip` package is importable."""
+    try:
+        return importlib.util.find_spec("geoclip") is not None
+    except Exception:
+        return False
+
+
+def _resolve_geoloc_mode() -> str:
+    """Return active geolocation mode: 'auto', 'hybrid', or 'vlm_only'."""
+    raw = os.getenv("GEOLOC_MODE", "auto").strip().lower()
+    if raw in ("vlm_only", "vlm", "vision"):
+        return "vlm_only"
+    if raw in ("hybrid", "geoclip"):
+        return "hybrid"
+    return "auto"
+
+
+def _vlm_candidates_to_raw(reasoning: Optional[dict], top_k: int) -> List[Tuple[float, float, float]]:
+    """Convert validated VLM reasoning payload into (lat, lon, prob) tuples."""
+    if not isinstance(reasoning, dict):
+        return []
+    raw_cands = reasoning.get("top_candidates") or []
+    out: List[Tuple[float, float, float]] = []
+    for item in raw_cands:
+        if not isinstance(item, dict):
+            continue
+        try:
+            lat = float(item["lat"])
+            lon = float(item["lon"])
+            prob = float(item.get("probability", 0.5))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(prob)):
+            continue
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        out.append((lat, lon, max(0.0, min(1.0, prob))))
+        if len(out) >= top_k:
+            break
+    if not out and reasoning.get("refined_lat") is not None and reasoning.get("refined_lon") is not None:
+        try:
+            lat = float(reasoning["refined_lat"])
+            lon = float(reasoning["refined_lon"])
+            if math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                out.append((lat, lon, 0.6))
+        except (TypeError, ValueError):
+            pass
+    return out
 
 # ---------------------------------------------------------------------------
 # Configuration & Telemetry
@@ -699,6 +751,8 @@ def health():
         "ocr_available": is_ocr_available(),
         "ocr_languages": get_ocr_languages(),
         "vlm_available": is_vlm_available(),
+        "geoclip_available": _is_geoclip_available(),
+        "geoloc_mode": _resolve_geoloc_mode(),
         "ais_configured": ais_configured(),
         "windy_configured": windy_configured(),
         "firms_configured": bool(os.getenv("FIRMS_MAP_KEY", "").strip()),
@@ -1968,26 +2022,74 @@ async def predict_location(
             pred = get_predictor(region)
             return pred, pred.predict(tmp_path, top_k=top_k)
 
-        t0 = time.perf_counter()
-        predictor, raw_preds = await heavy_guard.run_bounded(_run_inference)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        with _METRICS_LOCK:
-            _INFERENCE_COUNT += 1
-            _INFERENCE_TOTAL_MS += elapsed_ms
-
-        ocr_items = await heavy_guard.run_bounded(
-            extract_ocr_clues_with_conf, tmp_path, min_conf=0.4
-        )
-        ocr_text = [item["text"] for item in ocr_items]
-        ocr_matches = await asyncio.to_thread(match_ocr_to_locations, ocr_text)
-        raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
-
         exif_gps = image_meta.get("gps_coords")
         exif_info = image_meta.get("exif_info") or {
             "resolution": None,
             "camera": None,
             "datetime": None,
         }
+        geoloc_mode = _resolve_geoloc_mode()
+        use_vlm_only = geoloc_mode == "vlm_only"
+        predictor: Optional[LocationPredictor] = None
+        raw_preds: list = []
+        elapsed_ms = 0.0
+        device_name = "cpu"
+        reasoning: Optional[dict] = None
+
+        if not use_vlm_only:
+            try:
+                t0 = time.perf_counter()
+                predictor, raw_preds = await heavy_guard.run_bounded(_run_inference)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                device_name = predictor.device
+                with _METRICS_LOCK:
+                    _INFERENCE_COUNT += 1
+                    _INFERENCE_TOTAL_MS += elapsed_ms
+            except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+                if geoloc_mode == "auto" and is_vlm_available():
+                    logger.warning(
+                        "GeoCLIP unavailable (%s); falling back to Vision API geolocation",
+                        type(exc).__name__,
+                    )
+                    use_vlm_only = True
+                else:
+                    raise
+
+        ocr_items = await heavy_guard.run_bounded(
+            extract_ocr_clues_with_conf, tmp_path, min_conf=0.4
+        )
+        ocr_text = [item["text"] for item in ocr_items]
+        ocr_matches = await asyncio.to_thread(match_ocr_to_locations, ocr_text)
+
+        if use_vlm_only:
+            if not is_vlm_available():
+                raise HTTPException(
+                    status_code=503,
+                    detail="GeoCLIP is unavailable and VLM_API_KEY is not configured.",
+                )
+            t0 = time.perf_counter()
+            reasoning = await heavy_guard.run_bounded(
+                locate_with_vlm,
+                tmp_path,
+                ocr_text,
+                exif_info=exif_info,
+                region=region,
+                top_k=min(top_k, 5),
+            )
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            with _METRICS_LOCK:
+                _INFERENCE_COUNT += 1
+                _INFERENCE_TOTAL_MS += elapsed_ms
+            raw_preds = _vlm_candidates_to_raw(reasoning, top_k=top_k)
+            if not raw_preds:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Vision API did not return usable location coordinates.",
+                )
+            provider = str((reasoning or {}).get("provider") or "vlm")
+            device_name = f"vlm:{provider}"
+
+        raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
 
         if raw_preds:
             place_names, landmarks, street_imagery, solar_context = await asyncio.to_thread(
@@ -1996,6 +2098,10 @@ async def predict_location(
         else:
             place_names, landmarks, street_imagery, solar_context = [], [], [], None
         top_place = place_names[0] if place_names else None
+        if use_vlm_only and not top_place and isinstance(reasoning, dict):
+            top_place = ", ".join(
+                p for p in (reasoning.get("region_guess"), reasoning.get("country_guess")) if p
+            ) or None
 
         predictions: List[dict] = [
             {
@@ -2011,18 +2117,19 @@ async def predict_location(
             for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
         ]
 
-        reasoning = await heavy_guard.run_bounded(
-            fuse_evidence,
-            tmp_path,
-            predictions[:5],
-            ocr_text,
-            exif_info=exif_info,
-        )
+        if not use_vlm_only:
+            reasoning = await heavy_guard.run_bounded(
+                fuse_evidence,
+                tmp_path,
+                predictions[:5],
+                ocr_text,
+                exif_info=exif_info,
+            )
 
         return _finalize_prediction_payload(
             source_name=source_name,
             region=region,
-            device_name=predictor.device,
+            device_name=device_name,
             elapsed_ms=elapsed_ms,
             predictions=predictions,
             top_place=top_place,
@@ -2108,20 +2215,56 @@ async def predict_location_stream(
                 pred = get_predictor(region)
                 return pred, pred.predict(tmp_path, top_k=top_k)
 
-            t_geo = time.perf_counter()
-            predictor, raw_preds = await heavy_guard.run_bounded(_run_inference)
-            elapsed_ms = (time.perf_counter() - t_geo) * 1000.0
-            with _METRICS_LOCK:
-                _INFERENCE_COUNT += 1
-                _INFERENCE_TOTAL_MS += elapsed_ms
-            yield _sse_frame(
-                "stage",
-                {
-                    "step": "geoclip",
-                    "status": "done",
-                    "ms": round(elapsed_ms, 1),
-                },
-            )
+            geoloc_mode = _resolve_geoloc_mode()
+            use_vlm_only = geoloc_mode == "vlm_only"
+            predictor: Optional[LocationPredictor] = None
+            raw_preds: list = []
+            elapsed_ms = 0.0
+            device_name = "cpu"
+
+            if use_vlm_only:
+                yield _sse_frame(
+                    "stage",
+                    {
+                        "step": "geoclip",
+                        "status": "skipped",
+                        "ms": 0.0,
+                    },
+                )
+            else:
+                t_geo = time.perf_counter()
+                try:
+                    predictor, raw_preds = await heavy_guard.run_bounded(_run_inference)
+                    elapsed_ms = (time.perf_counter() - t_geo) * 1000.0
+                    device_name = predictor.device
+                    with _METRICS_LOCK:
+                        _INFERENCE_COUNT += 1
+                        _INFERENCE_TOTAL_MS += elapsed_ms
+                    yield _sse_frame(
+                        "stage",
+                        {
+                            "step": "geoclip",
+                            "status": "done",
+                            "ms": round(elapsed_ms, 1),
+                        },
+                    )
+                except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+                    if geoloc_mode == "auto" and is_vlm_available():
+                        logger.warning(
+                            "GeoCLIP unavailable in stream (%s); falling back to Vision API",
+                            type(exc).__name__,
+                        )
+                        use_vlm_only = True
+                        yield _sse_frame(
+                            "stage",
+                            {
+                                "step": "geoclip",
+                                "status": "skipped",
+                                "ms": round((time.perf_counter() - t_geo) * 1000.0, 1),
+                            },
+                        )
+                    else:
+                        raise
 
             t_ocr = time.perf_counter()
             ocr_items = await heavy_guard.run_bounded(
@@ -2129,7 +2272,6 @@ async def predict_location_stream(
             )
             ocr_text = [item["text"] for item in ocr_items]
             ocr_matches = await asyncio.to_thread(match_ocr_to_locations, ocr_text)
-            raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
             yield _sse_frame(
                 "stage",
                 {
@@ -2139,6 +2281,48 @@ async def predict_location_stream(
                     "count": len(ocr_text),
                 },
             )
+
+            reasoning: Optional[dict] = None
+            if use_vlm_only:
+                if not is_vlm_available():
+                    yield _sse_frame(
+                        "error",
+                        {"detail": "GeoCLIP is unavailable and VLM_API_KEY is not configured."},
+                    )
+                    return
+                t_vlm = time.perf_counter()
+                reasoning = await heavy_guard.run_bounded(
+                    locate_with_vlm,
+                    tmp_path,
+                    ocr_text,
+                    exif_info=exif_info,
+                    region=region,
+                    top_k=min(top_k, 5),
+                )
+                vlm_ms = (time.perf_counter() - t_vlm) * 1000.0
+                elapsed_ms = vlm_ms
+                with _METRICS_LOCK:
+                    _INFERENCE_COUNT += 1
+                    _INFERENCE_TOTAL_MS += vlm_ms
+                raw_preds = _vlm_candidates_to_raw(reasoning, top_k=top_k)
+                yield _sse_frame(
+                    "stage",
+                    {
+                        "step": "vlm",
+                        "status": "done" if raw_preds else "skipped",
+                        "ms": round(vlm_ms, 1),
+                    },
+                )
+                if not raw_preds:
+                    yield _sse_frame(
+                        "error",
+                        {"detail": "Vision API did not return usable location coordinates."},
+                    )
+                    return
+                provider = str((reasoning or {}).get("provider") or "vlm")
+                device_name = f"vlm:{provider}"
+
+            raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
 
             t_rc = time.perf_counter()
             place_names: List[Optional[str]] = []
@@ -2150,6 +2334,10 @@ async def predict_location_stream(
                 else:
                     place_names.append(None)
             top_place = place_names[0] if place_names else None
+            if use_vlm_only and not top_place and isinstance(reasoning, dict):
+                top_place = ", ".join(
+                    p for p in (reasoning.get("region_guess"), reasoning.get("country_guess")) if p
+                ) or None
             yield _sse_frame(
                 "stage",
                 {
@@ -2205,27 +2393,28 @@ async def predict_location_stream(
                 },
             )
 
-            t_vlm = time.perf_counter()
-            reasoning = await heavy_guard.run_bounded(
-                fuse_evidence,
-                tmp_path,
-                predictions[:5],
-                ocr_text,
-                exif_info=exif_info,
-            )
-            yield _sse_frame(
-                "stage",
-                {
-                    "step": "vlm",
-                    "status": "done" if reasoning is not None else "skipped",
-                    "ms": round((time.perf_counter() - t_vlm) * 1000.0, 1),
-                },
-            )
+            if not use_vlm_only:
+                t_vlm = time.perf_counter()
+                reasoning = await heavy_guard.run_bounded(
+                    fuse_evidence,
+                    tmp_path,
+                    predictions[:5],
+                    ocr_text,
+                    exif_info=exif_info,
+                )
+                yield _sse_frame(
+                    "stage",
+                    {
+                        "step": "vlm",
+                        "status": "done" if reasoning is not None else "skipped",
+                        "ms": round((time.perf_counter() - t_vlm) * 1000.0, 1),
+                    },
+                )
 
             payload = _finalize_prediction_payload(
                 source_name=source_name,
                 region=region,
-                device_name=predictor.device,
+                device_name=device_name,
                 elapsed_ms=elapsed_ms,
                 predictions=predictions,
                 top_place=top_place,

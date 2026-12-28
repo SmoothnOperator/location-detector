@@ -340,6 +340,18 @@ function latLonToTile(lat: number, lon: number, zoom = 17) {
   };
 }
 
+const ENVIRONMENT_SIGNAL_LABELS: Array<{
+  key: keyof NonNullable<ReasoningInfo["environment_signals"]>;
+  label: string;
+}> = [
+  { key: "architecture", label: "Architecture" },
+  { key: "vegetation_terrain", label: "Terrain / Flora" },
+  { key: "road_and_traffic", label: "Roads & Traffic" },
+  { key: "signage_and_language", label: "Signage / Script" },
+  { key: "utilities_and_plates", label: "Utilities / Plates" },
+  { key: "climate_and_lighting", label: "Climate / Light" },
+];
+
 type TabId = "locate" | "news" | "recon" | "history" | "log" | "settings";
 
 export interface OsirisWorkspaceProps {
@@ -380,6 +392,23 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [imageUrl, setImageUrl] = useState("");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [topK, setTopK] = useState(5);
+  const [region, setRegion] = useState<"world" | "india">("world");
+  const [stripExif, setStripExif] = useState(false);
+  const [backendCaps, setBackendCaps] = useState<{
+    checked: boolean;
+    online: boolean;
+    vlm: boolean;
+    geoclip: boolean;
+    ocr: boolean;
+    mode: string;
+  }>({
+    checked: false,
+    online: false,
+    vlm: false,
+    geoclip: false,
+    ocr: false,
+    mode: "auto",
+  });
 
   const [predictions, setPredictions] = useState<Prediction[]>([]);
   const [placeName, setPlaceName] = useState("");
@@ -849,6 +878,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       .then((data) => {
         const dev = String(data.device || "cpu").toUpperCase();
         setDevice(dev);
+        setBackendCaps({
+          checked: true,
+          online: true,
+          vlm: Boolean(data.vlm_available),
+          geoclip: Boolean(data.geoclip_available),
+          ocr: Boolean(data.ocr_available),
+          mode: String(data.geoloc_mode || "auto"),
+        });
         if (typeof data.ais_configured === "boolean") {
           setAisConfigured(data.ais_configured);
         }
@@ -865,6 +902,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       })
       .catch(() => {
         setDevice("LIVE WEB");
+        setBackendCaps({
+          checked: true,
+          online: false,
+          vlm: false,
+          geoclip: false,
+          ocr: false,
+          mode: "offline",
+        });
         pushLog("Live OSINT feeds active (24/7 direct mode)");
       });
   }, [pushLog]);
@@ -1279,10 +1324,26 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       const data = await res.json();
       const dev = String(data.device || "cpu").toUpperCase();
       setDevice(dev);
+      setBackendCaps({
+        checked: true,
+        online: true,
+        vlm: Boolean(data.vlm_available),
+        geoclip: Boolean(data.geoclip_available),
+        ocr: Boolean(data.ocr_available),
+        mode: String(data.geoloc_mode || "auto"),
+      });
       setGpuName(data.gpu_name ? String(data.gpu_name).replace("NVIDIA GeForce ", "") : "");
       setApiTestStatus(`Connected (${dev})`);
       pushLog(`Backend connected: ${saved || "local"} (${dev})`);
     } catch {
+      setBackendCaps({
+        checked: true,
+        online: false,
+        vlm: false,
+        geoclip: false,
+        ocr: false,
+        mode: "offline",
+      });
       setApiTestStatus("Unreachable — using 24/7 live web feeds");
     }
   };
@@ -1296,10 +1357,33 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     setExifInfo(data.exif_info || null);
     setExifGps(data.exif_gps || null);
     setOcrText(data.ocr_text || []);
-    setReasoning(data.reasoning || null);
+    const nextReasoning: ReasoningInfo | null = data.reasoning || null;
+    setReasoning(nextReasoning);
     if (data.device) setDevice(String(data.device).toUpperCase());
     if (data.actual) setActual(data.actual);
     setErrorKm(typeof data.error_km === "number" ? data.error_km : null);
+
+    if (
+      nextReasoning &&
+      typeof nextReasoning.refined_lat === "number" &&
+      Number.isFinite(nextReasoning.refined_lat) &&
+      typeof nextReasoning.refined_lon === "number" &&
+      Number.isFinite(nextReasoning.refined_lon)
+    ) {
+      setFlyTarget({
+        lat: nextReasoning.refined_lat,
+        lng: nextReasoning.refined_lon,
+        zoom: 7,
+        ts: Date.now(),
+      });
+    } else if (preds[0]) {
+      setFlyTarget({
+        lat: preds[0].lat,
+        lng: preds[0].lon,
+        zoom: 6,
+        ts: Date.now(),
+      });
+    }
 
     if (preds[0]) {
       const top = preds[0];
@@ -1335,13 +1419,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     setSelectedRank(null);
     setReasoning(null);
     setStreamStages([]);
-    pushLog(`Scanning image (Top-${topK}, world)...`);
+    pushLog(`Scanning image (Top-${topK}, ${region})...`);
 
     const formData = new FormData();
     if (file) formData.append("file", file);
     else formData.append("image_url", imageUrl.trim());
-    formData.append("region", "world");
+    formData.append("region", region);
     formData.append("top_k", String(topK));
+    if (stripExif) formData.append("strip_exif", "true");
     if (actual) {
       formData.append("true_lat", String(actual.lat));
       formData.append("true_lon", String(actual.lon));
@@ -1880,6 +1965,28 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             ambientRotate={!ambientPrefs.rotatePaused && !ambientPrefs.tourEnabled}
             ambientSpeed={ambientPrefs.rotateSpeed}
             predictions={predictions}
+            refinedPin={
+              reasoning &&
+              typeof reasoning.refined_lat === "number" &&
+              Number.isFinite(reasoning.refined_lat) &&
+              typeof reasoning.refined_lon === "number" &&
+              Number.isFinite(reasoning.refined_lon) &&
+              (!predictions[0] ||
+                haversineKm(
+                  predictions[0].lat,
+                  predictions[0].lon,
+                  reasoning.refined_lat,
+                  reasoning.refined_lon
+                ) > 1.0)
+                ? {
+                    lat: reasoning.refined_lat,
+                    lon: reasoning.refined_lon,
+                    label: [reasoning.region_guess, reasoning.country_guess]
+                      .filter(Boolean)
+                      .join(", ") || "Vision API refined location",
+                  }
+                : null
+            }
             actual={actual}
             onMapClick={handleMapClick}
             selectedRank={selectedRank}
@@ -2786,6 +2893,81 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                         />
                       </div>
 
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-0.5">
+                          {(["world", "india"] as const).map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => setRegion(r)}
+                              className={`rounded-md px-2 py-1 font-mono text-[10px] uppercase transition ${
+                                region === r
+                                  ? "bg-sky-500/20 text-sky-300"
+                                  : "text-zinc-500 hover:text-zinc-200"
+                              }`}
+                            >
+                              {r}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="flex cursor-pointer items-center gap-1.5 font-mono text-[10px] text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={stripExif}
+                            onChange={(e) => setStripExif(e.target.checked)}
+                            className="accent-emerald-400"
+                          />
+                          Scrub EXIF GPS
+                        </label>
+                      </div>
+
+                      {backendCaps.checked && (
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9px]">
+                          {backendCaps.online ? (
+                            <>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 ${
+                                  backendCaps.vlm
+                                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                                    : "border-zinc-800 bg-zinc-900 text-zinc-500"
+                                }`}
+                              >
+                                VLM {backendCaps.vlm ? "ON" : "OFF"}
+                              </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 ${
+                                  backendCaps.geoclip
+                                    ? "border-sky-500/35 bg-sky-500/10 text-sky-300"
+                                    : "border-zinc-800 bg-zinc-900 text-zinc-500"
+                                }`}
+                              >
+                                GeoCLIP {backendCaps.geoclip ? "ON" : "SKIP"}
+                              </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 ${
+                                  backendCaps.ocr
+                                    ? "border-sky-500/35 bg-sky-500/10 text-sky-300"
+                                    : "border-zinc-800 bg-zinc-900 text-zinc-500"
+                                }`}
+                              >
+                                OCR {backendCaps.ocr ? "ON" : "SKIP"}
+                              </span>
+                              <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 uppercase text-zinc-400">
+                                {backendCaps.mode}
+                              </span>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("settings")}
+                              className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300 transition hover:bg-amber-500/20"
+                            >
+                              Connect backend in Settings for photo AI
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       <StarBorder color="#38bdf8" speed="4.5s">
                         <motion.button
                           whileHover={{ scale: 1.01 }}
@@ -2808,6 +2990,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                           )}
                         </motion.button>
                       </StarBorder>
+
+                      <p className="text-[10px] leading-relaxed text-zinc-500">
+                        Locations are probabilistic estimates from visual and environmental cues.
+                        When a Vision API is enabled, a resized copy of the photo is sent to the configured provider.
+                      </p>
 
                       {(loading || streamStages.length > 0) && (
                         <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2">
@@ -3049,9 +3236,87 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                               AI Evidence Breakdown
                             </span>
                             <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[9px] text-sky-200">
-                              {reasoning.confidence_tier || "Medium"} · #{reasoning.selected_rank}
+                              {reasoning.confidence_tier || "Medium"}
+                              {reasoning.selected_rank ? ` · #${reasoning.selected_rank}` : ""}
                             </span>
                           </div>
+
+                          {(reasoning.region_guess || reasoning.country_guess) && (
+                            <div className="mb-2 text-xs font-medium text-emerald-300">
+                              {[reasoning.region_guess, reasoning.country_guess]
+                                .filter(Boolean)
+                                .join(", ")}
+                            </div>
+                          )}
+
+                          {typeof reasoning.refined_lat === "number" &&
+                            Number.isFinite(reasoning.refined_lat) &&
+                            typeof reasoning.refined_lon === "number" &&
+                            Number.isFinite(reasoning.refined_lon) && (() => {
+                              const rLat = reasoning.refined_lat as number;
+                              const rLon = reasoning.refined_lon as number;
+                              const deltaKm = predictions[0]
+                                ? haversineKm(predictions[0].lat, predictions[0].lon, rLat, rLon)
+                                : null;
+                              const mapsHref = safeHttpUrl(
+                                `https://www.google.com/maps?q=${rLat.toFixed(6)},${rLon.toFixed(6)}`
+                              );
+                              return (
+                                <div className="mb-2 flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFlyTarget({ lat: rLat, lng: rLon, zoom: 11, ts: Date.now() })
+                                    }
+                                    className="min-w-0 truncate text-left font-mono text-[10px] text-emerald-200 hover:underline"
+                                    title="Focus Vision API refined location"
+                                  >
+                                    VLM {rLat.toFixed(4)}, {rLon.toFixed(4)}
+                                    {deltaKm !== null && deltaKm > 1.0
+                                      ? ` (${deltaKm.toFixed(0)} km shift)`
+                                      : ""}
+                                  </button>
+                                  {mapsHref && (
+                                    <a
+                                      href={mapsHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="shrink-0 rounded p-0.5 text-emerald-300 hover:bg-emerald-500/20"
+                                      title="Open refined coordinates in Google Maps"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                          {reasoning.environment_signals && (() => {
+                            const entries = ENVIRONMENT_SIGNAL_LABELS.map(({ key, label }) => ({
+                              key,
+                              label,
+                              value: reasoning.environment_signals?.[key],
+                            })).filter((item) => Boolean(item.value));
+                            if (entries.length === 0) return null;
+                            return (
+                              <div className="mb-2 grid grid-cols-1 gap-1.5">
+                                {entries.map((item) => (
+                                  <div
+                                    key={item.key}
+                                    className="rounded border border-zinc-800/90 bg-zinc-950/60 px-2 py-1.5"
+                                  >
+                                    <div className="font-mono text-[9px] uppercase tracking-wider text-zinc-500">
+                                      {item.label}
+                                    </div>
+                                    <div className="mt-0.5 text-[11px] leading-snug text-zinc-200">
+                                      {item.value}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
+
                           {reasoning.ocr_match_summary && (
                             <p className="mb-2 text-[11px] leading-relaxed text-zinc-300">
                               {reasoning.ocr_match_summary}
@@ -3069,7 +3334,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                           )}
                           {reasoning.provider && (
                             <div className="mt-2 font-mono text-[9px] text-zinc-500">
-                              Fused via {reasoning.provider} · {reasoning.model}
+                              {reasoning.mode === "vlm_only" ? "Located via" : "Fused via"}{" "}
+                              {reasoning.provider} · {reasoning.model}
                             </div>
                           )}
                         </div>

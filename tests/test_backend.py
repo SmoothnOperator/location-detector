@@ -678,5 +678,165 @@ class TestOcrAndRerank(unittest.TestCase):
                     conn.execute("DELETE FROM india_rto WHERE reg_no = 'ZZ99'")
 
 
+class TestVisionApiStandaloneAndSignals(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_vlm_default_model_and_environment_signals_sanitization(self):
+        import asyncio
+        import json
+        import tempfile
+        from unittest.mock import patch
+        import httpx
+        from PIL import Image
+        import vlm_utils
+
+        self.assertEqual(vlm_utils.DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
+
+        captured = {}
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            text = json.dumps({
+                "selected_rank": 1,
+                "refined_lat": 35.6595,
+                "refined_lon": 139.7006,
+                "country_guess": "<b>Japan</b>",
+                "region_guess": "Shibuya, Tokyo",
+                "confidence_tier": "High",
+                "top_candidates": [
+                    {"lat": 35.6595, "lon": 139.7006, "probability": 0.82, "place_label": "Shibuya"},
+                    {"lat": 35.6895, "lon": 139.6917, "probability": 0.18, "place_label": "Shinjuku"},
+                ],
+                "environment_signals": {
+                    "architecture": "<script>x()</script>Dense neon towers",
+                    "road_and_traffic": "Left-side traffic, white crosswalk grid",
+                    "signage_and_language": "Japanese kanji & katakana storefronts",
+                },
+                "evidence_clues": ["Scramble crosswalk", "Japanese signage"],
+                "ocr_match_summary": "Kanji text confirmed Tokyo.",
+            })
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": text}]}}]},
+            )
+
+        orig_client = httpx.AsyncClient
+        transport = httpx.MockTransport(_handler)
+
+        def _mock_client(*args, **kwargs):
+            kwargs["transport"] = transport
+            return orig_client(*args, **kwargs)
+
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+            Image.new("RGB", (32, 32), color=(50, 80, 120)).save(tf, format="JPEG")
+            img_path = Path(tf.name)
+        try:
+            with patch.object(vlm_utils.httpx, "AsyncClient", side_effect=_mock_client):
+                res = asyncio.run(
+                    vlm_utils.locate_with_vlm(
+                        img_path,
+                        ["SHIBUYA"],
+                        api_key="test-key",
+                        provider="gemini",
+                        top_k=2,
+                    )
+                )
+        finally:
+            img_path.unlink(missing_ok=True)
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res["mode"], "vlm_only")
+        self.assertEqual(res["country_guess"], "Japan")
+        self.assertNotIn("<script>", res["environment_signals"]["architecture"])
+        self.assertEqual(len(res["top_candidates"]), 2)
+        self.assertIn("gemini-3.5-flash-lite", captured["url"])
+        self.assertNotIn("temperature", captured["body"]["generationConfig"])
+
+    def test_predict_and_stream_vlm_only_mode(self):
+        import io
+        import json
+        from contextlib import closing
+        from unittest.mock import patch
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), color=(80, 120, 160)).save(buf, format="JPEG")
+        img_bytes = buf.getvalue()
+
+        fake_vlm = {
+            "selected_rank": 1,
+            "refined_lat": 48.8584,
+            "refined_lon": 2.2945,
+            "country_guess": "France",
+            "region_guess": "Paris",
+            "confidence_tier": "Very High",
+            "top_candidates": [
+                {"lat": 48.8584, "lon": 2.2945, "probability": 0.94, "place_label": "Champ de Mars"}
+            ],
+            "environment_signals": {"architecture": "Haussmannian facades"},
+            "evidence_clues": ["Lattice iron tower"],
+            "ocr_match_summary": "No OCR needed.",
+            "provider": "gemini",
+            "model": "gemini-3.5-flash-lite",
+            "mode": "vlm_only",
+        }
+
+        prev_mode = os.environ.get("GEOLOC_MODE")
+        os.environ["GEOLOC_MODE"] = "vlm_only"
+        server.rate_limiter.reset()
+        server.image_dedupe_cache.reset()
+        try:
+            with patch.object(server, "is_vlm_available", return_value=True), \
+                 patch.object(server, "locate_with_vlm", return_value=fake_vlm), \
+                 patch.object(server, "extract_ocr_clues_with_conf", return_value=[]), \
+                 patch.object(server, "_reverse_geocode", return_value="Paris, France"), \
+                 patch.object(server, "get_nearby_landmarks", return_value=[]):
+                res = self.client.post(
+                    "/api/predict",
+                    files={"file": ("eiffel.jpg", img_bytes, "image/jpeg")},
+                    data={"region": "world", "top_k": "3"},
+                )
+                self.assertEqual(res.status_code, 200)
+                body = res.json()
+                self.assertEqual(body["device"], "vlm:gemini")
+                self.assertEqual(body["place_name"], "Paris, France")
+                self.assertEqual(body["reasoning"]["country_guess"], "France")
+                self.assertEqual(body["predictions"][0]["lat"], 48.8584)
+                sid1 = body.get("scan_id")
+
+                sres = self.client.post(
+                    "/api/predict/stream",
+                    files={"file": ("eiffel2.jpg", img_bytes, "image/jpeg")},
+                    data={"region": "world", "top_k": "3"},
+                )
+                self.assertEqual(sres.status_code, 200)
+                self.assertIn('"step": "geoclip", "status": "skipped"', sres.text)
+                self.assertIn("Paris, France", sres.text)
+                result_line = sres.text.split("event: result\ndata: ")[1].split("\n\n")[0]
+                sid2 = json.loads(result_line).get("scan_id")
+
+                for sid in (sid1, sid2):
+                    if sid:
+                        with bd._DB_LOCK:
+                            with closing(bd._connect()) as conn, conn:
+                                conn.execute("DELETE FROM scans WHERE id = ?", (sid,))
+        finally:
+            if prev_mode is None:
+                os.environ.pop("GEOLOC_MODE", None)
+            else:
+                os.environ["GEOLOC_MODE"] = prev_mode
+            server.rate_limiter.reset()
+            server.image_dedupe_cache.reset()
+
+    def test_health_exposes_geoloc_capabilities(self):
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("geoclip_available", data)
+        self.assertIn("geoloc_mode", data)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
