@@ -1727,12 +1727,15 @@ export default function MapLibreGlobe({
     };
   }, [resolvedTheme, activeThermalSource, styleTick, thermalRetryTick]);
 
-  // Tactical Mode: NASA VIIRS Black Marble Nighttime Lights (emerald-graded, CORS=*)
+  // Tactical Mode: NASA VIIRS Black Marble Nighttime Lights (emerald-graded, smooth fade in/out)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current) return;
     const srcId = "tactical-night-src";
     const layerId = "tactical-night-layer";
+    let cancelled = false;
+    let fadeRaf = 0;
+
     const removeNight = () => {
       try {
         if (map.getLayer(layerId)) map.removeLayer(layerId);
@@ -1742,9 +1745,53 @@ export default function MapLibreGlobe({
       }
     };
 
-    if (resolvedTheme !== "tactical" || !tacticalNight) {
+    const getOpacity = (): number => {
+      try {
+        const val = map.getLayer(layerId)
+          ? (map.getPaintProperty(layerId, "raster-opacity") as number | undefined)
+          : 0;
+        return typeof val === "number" && Number.isFinite(val) ? val : 0;
+      } catch {
+        return 0;
+      }
+    };
+
+    const animateOpacity = (target: number, durationMs: number, removeAtEnd = false) => {
+      const startVal = getOpacity();
+      const startTime = performance.now();
+      const step = (now: number) => {
+        if (cancelled) return;
+        const rawT = Math.min(1, (now - startTime) / durationMs);
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        try {
+          if (map.getLayer(layerId)) {
+            map.setPaintProperty(layerId, "raster-opacity", startVal + (target - startVal) * eased);
+          }
+        } catch {
+          return;
+        }
+        if (rawT < 1) {
+          fadeRaf = requestAnimationFrame(step);
+        } else if (removeAtEnd) {
+          removeNight();
+        }
+      };
+      fadeRaf = requestAnimationFrame(step);
+    };
+
+    if (resolvedTheme !== "tactical") {
       removeNight();
       return;
+    }
+
+    if (!tacticalNight) {
+      if (map.getLayer(layerId)) {
+        animateOpacity(0, 380, true);
+      }
+      return () => {
+        cancelled = true;
+        if (fadeRaf) cancelAnimationFrame(fadeRaf);
+      };
     }
 
     const beforeLayer = map.getLayer("theme-tint-layer")
@@ -1768,7 +1815,7 @@ export default function MapLibreGlobe({
             type: "raster",
             source: srcId,
             paint: {
-              "raster-opacity": 0.92,
+              "raster-opacity": 0,
               "raster-hue-rotate": 96,
               "raster-saturation": 0.85,
               "raster-contrast": 0.42,
@@ -1784,8 +1831,11 @@ export default function MapLibreGlobe({
       }
     }
 
+    animateOpacity(0.92, 420, false);
+
     return () => {
-      removeNight();
+      cancelled = true;
+      if (fadeRaf) cancelAnimationFrame(fadeRaf);
     };
   }, [resolvedTheme, tacticalNight, styleTick]);
 
@@ -1883,6 +1933,8 @@ export default function MapLibreGlobe({
                 0.85,
               ],
               "line-dasharray": [2, 2],
+              "line-opacity": 0,
+              "line-opacity-transition": { duration: 360, delay: 0 },
             },
           });
         }
@@ -1894,7 +1946,8 @@ export default function MapLibreGlobe({
             paint: {
               "circle-radius": ["case", ["==", ["get", "group"], "stations"], 9, 6],
               "circle-color": ["case", ["==", ["get", "group"], "stations"], "#6ee7b7", "#10b981"],
-              "circle-opacity": 0.25,
+              "circle-opacity": 0,
+              "circle-opacity-transition": { duration: 360, delay: 0 },
             },
           });
         }
@@ -1908,6 +1961,10 @@ export default function MapLibreGlobe({
               "circle-color": ["case", ["==", ["get", "group"], "stations"], "#ecfdf5", "#34d399"],
               "circle-stroke-color": "#064e3b",
               "circle-stroke-width": 1.2,
+              "circle-opacity": 0,
+              "circle-stroke-opacity": 0,
+              "circle-opacity-transition": { duration: 360, delay: 0 },
+              "circle-stroke-opacity-transition": { duration: 360, delay: 0 },
             },
           });
         }
@@ -1929,9 +1986,25 @@ export default function MapLibreGlobe({
               "text-color": "#a7f3d0",
               "text-halo-color": "#022c22",
               "text-halo-width": 1.2,
+              "text-opacity": 0,
+              "text-opacity-transition": { duration: 360, delay: 0 },
             },
           });
         }
+        requestAnimationFrame(() => {
+          if (cancelled || !mapRef.current) return;
+          try {
+            if (map.getLayer("tactical-orbits-line")) map.setPaintProperty("tactical-orbits-line", "line-opacity", 1);
+            if (map.getLayer("tactical-sats-glow")) map.setPaintProperty("tactical-sats-glow", "circle-opacity", 0.25);
+            if (map.getLayer("tactical-sats-core")) {
+              map.setPaintProperty("tactical-sats-core", "circle-opacity", 1);
+              map.setPaintProperty("tactical-sats-core", "circle-stroke-opacity", 1);
+            }
+            if (map.getLayer("tactical-sats-label")) map.setPaintProperty("tactical-sats-label", "text-opacity", 1);
+          } catch {
+            // Safe teardown guard
+          }
+        });
 
         map.on("click", "tactical-sats-core", onSatClick);
         map.on("mouseenter", "tactical-sats-core", onEnter);
@@ -2741,115 +2814,134 @@ export default function MapLibreGlobe({
         </div>
       )}
 
-      {/* Bottom-left Tactical live intel HUD + layer toggles (soft glass) */}
-      {resolvedTheme === "tactical" && (
-        <div
-          style={{ left: dockLeftOffset + 10 }}
-          className="pointer-events-none fixed bottom-14 z-[1001] flex max-w-[calc(100vw-84px)] flex-wrap items-end gap-2 transition-[left] duration-300"
-        >
-          <div className="gd-liquid-glass pointer-events-auto relative flex flex-col gap-1 rounded-2xl px-3 py-2 font-mono">
-            <div className="relative z-10 flex items-center gap-2">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  tacticalSatStatus === "loading" || tacticalAirStatus === "loading"
-                    ? "animate-pulse bg-emerald-400"
-                    : tacticalSatStatus === "error"
-                      ? "bg-red-400"
-                      : "bg-emerald-400"
-                }`}
-              />
-              <span className="text-[9px] font-semibold tracking-wider text-emerald-200">
-                TACTICAL · LIVE RECON
-              </span>
-            </div>
-            <div className="relative z-10 flex items-center gap-2 text-[9px] tabular-nums text-zinc-200/85">
-              {tacticalOrbits && (
-                <span>
-                  {tacticalSatStatus === "loading"
-                    ? "Loading CelesTrak…"
-                    : tacticalSatStatus === "error"
-                      ? "CelesTrak err"
-                      : `${tacticalSatCounts.total} sats · ${tacticalSatCounts.stations} stn`}
-                </span>
-              )}
-              {tacticalOrbits && tacticalMilAir && <span className="text-zinc-500">·</span>}
-              {tacticalMilAir && (
-                <span
-                  className={
-                    tacticalAirStatus === "backend_required"
-                      ? "text-amber-300"
-                      : tacticalAirStatus === "error"
-                        ? "text-red-300"
-                        : "text-amber-200"
-                  }
-                  title={
-                    tacticalAirStatus === "backend_required"
-                      ? "adsb.lol lacks browser CORS — run the FastAPI backend (/api/tactical/aircraft) to stream live military aircraft"
-                      : "Live adsb.lol military aircraft"
-                  }
-                >
-                  {tacticalAirStatus === "loading"
-                    ? "Loading mil air…"
-                    : tacticalAirStatus === "backend_required"
-                      ? "Mil Air: backend req"
-                      : tacticalAirStatus === "error"
-                        ? "Mil Air err"
-                        : `${tacticalAirCount} mil ac`}
-                </span>
-              )}
-              {!tacticalOrbits && !tacticalMilAir && (
-                <span className="text-zinc-400">Night lights &amp; borders</span>
-              )}
-            </div>
-          </div>
-
+      {/* Bottom-left Tactical live intel HUD + smooth soft-glass switches */}
+      {resolvedTheme === "tactical" && (() => {
+        const tacBoxWidth =
+          tacticalOrbits && tacticalMilAir ? 314 : tacticalMilAir ? 216 : 206;
+        const statusSummary =
+          !tacticalOrbits && !tacticalMilAir
+            ? tacticalNight
+              ? "Night lights & borders"
+              : "Borders only"
+            : null;
+        return (
           <div
-            role="group"
-            aria-label="Tactical layers"
-            className="gd-liquid-glass pointer-events-auto relative flex items-center gap-0.5 rounded-full p-1 font-mono text-[9.5px]"
+            style={{ left: dockLeftOffset + 10 }}
+            className="pointer-events-none fixed bottom-14 z-[1001] flex max-w-[calc(100vw-84px)] flex-wrap items-end gap-2 transition-[left] duration-300"
           >
-            <button
-              type="button"
-              onClick={() => setTacticalNight((v) => !v)}
-              aria-pressed={tacticalNight}
-              className={`relative z-10 whitespace-nowrap rounded-full px-2.5 py-1.5 font-semibold transition ${
-                tacticalNight
-                  ? "border border-emerald-400/30 bg-emerald-500/20 text-emerald-100"
-                  : "border border-transparent text-zinc-200/70 hover:bg-white/10 hover:text-white"
-              }`}
-              title="Toggle NASA VIIRS Black Marble nighttime lights"
+            <div
+              style={{ width: tacBoxWidth }}
+              className="gd-liquid-glass pointer-events-auto relative flex flex-col gap-1 rounded-2xl px-3 py-2 font-mono transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
             >
-              Night
-            </button>
-            <button
-              type="button"
-              onClick={() => setTacticalOrbits((v) => !v)}
-              aria-pressed={tacticalOrbits}
-              className={`relative z-10 whitespace-nowrap rounded-full px-2.5 py-1.5 font-semibold transition ${
-                tacticalOrbits
-                  ? "border border-emerald-400/30 bg-emerald-500/20 text-emerald-100"
-                  : "border border-transparent text-zinc-200/70 hover:bg-white/10 hover:text-white"
-              }`}
-              title="Toggle live CelesTrak satellites & orbit ground tracks"
+              <div className="relative z-10 flex items-center gap-2 whitespace-nowrap">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-300 ${
+                    tacticalSatStatus === "loading" || tacticalAirStatus === "loading"
+                      ? "animate-pulse bg-emerald-400"
+                      : tacticalSatStatus === "error"
+                        ? "bg-red-400"
+                        : "bg-emerald-400"
+                  }`}
+                />
+                <span className="text-[9px] font-semibold tracking-wider text-emerald-200">
+                  TACTICAL · LIVE RECON
+                </span>
+              </div>
+              <div className="relative z-10 h-3.5 overflow-hidden whitespace-nowrap text-[9px] tabular-nums text-zinc-200/85">
+                <div className="flex items-center gap-2 transition-opacity duration-300">
+                  {tacticalOrbits && (
+                    <span>
+                      {tacticalSatStatus === "loading"
+                        ? "Loading CelesTrak…"
+                        : tacticalSatStatus === "error"
+                          ? "CelesTrak err"
+                          : `${tacticalSatCounts.total} sats · ${tacticalSatCounts.stations} stn`}
+                    </span>
+                  )}
+                  {tacticalOrbits && tacticalMilAir && <span className="text-zinc-500">·</span>}
+                  {tacticalMilAir && (
+                    <span
+                      className={
+                        tacticalAirStatus === "backend_required"
+                          ? "text-amber-300"
+                          : tacticalAirStatus === "error"
+                            ? "text-red-300"
+                            : "text-amber-200"
+                      }
+                      title={
+                        tacticalAirStatus === "backend_required"
+                          ? "adsb.lol lacks browser CORS — run the FastAPI backend (/api/tactical/aircraft) to stream live military aircraft"
+                          : "Live adsb.lol military aircraft"
+                      }
+                    >
+                      {tacticalAirStatus === "loading"
+                        ? "Loading mil air…"
+                        : tacticalAirStatus === "backend_required"
+                          ? "Mil Air: backend req"
+                          : tacticalAirStatus === "error"
+                            ? "Mil Air err"
+                            : `${tacticalAirCount} mil ac`}
+                    </span>
+                  )}
+                  {statusSummary && <span className="text-zinc-400">{statusSummary}</span>}
+                </div>
+              </div>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Tactical layers"
+              className="gd-liquid-glass pointer-events-auto relative flex items-center gap-0.5 rounded-full p-1 font-mono text-[9.5px]"
             >
-              Orbits
-            </button>
-            <button
-              type="button"
-              onClick={() => setTacticalMilAir((v) => !v)}
-              aria-pressed={tacticalMilAir}
-              className={`relative z-10 whitespace-nowrap rounded-full px-2.5 py-1.5 font-semibold transition ${
-                tacticalMilAir
-                  ? "border border-amber-400/30 bg-amber-500/20 text-amber-100"
-                  : "border border-transparent text-zinc-200/70 hover:bg-white/10 hover:text-white"
-              }`}
-              title="Toggle adsb.lol military aircraft (requires FastAPI backend proxy for CORS)"
-            >
-              Mil Air
-            </button>
+              <button
+                type="button"
+                onClick={() => setTacticalNight((v) => !v)}
+                aria-pressed={tacticalNight}
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition-colors duration-300 ${
+                  tacticalNight ? "text-emerald-100" : "text-zinc-200/70 hover:text-white"
+                }`}
+                title="Toggle NASA VIIRS Black Marble nighttime lights"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`gd-tac-pill tone-emerald ${tacticalNight ? "is-active" : ""}`}
+                />
+                <span className="relative z-10">Night</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTacticalOrbits((v) => !v)}
+                aria-pressed={tacticalOrbits}
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition-colors duration-300 ${
+                  tacticalOrbits ? "text-emerald-100" : "text-zinc-200/70 hover:text-white"
+                }`}
+                title="Toggle live CelesTrak satellites & orbit ground tracks"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`gd-tac-pill tone-emerald ${tacticalOrbits ? "is-active" : ""}`}
+                />
+                <span className="relative z-10">Orbits</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTacticalMilAir((v) => !v)}
+                aria-pressed={tacticalMilAir}
+                className={`relative z-10 whitespace-nowrap rounded-full px-3 py-1.5 font-semibold transition-colors duration-300 ${
+                  tacticalMilAir ? "text-amber-100" : "text-zinc-200/70 hover:text-white"
+                }`}
+                title="Toggle adsb.lol military aircraft (requires FastAPI backend proxy for CORS)"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`gd-tac-pill tone-amber ${tacticalMilAir ? "is-active" : ""}`}
+                />
+                <span className="relative z-10">Mil Air</span>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Bottom-left Thermal temperature gradient legend + gliding Open-Meteo / NASA LST switch (soft glass) */}
       {resolvedTheme === "thermal" && (() => {
