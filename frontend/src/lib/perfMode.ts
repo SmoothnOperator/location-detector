@@ -22,7 +22,7 @@ export interface TierLimits {
   iconHaloWidth: number;
   maxFlights: number;
   maxCctvPreviews: number;
-  showWebglParticles: boolean;
+  showConstellationParticles: boolean;
   showClickSpark: boolean;
   satPollMs: number;
   milAirPollMs: number;
@@ -46,7 +46,7 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     iconHaloWidth: 0,
     maxFlights: 1500,
     maxCctvPreviews: 3,
-    showWebglParticles: false,
+    showConstellationParticles: false,
     showClickSpark: false,
     satPollMs: 10000,
     milAirPollMs: 60000,
@@ -68,7 +68,7 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     iconHaloWidth: 0.55,
     maxFlights: 3500,
     maxCctvPreviews: 4,
-    showWebglParticles: false,
+    showConstellationParticles: false,
     showClickSpark: true,
     satPollMs: 6000,
     milAirPollMs: 40000,
@@ -90,7 +90,7 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     iconHaloWidth: 1.1,
     maxFlights: Number.POSITIVE_INFINITY,
     maxCctvPreviews: 6,
-    showWebglParticles: true,
+    showConstellationParticles: true,
     showClickSpark: true,
     satPollMs: 3000,
     milAirPollMs: 25000,

@@ -686,7 +686,7 @@ export default function RightLayersDeck({
             animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={{ opacity: 0, x: 12, scale: 0.98 }}
             transition={{ duration: 0.16 }}
-            className="fixed right-[58px] top-[58px] z-[1006] w-[264px] rounded-2xl border border-white/10 bg-zinc-950/95 p-3 shadow-2xl backdrop-blur-md"
+            className="fixed right-[58px] top-[58px] z-[1006] w-[264px] rounded-2xl border border-white/10 bg-zinc-950/95 p-3 shadow-2xl"
           >
             <div className="mb-2.5 flex items-center justify-between">
               <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
@@ -751,7 +751,7 @@ export default function RightLayersDeck({
             animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={{ opacity: 0, x: 12, scale: 0.98 }}
             transition={{ duration: 0.16 }}
-            className="slim-scroll fixed right-[58px] top-[58px] z-[1006] max-h-[calc(100vh-76px)] w-[276px] overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl backdrop-blur-md"
+            className="slim-scroll fixed right-[58px] top-[58px] z-[1006] max-h-[calc(100vh-76px)] w-[276px] overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-zinc-800/80 px-3.5 py-2.5">
               <span className="flex items-center gap-2">

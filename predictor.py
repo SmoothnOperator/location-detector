@@ -211,7 +211,17 @@ class LocationPredictor:
 
         self._torch = torch
         self._onnx_session = None
+        self._cached_loc_embeds = None
+        self._cached_loc_key = None
         self.inference_backend = "cuda_fp16" if self.device == "cuda" else "pytorch_cpu"
+
+        # Sensible CPU thread cap to avoid thread thrashing on 2-4 core i3 laptops
+        if self.device != "cuda":
+            try:
+                cpu_threads = max(1, min(4, int(os.environ.get("TORCH_NUM_THREADS", os.cpu_count() or 2))))
+                torch.set_num_threads(cpu_threads)
+            except Exception as exc:
+                logger.debug("Skipped torch.set_num_threads tuning: %s", exc)
 
         self.model = GeoCLIP().to(self.device)
         self.model.eval()
@@ -221,8 +231,10 @@ class LocationPredictor:
             try:
                 import onnxruntime as ort
 
+                sess_opts = self._build_onnx_session_options(ort)
                 self._onnx_session = ort.InferenceSession(
                     str(self.onnx_model_path),
+                    sess_options=sess_opts,
                     providers=["CPUExecutionProvider"],
                 )
                 self.inference_backend = "onnx_int8"
@@ -234,6 +246,45 @@ class LocationPredictor:
         # Filter GeoCLIP's candidate GPS gallery to India when region == "india"
         if self.region == "india":
             self._filter_gallery_to_india()
+
+    @staticmethod
+    def _build_onnx_session_options(ort):
+        """Configure ONNX Runtime CPU session options for low-latency inference."""
+        if not hasattr(ort, "SessionOptions"):
+            return None
+        opts = ort.SessionOptions()
+        if hasattr(ort, "GraphOptimizationLevel"):
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if hasattr(ort, "ExecutionMode"):
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        raw_threads = os.environ.get("ONNX_INTRA_OP_THREADS")
+        if raw_threads and raw_threads.isdigit():
+            intra_threads = max(1, int(raw_threads))
+        else:
+            intra_threads = max(1, min(4, os.cpu_count() or 2))
+        opts.intra_op_num_threads = intra_threads
+        opts.inter_op_num_threads = 1
+        return opts
+
+    def _ensure_loc_embeds(self):
+        """Compute and cache normalized GPS gallery embeddings once per gallery shape.
+
+        Eliminates re-running GeoCLIP's location_encoder on ~100k coordinates on
+        every CPU scan while keeping mathematically identical predictions.
+        """
+        torch = self._torch
+        gps_gallery = self.model.gps_gallery.to(self.device)
+        cache_key = (str(self.device), tuple(gps_gallery.shape), self.region)
+        cached = getattr(self, "_cached_loc_embeds", None)
+        if cached is not None and getattr(self, "_cached_loc_key", None) == cache_key:
+            return gps_gallery, cached
+
+        with torch.inference_mode():
+            loc_embeds = self.model.location_encoder(gps_gallery)
+            loc_embeds = loc_embeds / loc_embeds.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+        self._cached_loc_embeds = loc_embeds
+        self._cached_loc_key = cache_key
+        return gps_gallery, loc_embeds
 
     def _filter_gallery_to_india(self) -> None:
         torch = self._torch
@@ -250,19 +301,18 @@ class LocationPredictor:
         if filtered.shape[0] == 0:
             raise RuntimeError("No candidate coordinates found inside INDIA_BOUNDS.")
         self.model.gps_gallery = filtered.to(self.device)
+        # Invalidate cached gallery embeddings so they match the filtered gallery
+        self._cached_loc_embeds = None
+        self._cached_loc_key = None
 
-    def _predict_with_onnx(self, image_path: str, top_k: int) -> List[Prediction]:
-        """Run GeoCLIP vision encoder via ONNX Runtime INT8 session against gallery embeddings."""
+    def _preprocess_image_tensor(self, image_path: str):
+        """Load and preprocess an image using GeoCLIP's encoder transform."""
         import numpy as np
         from PIL import Image
 
         torch = self._torch
-        if self._onnx_session is None:
-            raise RuntimeError("ONNX session is not initialized")
-
         with Image.open(image_path) as pil_img:
             img_rgb = pil_img.convert("RGB")
-        # Use GeoCLIP's built-in image preprocessor when available
         img_encoder = self.model.image_encoder
         if hasattr(img_encoder, "preprocess_image"):
             pixel_tensor = img_encoder.preprocess_image(img_rgb)
@@ -271,24 +321,21 @@ class LocationPredictor:
             arr = np.asarray(resized, dtype=np.float32) / 255.0
             arr = np.transpose(arr, (2, 0, 1))[None, ...]
             pixel_tensor = torch.from_numpy(arr)
-
         if pixel_tensor.ndim == 3:
             pixel_tensor = pixel_tensor.unsqueeze(0)
-        ort_inputs = {"pixel_values": pixel_tensor.detach().cpu().numpy().astype(np.float32)}
-        img_embed_np = self._onnx_session.run(None, ort_inputs)[0]
-        img_embed = torch.from_numpy(img_embed_np).to(self.device)
-        img_embed = img_embed / img_embed.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+        return pixel_tensor
 
+    def _rank_against_gallery(self, img_embed, top_k: int) -> List[Prediction]:
+        torch = self._torch
+        img_embed = img_embed.to(self.device)
+        img_embed = img_embed / img_embed.norm(dim=-1, keepdim=True).clamp(min=1e-12)
         with torch.inference_mode():
-            gps_gallery = self.model.gps_gallery.to(self.device)
-            loc_embeds = self.model.location_encoder(gps_gallery)
-            loc_embeds = loc_embeds / loc_embeds.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+            gps_gallery, loc_embeds = self._ensure_loc_embeds()
             logit_scale = self.model.logit_scale.exp() if hasattr(self.model, "logit_scale") else 100.0
             logits = logit_scale * (img_embed @ loc_embeds.T)
             probs = torch.softmax(logits, dim=-1).squeeze(0)
             k = min(int(top_k), int(probs.shape[0]))
             top_probs, top_idx = torch.topk(probs, k=k)
-
         return [
             (
                 float(gps_gallery[int(i)][0]),
@@ -297,6 +344,28 @@ class LocationPredictor:
             )
             for p, i in zip(top_probs, top_idx)
         ]
+
+    def _predict_with_onnx(self, image_path: str, top_k: int) -> List[Prediction]:
+        """Run GeoCLIP vision encoder via ONNX Runtime INT8 session against cached gallery embeddings."""
+        import numpy as np
+
+        torch = self._torch
+        if self._onnx_session is None:
+            raise RuntimeError("ONNX session is not initialized")
+
+        pixel_tensor = self._preprocess_image_tensor(image_path)
+        ort_inputs = {"pixel_values": pixel_tensor.detach().cpu().numpy().astype(np.float32)}
+        img_embed_np = self._onnx_session.run(None, ort_inputs)[0]
+        img_embed = torch.from_numpy(img_embed_np)
+        return self._rank_against_gallery(img_embed, top_k=top_k)
+
+    def _predict_with_cached_pytorch_cpu(self, image_path: str, top_k: int) -> List[Prediction]:
+        """Run PyTorch CPU vision encoder once and match against cached gallery embeddings."""
+        torch = self._torch
+        pixel_tensor = self._preprocess_image_tensor(image_path).to(self.device)
+        with torch.inference_mode():
+            img_embed = self.model.image_encoder(pixel_tensor)
+        return self._rank_against_gallery(img_embed, top_k=top_k)
 
     def predict(
         self,
@@ -372,6 +441,10 @@ class LocationPredictor:
                                 image_path, top_k=clamped_top_k
                             )
                     else:
+                        if hasattr(self.model, "location_encoder") and hasattr(self.model, "image_encoder") and hasattr(self.model, "gps_gallery"):
+                            return self._predict_with_cached_pytorch_cpu(
+                                image_path, top_k=clamped_top_k
+                            )
                         top_pred_gps, top_pred_prob = self.model.predict(
                             image_path, top_k=clamped_top_k
                         )

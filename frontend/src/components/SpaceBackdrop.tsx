@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef } from "react";
 import type { ResolvedPerf } from "@/lib/perfMode";
-import Particles from "./reactbits/Particles.jsx";
+import LiteParticles2D from "./LiteParticles2D";
 
 function createRng(seed: number) {
   let s = seed >>> 0;
@@ -298,19 +298,12 @@ export default function SpaceBackdrop({
         <>
           <div className="space-dot-grid opacity-25" />
           <div className="absolute inset-0 opacity-45">
-            <Particles
-              particleColors={["#f4f4f5", "#a1a1aa", "#71717a"]}
-              particleCount={55}
-              particleSpread={12}
-              speed={0.04}
-              particleBaseSize={48}
-              glow={0.3}
-              twinkle={0.45}
+            <LiteParticles2D
+              colors={["#f4f4f5", "#a1a1aa", "#71717a"]}
+              count={55}
+              speed={0.14}
               connections={false}
-              moveParticlesOnHover
-              hoverEffect="parallax"
-              pixelRatio={1}
-              style={undefined}
+              parallax
             />
           </div>
           <div className="space-reticle-wrap opacity-55">

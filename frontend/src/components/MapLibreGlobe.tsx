@@ -51,9 +51,109 @@ import {
   type TacticalSatElement,
 } from "@/lib/tacticalLayers";
 
+function drawAirlinerShape(ctx: CanvasRenderingContext2D) {
+  ctx.beginPath();
+  ctx.moveTo(32, 4);
+  ctx.quadraticCurveTo(36, 10, 36, 20);
+  ctx.lineTo(36, 24);
+  ctx.lineTo(60, 37);
+  ctx.lineTo(59, 43);
+  ctx.lineTo(36, 35);
+  ctx.lineTo(35, 49);
+  ctx.lineTo(46, 56);
+  ctx.lineTo(45, 60);
+  ctx.lineTo(32, 56);
+  ctx.lineTo(19, 60);
+  ctx.lineTo(18, 56);
+  ctx.lineTo(29, 49);
+  ctx.lineTo(28, 35);
+  ctx.lineTo(5, 43);
+  ctx.lineTo(4, 37);
+  ctx.lineTo(28, 24);
+  ctx.lineTo(28, 20);
+  ctx.quadraticCurveTo(28, 10, 32, 4);
+  ctx.closePath();
+}
+
+function drawBizjetShape(ctx: CanvasRenderingContext2D) {
+  ctx.beginPath();
+  ctx.moveTo(32, 3);
+  ctx.lineTo(35.5, 14);
+  ctx.lineTo(35.5, 25);
+  ctx.lineTo(56, 38);
+  ctx.lineTo(55, 42);
+  ctx.lineTo(35, 34);
+  ctx.lineTo(34.5, 48);
+  ctx.lineTo(44, 55);
+  ctx.lineTo(43, 59);
+  ctx.lineTo(32, 55);
+  ctx.lineTo(21, 59);
+  ctx.lineTo(20, 55);
+  ctx.lineTo(29.5, 48);
+  ctx.lineTo(29, 34);
+  ctx.lineTo(9, 42);
+  ctx.lineTo(8, 38);
+  ctx.lineTo(28.5, 25);
+  ctx.lineTo(28.5, 14);
+  ctx.closePath();
+}
+
+function drawPropShape(ctx: CanvasRenderingContext2D) {
+  ctx.beginPath();
+  ctx.moveTo(32, 8);
+  ctx.lineTo(35, 16);
+  ctx.lineTo(35, 23);
+  ctx.lineTo(58, 24);
+  ctx.lineTo(58, 31);
+  ctx.lineTo(35, 32);
+  ctx.lineTo(34, 48);
+  ctx.lineTo(43, 51);
+  ctx.lineTo(43, 56);
+  ctx.lineTo(32, 55);
+  ctx.lineTo(21, 56);
+  ctx.lineTo(21, 51);
+  ctx.lineTo(30, 48);
+  ctx.lineTo(29, 32);
+  ctx.lineTo(6, 31);
+  ctx.lineTo(6, 24);
+  ctx.lineTo(29, 23);
+  ctx.lineTo(29, 16);
+  ctx.closePath();
+}
+
+function drawMilitaryShape(ctx: CanvasRenderingContext2D) {
+  ctx.beginPath();
+  ctx.moveTo(32, 2);
+  ctx.lineTo(36, 17);
+  ctx.lineTo(42, 20);
+  ctx.lineTo(36.5, 24);
+  ctx.lineTo(57, 45);
+  ctx.lineTo(55, 50);
+  ctx.lineTo(36.5, 44);
+  ctx.lineTo(36, 56);
+  ctx.lineTo(43, 60);
+  ctx.lineTo(34, 59);
+  ctx.lineTo(32, 54);
+  ctx.lineTo(30, 59);
+  ctx.lineTo(21, 60);
+  ctx.lineTo(28, 56);
+  ctx.lineTo(27.5, 44);
+  ctx.lineTo(9, 50);
+  ctx.lineTo(7, 45);
+  ctx.lineTo(27.5, 24);
+  ctx.lineTo(22, 20);
+  ctx.lineTo(28, 17);
+  ctx.closePath();
+}
+
+/**
+ * Pre-bake crisp RGBA aircraft sprites with dark built-in outlines (sdf: false).
+ * Eliminates expensive per-frame multi-pass SDF halo shader work on integrated GPUs
+ * while preserving sharp contrast at every zoom level.
+ */
 function registerAircraftIcons(map: maplibregl.Map) {
   const size = 64;
-  const draw = (id: string, painter: (ctx: CanvasRenderingContext2D) => void) => {
+  const bake = (id: string, color: string, painter: (ctx: CanvasRenderingContext2D) => void) => {
     if (map.hasImage(id)) return;
     const canvas = document.createElement("canvas");
     canvas.width = size;
@@ -61,154 +161,83 @@ function registerAircraftIcons(map: maplibregl.Map) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = "#ffffff";
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     painter(ctx);
+    ctx.strokeStyle = "rgba(9, 9, 11, 0.92)";
+    ctx.lineWidth = 4.2;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
     const img = ctx.getImageData(0, 0, size, size);
-    map.addImage(id, img, { sdf: true });
+    map.addImage(id, img, { sdf: false });
   };
 
-  // Swept-wing twin-jet airliner / cargo (nose up = 0 deg)
-  draw("plane-airliner", (ctx) => {
-    ctx.beginPath();
-    ctx.moveTo(32, 4);
-    ctx.quadraticCurveTo(36, 10, 36, 20);
-    ctx.lineTo(36, 24);
-    ctx.lineTo(60, 37);
-    ctx.lineTo(59, 43);
-    ctx.lineTo(36, 35);
-    ctx.lineTo(35, 49);
-    ctx.lineTo(46, 56);
-    ctx.lineTo(45, 60);
-    ctx.lineTo(32, 56);
-    ctx.lineTo(19, 60);
-    ctx.lineTo(18, 56);
-    ctx.lineTo(29, 49);
-    ctx.lineTo(28, 35);
-    ctx.lineTo(5, 43);
-    ctx.lineTo(4, 37);
-    ctx.lineTo(28, 24);
-    ctx.lineTo(28, 20);
-    ctx.quadraticCurveTo(28, 10, 32, 4);
-    ctx.closePath();
-    ctx.fill();
-  });
-
-  // Sleek business jet (swept wings + sharp nose + T-tail)
-  draw("plane-bizjet", (ctx) => {
-    ctx.beginPath();
-    ctx.moveTo(32, 3);
-    ctx.lineTo(35.5, 14);
-    ctx.lineTo(35.5, 25);
-    ctx.lineTo(56, 38);
-    ctx.lineTo(55, 42);
-    ctx.lineTo(35, 34);
-    ctx.lineTo(34.5, 48);
-    ctx.lineTo(44, 55);
-    ctx.lineTo(43, 59);
-    ctx.lineTo(32, 55);
-    ctx.lineTo(21, 59);
-    ctx.lineTo(20, 55);
-    ctx.lineTo(29.5, 48);
-    ctx.lineTo(29, 34);
-    ctx.lineTo(9, 42);
-    ctx.lineTo(8, 38);
-    ctx.lineTo(28.5, 25);
-    ctx.lineTo(28.5, 14);
-    ctx.closePath();
-    ctx.fill();
-  });
-
-  // Straight-wing general aviation / private prop
-  draw("plane-prop", (ctx) => {
-    ctx.beginPath();
-    ctx.moveTo(32, 8);
-    ctx.lineTo(35, 16);
-    ctx.lineTo(35, 23);
-    ctx.lineTo(58, 24);
-    ctx.lineTo(58, 31);
-    ctx.lineTo(35, 32);
-    ctx.lineTo(34, 48);
-    ctx.lineTo(43, 51);
-    ctx.lineTo(43, 56);
-    ctx.lineTo(32, 55);
-    ctx.lineTo(21, 56);
-    ctx.lineTo(21, 51);
-    ctx.lineTo(30, 48);
-    ctx.lineTo(29, 32);
-    ctx.lineTo(6, 31);
-    ctx.lineTo(6, 24);
-    ctx.lineTo(29, 23);
-    ctx.lineTo(29, 16);
-    ctx.closePath();
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.beginPath();
+  bake("plane-commercial", FLIGHT_CATEGORY_META.commercial.color, drawAirlinerShape);
+  bake("plane-cargo", FLIGHT_CATEGORY_META.cargo.color, drawAirlinerShape);
+  bake("plane-jets", FLIGHT_CATEGORY_META.jets.color, drawBizjetShape);
+  bake("plane-military", FLIGHT_CATEGORY_META.military.color, drawMilitaryShape);
+  bake("plane-private", FLIGHT_CATEGORY_META.private.color, (ctx) => {
+    drawPropShape(ctx);
     ctx.moveTo(23, 8);
     ctx.lineTo(41, 8);
-    ctx.stroke();
   });
-
-  // Delta-wing military fighter
-  draw("plane-military", (ctx) => {
-    ctx.beginPath();
-    ctx.moveTo(32, 2);
-    ctx.lineTo(36, 17);
-    ctx.lineTo(42, 20);
-    ctx.lineTo(36.5, 24);
-    ctx.lineTo(57, 45);
-    ctx.lineTo(55, 50);
-    ctx.lineTo(36.5, 44);
-    ctx.lineTo(36, 56);
-    ctx.lineTo(43, 60);
-    ctx.lineTo(34, 59);
-    ctx.lineTo(32, 54);
-    ctx.lineTo(30, 59);
-    ctx.lineTo(21, 60);
-    ctx.lineTo(28, 56);
-    ctx.lineTo(27.5, 44);
-    ctx.lineTo(9, 50);
-    ctx.lineTo(7, 45);
-    ctx.lineTo(27.5, 24);
-    ctx.lineTo(22, 20);
-    ctx.lineTo(28, 17);
-    ctx.closePath();
-    ctx.fill();
-  });
-
-  // Helicopter (pod fuselage + tail boom + X rotor)
-  draw("plane-heli", (ctx) => {
-    ctx.beginPath();
-    ctx.ellipse(32, 27, 7, 13, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(32, 36);
-    ctx.lineTo(32, 58);
-    ctx.stroke();
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.moveTo(25, 56);
-    ctx.lineTo(39, 56);
-    ctx.stroke();
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.moveTo(10, 12);
-    ctx.lineTo(54, 42);
-    ctx.moveTo(54, 12);
-    ctx.lineTo(10, 42);
-    ctx.stroke();
-  });
+  // Helicopter (dark outline stroke pass then vibrant fill pass)
+  if (!map.hasImage("plane-helicopters")) {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, size, size);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const paintHeli = (stroke: string, fill: string, extraW: number) => {
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = stroke;
+        ctx.beginPath();
+        ctx.ellipse(32, 27, 7 + extraW * 0.45, 13 + extraW * 0.45, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 4 + extraW;
+        ctx.beginPath();
+        ctx.moveTo(32, 36);
+        ctx.lineTo(32, 58);
+        ctx.stroke();
+        ctx.lineWidth = 3.5 + extraW;
+        ctx.beginPath();
+        ctx.moveTo(25, 56);
+        ctx.lineTo(39, 56);
+        ctx.stroke();
+        ctx.lineWidth = 4.2 + extraW;
+        ctx.beginPath();
+        ctx.moveTo(10, 12);
+        ctx.lineTo(54, 42);
+        ctx.moveTo(54, 12);
+        ctx.lineTo(10, 42);
+        ctx.stroke();
+      };
+      paintHeli("rgba(9, 9, 11, 0.92)", "rgba(9, 9, 11, 0.92)", 3.8);
+      paintHeli(FLIGHT_CATEGORY_META.helicopters.color, FLIGHT_CATEGORY_META.helicopters.color, 0);
+      map.addImage("plane-helicopters", ctx.getImageData(0, 0, size, size), { sdf: false });
+    }
+  }
 }
 
 function getFlightIcon(cat: FlightCategory): string {
   if (cat === "military") return "plane-military";
-  if (cat === "jets") return "plane-bizjet";
-  if (cat === "private") return "plane-prop";
-  if (cat === "helicopters") return "plane-heli";
-  return "plane-airliner";
+  if (cat === "jets") return "plane-jets";
+  if (cat === "private") return "plane-private";
+  if (cat === "cargo") return "plane-cargo";
+  if (cat === "helicopters") return "plane-helicopters";
+  return "plane-commercial";
+}
+
+function resolveFlightsWorkerUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const base = window.location.pathname.startsWith("/location-detector")
+    ? "/location-detector"
+    : "";
+  return `${base}/workers/flights.worker.js`;
 }
 
 function flightKey(f: FlightItem): string {
@@ -329,7 +358,7 @@ interface MapLibreGlobeProps {
   perfTier?: ResolvedPerf;
 }
 
-export default function MapLibreGlobe({
+function MapLibreGlobe({
   predictions,
   actual,
   onMapClick,
@@ -393,6 +422,13 @@ export default function MapLibreGlobe({
   const cctvRef = useRef<CctvFeed[]>(cctv);
   const cctvByIdRef = useRef<Map<string, CctvFeed>>(new Map());
   const flightsByIdRef = useRef<Map<string, FlightItem>>(new Map());
+  const flightsWorkerRef = useRef<Worker | null>(null);
+  const flightReqIdRef = useRef(0);
+  const flightFlushRef = useRef<(() => void) | null>(null);
+  const mapModeRef = useRef(mapMode);
+  useEffect(() => {
+    mapModeRef.current = mapMode;
+  }, [mapMode]);
   const showCctvPreviewsRef = useRef(showCctvPreviews);
   const lowPowerRef = useRef(isLiteTier);
   const tierRef = useRef<ResolvedPerf>(effectiveTier);
@@ -907,9 +943,6 @@ export default function MapLibreGlobe({
               ],
             },
             paint: {
-              "icon-color": ["get", "color"],
-              "icon-halo-color": "rgba(9, 9, 11, 0.85)",
-              "icon-halo-width": 1.1,
               "icon-opacity": 0.96,
             },
           },
@@ -1260,6 +1293,16 @@ export default function MapLibreGlobe({
     };
     map.on("moveend", emitViewport);
 
+    // Debounced viewport-culled flight sync (100% of visible planes when zoomed in)
+    let flightCullTimer: ReturnType<typeof setTimeout> | undefined;
+    const onFlightViewportMove = () => {
+      if (flightCullTimer) clearTimeout(flightCullTimer);
+      flightCullTimer = setTimeout(() => {
+        flightFlushRef.current?.();
+      }, 120);
+    };
+    map.on("moveend", onFlightViewportMove);
+
     // Zero-lag live cursor telemetry HUD (direct DOM text write = 0 React re-renders)
     let hudLat = WORLD_CENTER[1];
     let hudLon = WORLD_CENTER[0];
@@ -1407,13 +1450,10 @@ export default function MapLibreGlobe({
           !tierLimits.show3dBuildings || mapMode === "2d" ? "none" : "visible"
         );
       }
-      if (map.getLayer("flights-layer")) {
-        map.setPaintProperty("flights-layer", "icon-halo-width", tierLimits.iconHaloWidth);
-      }
     } catch {
       // Ignore during style transition
     }
-  }, [effectiveTier, tierLimits.pixelRatioCap, tierLimits.show3dBuildings, tierLimits.iconHaloWidth, mapMode, styleTick]);
+  }, [effectiveTier, tierLimits.pixelRatioCap, tierLimits.show3dBuildings, mapMode, styleTick]);
 
   // Apply 4 cinematic themes (Obsidian / Earth / Tactical / Thermal)
   // via zero-cost GPU raster paint grading + live MapLibre sky atmosphere.
@@ -2525,55 +2565,121 @@ export default function MapLibreGlobe({
     styleTick,
   ]);
 
-  // Dedicated GPU GeoJSON sync for 12k+ global aircraft silhouettes (never re-runs on ruler/pin edits)
+  // Off-main-thread Web Worker for flight culling, sanitization & GeoJSON building
+  // (keeps main thread free for 60 FPS rotation; zooms show 100% of visible aircraft)
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !readyRef.current) return;
-    const src = map.getSource("flights-src") as maplibregl.GeoJSONSource | undefined;
-    if (!src) return;
-    const renderFlights = Number.isFinite(tierLimits.maxFlights)
-      ? downsampleFlightsForLite(flights, tierLimits.maxFlights)
-      : flights;
-    src.setData({
-      type: "FeatureCollection",
-      features: renderFlights
-        .filter((f) => Number.isFinite(Number(f.lat)) && Number.isFinite(Number(f.lon)))
-        .map((f) => {
-          const cat: FlightCategory = (f.category || "commercial") as FlightCategory;
-          const meta = FLIGHT_CATEGORY_META[cat] || FLIGHT_CATEGORY_META.commercial;
-          const track = Number.isFinite(Number(f.track)) ? Number(f.track) : 0;
-          const altFt = Math.round((Number(f.altitude_m) || 0) * 3.28084);
-          const spdKt = Math.round((Number(f.velocity_ms) || 0) * 1.94384);
-          const typeStr = f.aircraft_type ? ` · ${sanitizeText(f.aircraft_type, 12)}` : "";
-          const flag = iso2ToFlag(f.country_iso);
-          const countryStr = f.country
-            ? ` · ${flag ? `${flag} ` : ""}${sanitizeText(f.country, 40)}`
-            : "";
-          const statusStr = f.status_label
-            ? ` · ${sanitizeText(f.status_label, 18)}`
-            : f.on_ground
-              ? " · ON GROUND"
-              : " · CRUISING";
-          const sqkStr = f.emergency && f.squawk ? ` · SQK ${sanitizeText(f.squawk, 6)}` : "";
-          const altLabel = f.on_ground ? "GND" : `${altFt.toLocaleString()} ft`;
-          return {
-            type: "Feature",
-            properties: {
-              id: flightKey(f),
-              icon: getFlightIcon(cat),
-              color: meta.color,
-              track,
-              emergency: Boolean(f.emergency),
-              label: sanitizeText(
-                `✈ ${sanitizeText(f.callsign || f.id || "FLIGHT", 28)} [${meta.label}${typeStr}]${countryStr}${statusStr} · ${altLabel} · ${spdKt} kt · ${Math.round(track)}°${sqkStr}`,
-                240
-              ),
-            },
-            geometry: { type: "Point", coordinates: [f.lon, f.lat] },
-          };
-        }),
-    });
-  }, [flights, tierLimits.maxFlights, styleTick]);
+    const workerUrl = resolveFlightsWorkerUrl();
+    if (!workerUrl || typeof Worker === "undefined") return;
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(workerUrl);
+      worker.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data;
+        if (!msg || !msg.fc || msg.requestId !== flightReqIdRef.current) return;
+        const map = mapRef.current;
+        if (!map || !readyRef.current) return;
+        const src = map.getSource("flights-src") as maplibregl.GeoJSONSource | undefined;
+        if (src) src.setData(msg.fc);
+      };
+      flightsWorkerRef.current = worker;
+    } catch {
+      flightsWorkerRef.current = null;
+    }
+    return () => {
+      if (worker) worker.terminate();
+      flightsWorkerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const sendFlightsToMap = (pushData: boolean) => {
+      const map = mapRef.current;
+      if (!map || !readyRef.current) return;
+      const src = map.getSource("flights-src") as maplibregl.GeoJSONSource | undefined;
+      if (!src) return;
+
+      const c = map.getCenter();
+      const b = map.getBounds();
+      const rawW = b.getWest();
+      const rawE = b.getEast();
+      const spansSeam = rawE - rawW >= 350 || rawW < -180 || rawE > 180;
+      const view = {
+        isGlobe: mapModeRef.current !== "2d",
+        zoom: map.getZoom(),
+        center: [c.lng, c.lat] as [number, number],
+        bounds: [
+          spansSeam ? -180 : Math.max(-180, Math.min(180, rawW)),
+          Math.max(-90, Math.min(90, b.getSouth())),
+          spansSeam ? 180 : Math.max(-180, Math.min(180, rawE)),
+          Math.max(-90, Math.min(90, b.getNorth())),
+        ] as [number, number, number, number],
+      };
+
+      const maxGlobal = Number.isFinite(tierLimits.maxFlights)
+        ? tierLimits.maxFlights
+        : 1_000_000;
+
+      const worker = flightsWorkerRef.current;
+      if (worker) {
+        const reqId = ++flightReqIdRef.current;
+        worker.postMessage({
+          type: pushData ? "setFlights" : "cull",
+          requestId: reqId,
+          flights: pushData ? flights : undefined,
+          view,
+          maxGlobal,
+        });
+        return;
+      }
+
+      // Inline fallback if Worker API unavailable
+      const renderFlights =
+        view.zoom >= 4.2 || !Number.isFinite(tierLimits.maxFlights)
+          ? flights
+          : downsampleFlightsForLite(flights, tierLimits.maxFlights);
+      src.setData({
+        type: "FeatureCollection",
+        features: renderFlights
+          .filter((f) => Number.isFinite(Number(f.lat)) && Number.isFinite(Number(f.lon)))
+          .map((f) => {
+            const cat: FlightCategory = (f.category || "commercial") as FlightCategory;
+            const meta = FLIGHT_CATEGORY_META[cat] || FLIGHT_CATEGORY_META.commercial;
+            const track = Number.isFinite(Number(f.track)) ? Number(f.track) : 0;
+            const altFt = Math.round((Number(f.altitude_m) || 0) * 3.28084);
+            const spdKt = Math.round((Number(f.velocity_ms) || 0) * 1.94384);
+            const typeStr = f.aircraft_type ? ` · ${sanitizeText(f.aircraft_type, 12)}` : "";
+            const flag = iso2ToFlag(f.country_iso);
+            const countryStr = f.country
+              ? ` · ${flag ? `${flag} ` : ""}${sanitizeText(f.country, 40)}`
+              : "";
+            const statusStr = f.status_label
+              ? ` · ${sanitizeText(f.status_label, 18)}`
+              : f.on_ground
+                ? " · ON GROUND"
+                : " · CRUISING";
+            const sqkStr = f.emergency && f.squawk ? ` · SQK ${sanitizeText(f.squawk, 6)}` : "";
+            const altLabel = f.on_ground ? "GND" : `${altFt.toLocaleString()} ft`;
+            return {
+              type: "Feature",
+              properties: {
+                id: flightKey(f),
+                icon: getFlightIcon(cat),
+                track,
+                emergency: Boolean(f.emergency),
+                label: sanitizeText(
+                  `✈ ${sanitizeText(f.callsign || f.id || "FLIGHT", 28)} [${meta.label}${typeStr}]${countryStr}${statusStr} · ${altLabel} · ${spdKt} kt · ${Math.round(track)}°${sqkStr}`,
+                  240
+                ),
+              },
+              geometry: { type: "Point", coordinates: [f.lon, f.lat] },
+            };
+          }),
+      });
+    };
+
+    flightFlushRef.current = () => sendFlightsToMap(false);
+    sendFlightsToMap(true);
+  }, [flights, tierLimits.maxFlights, mapMode, styleTick]);
 
   // Selection ring highlight for currently inspected aircraft
   useEffect(() => {
@@ -3261,3 +3367,5 @@ export default function MapLibreGlobe({
     </div>
   );
 }
+
+export default React.memo(MapLibreGlobe);

@@ -113,7 +113,7 @@ import ShinyText from "@/components/reactbits/ShinyText.jsx";
 import SpotlightCard from "@/components/reactbits/SpotlightCard.jsx";
 import CountUp from "@/components/reactbits/CountUp.jsx";
 import StarBorder from "@/components/reactbits/StarBorder.jsx";
-import Particles from "@/components/reactbits/Particles.jsx";
+import LiteParticles2D from "@/components/LiteParticles2D";
 
 function getTier(km: number): string {
   if (km <= 1) return "Street";
@@ -126,6 +126,22 @@ function getTier(km: number): string {
 function formatUtc(date: Date): string {
   return date.toISOString().slice(11, 19) + " UTC";
 }
+
+// Isolated clock component so 1-second ticks never re-render the full workspace/globe tree
+const UtcClock = React.memo(function UtcClock({ intervalMs }: { intervalMs: number }) {
+  const [clock, setClock] = useState(() => formatUtc(new Date()));
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (!document.hidden) setClock(formatUtc(new Date()));
+    }, intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return (
+    <div className="pointer-events-auto shrink-0 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950/95 px-2 py-1.5 font-mono text-[10px] text-zinc-400 shadow-lg">
+      {clock}
+    </div>
+  );
+});
 
 function formatCompact(n?: number | null): string {
   if (typeof n !== "number" || !Number.isFinite(n)) return "—";
@@ -326,7 +342,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     autoAdjustedNote,
     setMode: setPerfMode,
   } = usePerfMode();
-  const [clock, setClock] = useState(() => formatUtc(new Date()));
 
   const [file, setFile] = useState<File | null>(null);
   const [imageUrl, setImageUrl] = useState("");
@@ -469,13 +484,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     const ts = new Date().toISOString().slice(11, 19);
     setLogs((prev) => [...prev.slice(-19), `[${ts}] ${line}`]);
   }, []);
-
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (!document.hidden) setClock(formatUtc(new Date()));
-    }, perfLimits.clockMs);
-    return () => clearInterval(id);
-  }, [perfLimits.clockMs]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2326,26 +2334,18 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: -24, opacity: 0 }}
               transition={{ duration: 0.18 }}
-              className="fixed left-[58px] top-[58px] bottom-4 z-[1010] flex w-[340px] max-w-[calc(100vw-72px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl backdrop-blur-md"
+              className="fixed left-[58px] top-[58px] bottom-4 z-[1010] flex w-[340px] max-w-[calc(100vw-72px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl"
             >
-              {perfLimits.showWebglParticles && (
+              {perfLimits.showConstellationParticles && (
                 <div className="pointer-events-none absolute inset-0 z-0 opacity-40">
-                  <Particles
-                    particleColors={["#ffffff", "#38bdf8", "#10b981"]}
-                    particleCount={65}
-                    particleSpread={10}
-                    speed={0.1}
-                    particleBaseSize={72}
-                    glow={0.45}
-                    twinkle={0.4}
+                  <LiteParticles2D
+                    colors={["#ffffff", "#38bdf8", "#10b981"]}
+                    count={42}
+                    speed={0.18}
                     connections
                     connectionDistance={85}
-                    drift="up"
-                    driftSpeed={0.25}
-                    moveParticlesOnHover
-                    hoverEffect="parallax"
-                    pixelRatio={1}
-                    style={undefined}
+                    driftUp
+                    parallax
                   />
                 </div>
               )}
@@ -3563,7 +3563,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                           </span>
                         </div>
                         <p className="text-[11px] leading-relaxed text-zinc-500">
-                          <strong className="font-medium text-zinc-300">Auto</strong> benchmarks your CPU, RAM, high-performance GPU, and real frame rate on startup, picking <span className="text-amber-300/90">Lite</span>, <span className="text-sky-300/90">Balanced</span>, or <span className="text-emerald-300/90">Full</span> automatically — and steps down if FPS drops.
+                          Runs on <strong className="font-medium text-zinc-300">1 WebGL context</strong> with a <strong className="font-medium text-zinc-300">Web Worker</strong> for flights — zoomed regions always show 100% of real aircraft. <strong className="font-medium text-zinc-300">Auto</strong> benchmarks CPU, RAM, GPU, and FPS to pick <span className="text-amber-300/90">Lite</span>, <span className="text-sky-300/90">Balanced</span>, or <span className="text-emerald-300/90">Full</span>.
                         </p>
 
                         {/* Hardware Capability Score Bar */}
@@ -3795,9 +3795,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               )}
             </button>
 
-            <div className="pointer-events-auto shrink-0 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-950/95 px-2 py-1.5 font-mono text-[10px] text-zinc-400 shadow-lg">
-              {clock}
-            </div>
+            <UtcClock intervalMs={perfLimits.clockMs} />
           </div>
         </div>
 
