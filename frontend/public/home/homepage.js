@@ -425,8 +425,21 @@ fetch("./world-borders.json")
 // ---------------------------------------------------------------------------
 // 2. Multi-Depth Starfield + Shooting Comets
 // ---------------------------------------------------------------------------
+const IS_LOW_POWER_HOME = (() => {
+  try {
+    const cores = Number(navigator.hardwareConcurrency || 0);
+    const mem = Number(navigator.deviceMemory || 0);
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const saved = localStorage.getItem("geodetector_perf_mode");
+    if (saved === "lite") return true;
+    if (saved === "full") return false;
+    return Boolean(reduce || (cores > 0 && cores <= 4) || (mem > 0 && mem <= 4));
+  } catch {
+    return false;
+  }
+})();
 const stars = [];
-const STAR_COUNT = 420;
+const STAR_COUNT = IS_LOW_POWER_HOME ? 160 : 420;
 function initStars() {
   stars.length = 0;
   for (let i = 0; i < STAR_COUNT; i++) {
@@ -545,7 +558,7 @@ let cachedHaloGrad = null;
 let cachedCoreGrad = null;
 
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  DPR = IS_LOW_POWER_HOME ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
   W = window.innerWidth;
   H = window.innerHeight;
   canvas.width = Math.floor(W * DPR);

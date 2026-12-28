@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { ChevronLeft, ChevronRight, Compass, Loader2, X } from "lucide-react";
 import { fetchNearbyPanoramas } from "@/lib/traveller/streetView";
 import { formatCoord } from "@/lib/traveller/geo";
+import { isLowPowerDevice } from "@/lib/perfMode";
 import type { StreetPanoramaItem } from "@/lib/traveller/types";
 
 interface TravellerStreetViewProps {
@@ -64,8 +65,12 @@ export default function TravellerStreetView({
     const camera = new THREE.PerspectiveCamera(fovRef.current, width / height, 1, 1200);
     camera.position.set(0, 0, 0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const lite = isLowPowerDevice();
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !lite,
+      powerPreference: lite ? "low-power" : "high-performance",
+    });
+    renderer.setPixelRatio(lite ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
 

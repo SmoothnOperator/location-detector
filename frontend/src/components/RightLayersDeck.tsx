@@ -111,6 +111,7 @@ interface RightLayersDeckProps {
   onChangeMapMode: (mode: "3d" | "2d") => void;
   rainFrameCount?: number;
   onOpenTraveller?: () => void;
+  lowPower?: boolean;
 }
 
 function RailTooltip({
@@ -154,6 +155,7 @@ export default function RightLayersDeck({
   mapMode,
   onChangeMapMode,
   rainFrameCount = 0,
+  lowPower = false,
 }: RightLayersDeckProps) {
   const resolvedTheme: GlobeTheme =
     theme ?? (globeSkin === "day" ? "earth" : "obsidian");
@@ -929,7 +931,7 @@ export default function RightLayersDeck({
               })) as any}
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               onItemSelect={(item: any) => onToggleLayer(item.id)}
-              animation="pop"
+              animation={lowPower ? "none" : "pop"}
               animateOnce
               frame={false}
               theme="dark"

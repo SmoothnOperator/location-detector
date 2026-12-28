@@ -648,3 +648,52 @@
     transform: scale(0.82);
   }
 }
+
+/* ============================================================
+   Lite / Low-Config Performance Mode (i3 / Intel UHD / <=4GB)
+   Eliminates GPU-stalling backdrop blurs, glow shadows, and
+   continuous decorative CSS animations for smooth rendering.
+   ============================================================ */
+html[data-perf="lite"] .backdrop-blur,
+html[data-perf="lite"] .backdrop-blur-sm,
+html[data-perf="lite"] .backdrop-blur-md,
+html[data-perf="lite"] .backdrop-blur-lg,
+html[data-perf="lite"] .backdrop-blur-xl,
+html[data-perf="lite"] .gd-liquid-glass {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-perf="lite"] .gd-liquid-glass {
+  background: rgba(12, 12, 16, 0.94) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4) !important;
+}
+
+html[data-perf="lite"] .gd-glass-rail,
+html[data-perf="lite"] .gd-telemetry-pill {
+  background: rgba(9, 9, 11, 0.95) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+}
+
+html[data-perf="lite"] .space-nebula,
+html[data-perf="lite"] .space-reticle-svg,
+html[data-perf="lite"] .rb-shiny-animate,
+html[data-perf="lite"] .rb-star-glow-top,
+html[data-perf="lite"] .rb-star-glow-bottom,
+html[data-perf="lite"] .gd-accent-dot,
+html[data-perf="lite"] .pulse-pin .ring,
+html[data-perf="lite"] .intro-ring-outer,
+html[data-perf="lite"] .intro-ring-inner {
+  animation: none !important;
+}
+
+html[data-perf="lite"] .rb-shiny-text {
+  background: none !important;
+  -webkit-background-clip: border-box !important;
+  background-clip: border-box !important;
+  color: #f4f4f5 !important;
+}
+
+html[data-perf="lite"] .space-nebula {
+  display: none !important;
+}

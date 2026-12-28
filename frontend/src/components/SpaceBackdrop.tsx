@@ -191,7 +191,7 @@ function drawStaticGalaxy(width: number, height: number): HTMLCanvasElement {
   return off;
 }
 
-export default function SpaceBackdrop() {
+export default function SpaceBackdrop({ lowPower = false }: { lowPower?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -200,20 +200,22 @@ export default function SpaceBackdrop() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = lowPower ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     let width = 0;
     let height = 0;
     let staticLayer: HTMLCanvasElement | null = null;
     let rafId = 0;
 
     const rng = createRng(9917);
-    const twinklers = Array.from({ length: 64 }, () => ({
-      nx: rng(),
-      ny: rng(),
-      r: 0.9 + rng() * 1.25,
-      phase: rng() * Math.PI * 2,
-      speed: 0.7 + rng() * 1.6,
-    }));
+    const twinklers = lowPower
+      ? []
+      : Array.from({ length: 64 }, () => ({
+          nx: rng(),
+          ny: rng(),
+          r: 0.9 + rng() * 1.25,
+          phase: rng() * Math.PI * 2,
+          speed: 0.7 + rng() * 1.6,
+        }));
 
     const resize = () => {
       const nextW = window.innerWidth;
@@ -232,9 +234,18 @@ export default function SpaceBackdrop() {
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       staticLayer = drawStaticGalaxy(width, height);
+      // Paint static frame immediately (and stop completely in lowPower mode: 0% ongoing CPU/GPU!)
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(staticLayer, 0, 0, width, height);
     };
     resize();
     window.addEventListener("resize", resize);
+
+    if (lowPower) {
+      return () => {
+        window.removeEventListener("resize", resize);
+      };
+    }
 
     let lastDraw = 0;
     const draw = (now: number) => {
@@ -243,8 +254,8 @@ export default function SpaceBackdrop() {
         rafId = requestAnimationFrame(draw);
         return;
       }
-      // Throttle subtle star twinkling to ~12 FPS to keep GPU headroom free for the 3D globe
-      if (now - lastDraw >= 80) {
+      // Pause twinkling completely while tab is hidden; throttle to ~12 FPS otherwise
+      if (!document.hidden && now - lastDraw >= 80) {
         lastDraw = now;
         const t = now * 0.001;
         ctx.clearRect(0, 0, width, height);
@@ -267,52 +278,56 @@ export default function SpaceBackdrop() {
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
     };
-  }, []);
+  }, [lowPower]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#030306]">
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
-      <div className="space-dot-grid opacity-25" />
-      <div className="absolute inset-0 opacity-45">
-        <Particles
-          particleColors={["#f4f4f5", "#a1a1aa", "#71717a"]}
-          particleCount={55}
-          particleSpread={12}
-          speed={0.04}
-          particleBaseSize={48}
-          glow={0.3}
-          twinkle={0.45}
-          connections={false}
-          moveParticlesOnHover
-          hoverEffect="parallax"
-          pixelRatio={1}
-          style={undefined}
-        />
-      </div>
-      <div className="space-reticle-wrap opacity-55">
-        <svg
-          className="space-reticle-svg"
-          viewBox="0 0 600 600"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <circle
-            cx="300"
-            cy="300"
-            r="272"
-            stroke="rgba(161,161,170,0.12)"
-            strokeWidth="1"
-            strokeDasharray="6 10"
-          />
-          <circle
-            cx="300"
-            cy="300"
-            r="242"
-            stroke="rgba(113,113,122,0.08)"
-            strokeWidth="1"
-          />
-        </svg>
-      </div>
+      {!lowPower && (
+        <>
+          <div className="space-dot-grid opacity-25" />
+          <div className="absolute inset-0 opacity-45">
+            <Particles
+              particleColors={["#f4f4f5", "#a1a1aa", "#71717a"]}
+              particleCount={55}
+              particleSpread={12}
+              speed={0.04}
+              particleBaseSize={48}
+              glow={0.3}
+              twinkle={0.45}
+              connections={false}
+              moveParticlesOnHover
+              hoverEffect="parallax"
+              pixelRatio={1}
+              style={undefined}
+            />
+          </div>
+          <div className="space-reticle-wrap opacity-55">
+            <svg
+              className="space-reticle-svg"
+              viewBox="0 0 600 600"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <circle
+                cx="300"
+                cy="300"
+                r="272"
+                stroke="rgba(161,161,170,0.12)"
+                strokeWidth="1"
+                strokeDasharray="6 10"
+              />
+              <circle
+                cx="300"
+                cy="300"
+                r="242"
+                stroke="rgba(113,113,122,0.08)"
+                strokeWidth="1"
+              />
+            </svg>
+          </div>
+        </>
+      )}
     </div>
   );
 }

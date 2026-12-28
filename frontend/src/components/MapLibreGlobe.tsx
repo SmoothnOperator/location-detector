@@ -27,6 +27,7 @@ import type {
   WildfireItem,
 } from "@/types/osint";
 import { FLIGHT_CATEGORY_META, iso2ToFlag } from "@/components/AircraftIntelModal";
+import { downsampleFlightsForLite, isLowPowerDevice } from "@/lib/perfMode";
 import { safeHttpUrl, sanitizeText } from "@/lib/security";
 import {
   NASA_GIBS_LST_TILE_URL,
@@ -319,6 +320,7 @@ interface MapLibreGlobeProps {
   onViewportChange?: (vp: ViewportBounds) => void;
   dockLeftOffset?: number;
   dockRightOffset?: number;
+  lowPower?: boolean;
 }
 
 export default function MapLibreGlobe({
@@ -363,6 +365,7 @@ export default function MapLibreGlobe({
   onViewportChange,
   dockLeftOffset = 0,
   dockRightOffset = 0,
+  lowPower = false,
 }: MapLibreGlobeProps) {
   const resolvedTheme: GlobeTheme =
     theme ?? (globeSkin === "day" ? "earth" : "obsidian");
@@ -381,6 +384,10 @@ export default function MapLibreGlobe({
   const cctvByIdRef = useRef<Map<string, CctvFeed>>(new Map());
   const flightsByIdRef = useRef<Map<string, FlightItem>>(new Map());
   const showCctvPreviewsRef = useRef(showCctvPreviews);
+  const lowPowerRef = useRef(lowPower);
+  useEffect(() => {
+    lowPowerRef.current = lowPower;
+  }, [lowPower]);
   const [styleTick, setStyleTick] = useState(0);
   const [isTilted, setIsTilted] = useState(false);
   const [previewCards, setPreviewCards] = useState<{ cam: CctvFeed; x: number; y: number }[]>([]);
@@ -444,6 +451,7 @@ export default function MapLibreGlobe({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    const bootLite = isLowPowerDevice();
     const map = new maplibregl.Map({
       container: containerRef.current,
       center: WORLD_CENTER,
@@ -452,8 +460,16 @@ export default function MapLibreGlobe({
       maxZoom: 18,
       maxPitch: 75,
       pitch: 0,
+      pixelRatio: bootLite ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
+      fadeDuration: bootLite ? 0 : 180,
+      maxTileCacheSize: bootLite ? 48 : undefined,
       renderWorldCopies: false,
-      canvasContextAttributes: { antialias: true, alpha: true },
+      canvasContextAttributes: {
+        antialias: !bootLite,
+        alpha: true,
+        preserveDrawingBuffer: false,
+        powerPreference: bootLite ? "low-power" : "default",
+      },
       attributionControl: { compact: true },
       style: {
         version: 8,
@@ -1337,7 +1353,11 @@ export default function MapLibreGlobe({
         }
       } else {
         if (map.getLayer("3d-buildings-layer")) {
-          map.setLayoutProperty("3d-buildings-layer", "visibility", "visible");
+          map.setLayoutProperty(
+            "3d-buildings-layer",
+            "visibility",
+            lowPower ? "none" : "visible"
+          );
         }
         map.setRenderWorldCopies(false);
         map.setMinZoom(0.9);
@@ -1354,7 +1374,33 @@ export default function MapLibreGlobe({
     } catch {
       // Safe guard during teardown
     }
-  }, [mapMode, styleTick]);
+  }, [mapMode, lowPower, styleTick]);
+
+  // Dynamically apply Lite / Full GPU settings when toggled live (no WebGL context recreate!)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    try {
+      const targetDpr = lowPower ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if (typeof (map as any).setPixelRatio === "function") {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (map as any).setPixelRatio(targetDpr);
+      }
+      if (map.getLayer("3d-buildings-layer")) {
+        map.setLayoutProperty(
+          "3d-buildings-layer",
+          "visibility",
+          lowPower || mapMode === "2d" ? "none" : "visible"
+        );
+      }
+      if (map.getLayer("flights-layer")) {
+        map.setPaintProperty("flights-layer", "icon-halo-width", lowPower ? 0 : 1.1);
+      }
+    } catch {
+      // Ignore during style transition
+    }
+  }, [lowPower, mapMode, styleTick]);
 
   // Apply 4 cinematic themes (Obsidian / Earth / Tactical / Thermal)
   // via zero-cost GPU raster paint grading + live MapLibre sky atmosphere.
@@ -1511,14 +1557,14 @@ export default function MapLibreGlobe({
         "fog-color": fogColor,
         "fog-ground-blend": 0.35,
         "atmosphere-blend":
-          mapMode === "2d"
+          mapMode === "2d" || lowPower
             ? 0
             : ["interpolate", ["linear"], ["zoom"], 0, 0.56, 5, 0.22, 8, 0],
       });
     } catch {
       // Safe guard if sky API unavailable during transition
     }
-  }, [resolvedTheme, tacticalNight, mapMode, styleTick]);
+  }, [resolvedTheme, tacticalNight, mapMode, lowPower, styleTick]);
 
   // Native GPU RainViewer radar raster layer (low maxzoom to avoid HTTP 429 rate-limits)
   useEffect(() => {
@@ -2010,7 +2056,12 @@ export default function MapLibreGlobe({
         map.on("mouseenter", "tactical-sats-core", onEnter);
         map.on("mouseleave", "tactical-sats-core", onLeave);
         setTacticalSatStatus("ready");
-        intervalId = window.setInterval(updatePositions, 3000);
+        intervalId = window.setInterval(
+          () => {
+            if (!document.hidden) updatePositions();
+          },
+          lowPowerRef.current ? 10000 : 3000
+        );
       })
       .catch(() => {
         if (!cancelled) setTacticalSatStatus("error");
@@ -2152,7 +2203,12 @@ export default function MapLibreGlobe({
     };
 
     loadAircraft();
-    intervalId = window.setInterval(loadAircraft, 25000);
+    intervalId = window.setInterval(
+      () => {
+        if (!document.hidden) loadAircraft();
+      },
+      lowPowerRef.current ? 60000 : 25000
+    );
 
     return () => {
       cancelled = true;
@@ -2462,9 +2518,10 @@ export default function MapLibreGlobe({
     if (!map || !readyRef.current) return;
     const src = map.getSource("flights-src") as maplibregl.GeoJSONSource | undefined;
     if (!src) return;
+    const renderFlights = lowPower ? downsampleFlightsForLite(flights, 1500) : flights;
     src.setData({
       type: "FeatureCollection",
-      features: flights
+      features: renderFlights
         .filter((f) => Number.isFinite(Number(f.lat)) && Number.isFinite(Number(f.lon)))
         .map((f) => {
           const cat: FlightCategory = (f.category || "commercial") as FlightCategory;
@@ -2501,7 +2558,7 @@ export default function MapLibreGlobe({
           };
         }),
     });
-  }, [flights, styleTick]);
+  }, [flights, lowPower, styleTick]);
 
   // Selection ring highlight for currently inspected aircraft
   useEffect(() => {
@@ -2691,7 +2748,7 @@ export default function MapLibreGlobe({
         );
         if (tooClose) continue;
         placed.push({ cam, x: Math.round(pt.x), y: Math.round(pt.y) });
-        if (placed.length >= 6) break;
+        if (placed.length >= (lowPowerRef.current ? 3 : 6)) break;
       }
       setPreviewCards(placed);
     };

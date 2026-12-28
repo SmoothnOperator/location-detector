@@ -38,7 +38,9 @@ import {
   Ruler,
   Radar,
   Shield,
+  Zap,
 } from "lucide-react";
+import { usePerfMode, type PerfMode } from "@/lib/perfMode";
 import MapLibreGlobe from "@/components/MapLibreGlobe";
 import CctvWallModal from "@/components/CctvWallModal";
 import AircraftIntelModal from "@/components/AircraftIntelModal";
@@ -313,6 +315,14 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       setThermalSource("open-meteo");
     }
   };
+  const {
+    mode: perfMode,
+    resolvedMode: resolvedPerf,
+    isLite,
+    setMode: setPerfMode,
+    detectedReasons: perfReasons,
+    autoDetectedLite,
+  } = usePerfMode();
   const [clock, setClock] = useState(() => formatUtc(new Date()));
 
   const [file, setFile] = useState<File | null>(null);
@@ -458,9 +468,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   }, []);
 
   useEffect(() => {
-    const id = setInterval(() => setClock(formatUtc(new Date())), 1000);
+    const id = setInterval(() => {
+      if (!document.hidden) setClock(formatUtc(new Date()));
+    }, isLite ? 5000 : 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [isLite]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1502,6 +1514,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
     const flightsTimer = anyAviation
       ? setInterval(() => {
+          if (document.hidden) return;
           fetchLayerLive("flights")
             .then(({ items, flightMeta }) => {
               if (items.length > 0) {
@@ -1513,11 +1526,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
             .catch(() => {
               setFlightsError("Retrying live feed…");
             });
-        }, flightsEmpty ? 4000 : 30000)
+        }, flightsEmpty ? 4000 : isLite ? 60000 : 30000)
       : null;
 
     const timer = refreshIds.length
       ? setInterval(() => {
+          if (document.hidden) return;
           refreshIds.forEach((id) => {
             fetchLayerLive(id)
               .then(({ items }) => {
@@ -1525,11 +1539,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               })
               .catch(() => {});
           });
-        }, 60000)
+        }, isLite ? 120000 : 60000)
       : null;
 
     const radarTimer = activeLayers.rainRadar
       ? setInterval(() => {
+          if (document.hidden) return;
           fetchRainRadarFrames()
             .then(({ frames }) => {
               if (frames.length > 0) {
@@ -1538,7 +1553,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               }
             })
             .catch(() => {});
-        }, 300000)
+        }, isLite ? 600000 : 300000)
       : null;
 
     return () => {
@@ -1546,7 +1561,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       if (timer) clearInterval(timer);
       if (radarTimer) clearInterval(radarTimer);
     };
-  }, [activeLayers, flightsEmpty]);
+  }, [activeLayers, flightsEmpty, isLite]);
 
   const visibleFlights = useMemo(() => {
     const enabled = new Set<FlightCategory>();
@@ -1636,7 +1651,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
       }
       sparkSize={8}
       sparkRadius={18}
-      sparkCount={8}
+      sparkCount={isLite ? 0 : 8}
     >
       <div
         data-theme={theme}
@@ -1646,10 +1661,11 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           {showIntro && <IntroSplash key="intro" onFinish={() => setShowIntro(false)} />}
         </AnimatePresence>
 
-        <SpaceBackdrop />
+        <SpaceBackdrop lowPower={isLite} />
 
         <div className="relative z-10 h-full w-full">
           <MapLibreGlobe
+            lowPower={isLite}
             predictions={predictions}
             actual={actual}
             onMapClick={handleMapClick}
@@ -2185,6 +2201,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               mapMode={mapMode}
               onChangeMapMode={setMapMode}
               rainFrameCount={rainFrames.length}
+              lowPower={isLite}
               onOpenTraveller={() => {
                 const activePred =
                   selectedRank !== null
@@ -2307,25 +2324,27 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               transition={{ duration: 0.18 }}
               className="fixed left-[58px] top-[58px] bottom-4 z-[1010] flex w-[340px] max-w-[calc(100vw-72px)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/95 shadow-2xl backdrop-blur-md"
             >
-              <div className="pointer-events-none absolute inset-0 z-0 opacity-40">
-                <Particles
-                  particleColors={["#ffffff", "#38bdf8", "#10b981"]}
-                  particleCount={65}
-                  particleSpread={10}
-                  speed={0.1}
-                  particleBaseSize={72}
-                  glow={0.45}
-                  twinkle={0.4}
-                  connections
-                  connectionDistance={85}
-                  drift="up"
-                  driftSpeed={0.25}
-                  moveParticlesOnHover
-                  hoverEffect="parallax"
-                  pixelRatio={1}
-                  style={undefined}
-                />
-              </div>
+              {!isLite && (
+                <div className="pointer-events-none absolute inset-0 z-0 opacity-40">
+                  <Particles
+                    particleColors={["#ffffff", "#38bdf8", "#10b981"]}
+                    particleCount={65}
+                    particleSpread={10}
+                    speed={0.1}
+                    particleBaseSize={72}
+                    glow={0.45}
+                    twinkle={0.4}
+                    connections
+                    connectionDistance={85}
+                    drift="up"
+                    driftSpeed={0.25}
+                    moveParticlesOnHover
+                    hoverEffect="parallax"
+                    pixelRatio={1}
+                    style={undefined}
+                  />
+                </div>
+              )}
 
               <div className="relative z-10 flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
                 <div className="flex items-center gap-2">
@@ -3513,6 +3532,51 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                         )}
                       </div>
 
+                      <div className="space-y-2 border-t border-zinc-800 pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                            <Zap className={`h-3.5 w-3.5 ${isLite ? "text-amber-400" : "text-zinc-500"}`} />
+                            Performance Mode
+                          </span>
+                          <span className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] uppercase text-zinc-400 ring-1 ring-zinc-800">
+                            {resolvedPerf}
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-zinc-500">
+                          Lite mode optimizes for Intel Core i3 / integrated graphics / 4 GB RAM laptops by disabling extra WebGL particle layers, backdrop blur, 3D buildings, sky shader, and capping rendered aircraft silhouettes to 1,500 (full live counts remain visible).
+                        </p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: "auto", label: "Auto" },
+                              { id: "lite", label: "Lite (i3)" },
+                              { id: "full", label: "Full" },
+                            ] as { id: PerfMode; label: string }[]
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                setPerfMode(opt.id);
+                                pushLog(`Performance mode set to: ${opt.id.toUpperCase()}`);
+                              }}
+                              className={`rounded-lg border py-1.5 font-mono text-[10px] font-semibold transition ${
+                                perfMode === opt.id
+                                  ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                                  : "border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        {autoDetectedLite && perfReasons.length > 0 && (
+                          <div className="font-mono text-[9.5px] text-amber-300/90">
+                            Auto-detected low-config: {perfReasons.join(" · ")}
+                          </div>
+                        )}
+                      </div>
+
                       <div className="space-y-1.5 border-t border-zinc-800 pt-3 text-[11px] text-zinc-500">
                         <div className="font-medium text-zinc-300">Frontend Stack</div>
                         <p className="font-mono text-[10px] text-zinc-400">
@@ -3606,6 +3670,28 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next: PerfMode = isLite ? "full" : "lite";
+                setPerfMode(next);
+                pushLog(`Performance mode: ${next.toUpperCase()}`);
+              }}
+              title={
+                isLite
+                  ? `Lite Mode ON${perfReasons.length ? ` (${perfReasons.join(", ")})` : ""} — click for Full Quality`
+                  : "Full Quality — click to switch to Lite Mode (recommended for i3 / low-RAM laptops)"
+              }
+              className={`pointer-events-auto flex items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 font-mono text-[10px] font-semibold shadow-lg transition ${
+                isLite
+                  ? "border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                  : "border-zinc-800 bg-zinc-950/95 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100"
+              }`}
+            >
+              <Zap className="h-3 w-3" />
+              <span className="hidden sm:inline">{isLite ? "Lite" : "Full"}</span>
+            </button>
 
             <button
               type="button"
