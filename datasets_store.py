@@ -243,6 +243,9 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
             "CREATE INDEX IF NOT EXISTS idx_geonames_country ON geonames_cities(country_code, population DESC)"
         )
         c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_geonames_lat_lon ON geonames_cities(lat, lon)"
+        )
+        c.execute(
             """
             CREATE TABLE IF NOT EXISTS airports (
                 ident TEXT PRIMARY KEY,
@@ -262,6 +265,9 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
             "CREATE INDEX IF NOT EXISTS idx_airports_kind ON airports(kind, iso_country)"
         )
         c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_airports_lat_lon ON airports(lat, lon)"
+        )
+        c.execute(
             """
             CREATE TABLE IF NOT EXISTS ports (
                 locode TEXT PRIMARY KEY,
@@ -272,6 +278,9 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
                 lon REAL NOT NULL
             )
             """
+        )
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ports_lat_lon ON ports(lat, lon)"
         )
         c.execute(
             """
@@ -289,6 +298,9 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
         )
         c.execute(
             "CREATE INDEX IF NOT EXISTS idx_power_cap ON power_plants(capacity_mw DESC)"
+        )
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_power_lat_lon ON power_plants(lat, lon)"
         )
         c.execute(
             """

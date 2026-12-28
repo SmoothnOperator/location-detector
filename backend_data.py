@@ -382,6 +382,9 @@ def init_db() -> None:
                 )
                 """
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cctv_lat_lon ON cctv_cameras(lat, lon)"
+            )
             seed_cams = globals().get("PUBLIC_CCTV_FEEDS") or []
             if seed_cams:
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -1784,18 +1787,45 @@ def get_cctv_feeds(
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     radius_km: Optional[float] = None,
+    bbox: Optional[Tuple[float, float, float, float]] = None,
     limit: int = 100000,
 ) -> List[Dict[str, Any]]:
-    """Return cached public live webcam records from `cctv_cameras` or seeded directory."""
+    """Return cached public live webcam records from `cctv_cameras` or seeded directory.
+
+    Supports indexed SQL ``bbox`` filtering so zoomed viewports never scan or
+    deserialize the entire global camera table.
+    """
     init_db()
+    safe_limit = max(1, min(100000, int(limit)))
     with _DB_LOCK:
         with closing(_connect()) as conn:
-            rows = conn.execute(
-                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
-                (max(1, min(100000, int(limit))),),
-            ).fetchall()
+            if bbox is not None:
+                min_lat, min_lon, max_lat, max_lon = (float(v) for v in bbox)
+                rows = conn.execute(
+                    """
+                    SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at
+                    FROM cctv_cameras
+                    WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+                    LIMIT ?
+                    """,
+                    (min_lat, max_lat, min_lon, max_lon, safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
     if not rows:
-        items = query_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km, limit=min(500, limit))
+        if bbox is not None:
+            record_layer_meta(
+                "cctv",
+                source="sqlite-cctv-cameras",
+                status="live",
+                attribution="Public Webcam Networks",
+                cached=False,
+            )
+            return []
+        items = query_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km, limit=min(500, safe_limit))
         record_layer_meta(
             "cctv",
             source="sqlite-public-directory",

@@ -60,7 +60,7 @@ def _load_local_dotenv() -> None:
 _load_local_dotenv()
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -761,6 +761,18 @@ def weather_metar(
     return {"layer": "metar", "count": len(items), "items": items, **get_layer_meta("metar")}
 
 
+_CACHEABLE_REF_LAYERS = {
+    "countries",
+    "cables",
+    "landing_points",
+    "capitals",
+    "hubs",
+    "power_plants",
+    "ixps",
+    "cities",
+}
+
+
 @api_router.get(
     "/api/layers/{layer_name}",
     dependencies=[
@@ -770,6 +782,8 @@ def weather_metar(
 )
 def get_layer(
     layer_name: str,
+    background_tasks: BackgroundTasks,
+    response: Response,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     radius_km: Optional[float] = None,
@@ -781,6 +795,7 @@ def get_layer(
     theme: Optional[str] = None,
     query: Optional[str] = None,
     min_count: int = 1,
+    limit: Optional[int] = None,
 ):
     try:
         name = validate_layer_name(layer_name)
@@ -791,14 +806,27 @@ def get_layer(
     if parsed_bbox is None and None not in (lamin, lomin, lamax, lomax):
         parsed_bbox = (float(lamin), float(lomin), float(lamax), float(lomax))
 
+    if name in _CACHEABLE_REF_LAYERS:
+        response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+
     if name == "flights":
-        res = get_all_flights(bbox=parsed_bbox)
-        items = res["items"]
+        if limit is not None:
+            flight_cap = max(1, min(30000, int(limit)))
+            res = get_all_flights(bbox=parsed_bbox, limit=flight_cap)
+            items = res["items"]
+        elif parsed_bbox is not None:
+            flight_cap = 1500
+            res = get_all_flights(bbox=parsed_bbox)
+            items = res["items"][:flight_cap]
+        else:
+            flight_cap = 800
+            res = get_all_flights(bbox=None, limit=flight_cap)
+            items = res["items"]
         if not items and parsed_bbox is not None:
             cached = get_latest_snapshot("flights")
-            items = filter_items_by_bbox(cached, parsed_bbox, cap=1000)
-        elif parsed_bbox is None and len(items) >= 1000:
-            save_layer_snapshot("flights", items)
+            items = filter_items_by_bbox(cached, parsed_bbox, cap=min(1000, flight_cap))
+        elif parsed_bbox is None and len(items) >= 400:
+            background_tasks.add_task(save_layer_snapshot, "flights", items)
         payload = {
             "layer": name,
             "count": len(items),
@@ -820,7 +848,7 @@ def get_layer(
         items = get_gdelt_incidents(theme=theme or "all", query=query, min_count=min_count)
         meta = get_layer_meta(name)
         if not meta.get("cached"):
-            save_layer_snapshot(name, items)
+            background_tasks.add_task(save_layer_snapshot, name, items)
         if parsed_bbox is not None:
             items = filter_items_by_bbox(items, parsed_bbox, cap=250)
             return {"layer": name, "count": len(items), "items": items, "bbox": list(parsed_bbox), "cap": 250, **meta}
@@ -830,18 +858,28 @@ def get_layer(
         items = get_metar_reports(lat=lat, lon=lon)
         meta = get_layer_meta(name)
         if not meta.get("cached"):
-            save_layer_snapshot(name, items)
+            background_tasks.add_task(save_layer_snapshot, name, items)
         return {"layer": name, "count": len(items), "items": items, **meta}
 
     if name == "cctv":
-        items = get_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km)
+        cctv_cap = (
+            max(1, min(100000, int(limit)))
+            if limit is not None
+            else (1500 if parsed_bbox is not None else 500)
+        )
+        items = get_cctv_feeds(
+            lat=lat,
+            lon=lon,
+            radius_km=radius_km,
+            bbox=parsed_bbox,
+            limit=cctv_cap,
+        )
         meta = get_layer_meta(name)
-        if lat is None and lon is None and not meta.get("cached"):
-            save_layer_snapshot(name, items)
+        if lat is None and lon is None and parsed_bbox is None and not meta.get("cached"):
+            background_tasks.add_task(save_layer_snapshot, name, items)
         if parsed_bbox is not None:
-            items = filter_items_by_bbox(items, parsed_bbox, cap=250)
-            return {"layer": name, "count": len(items), "items": items, "bbox": list(parsed_bbox), "cap": 250, "windy_configured": windy_configured(), **meta}
-        return {"layer": name, "count": len(items), "items": items, "windy_configured": windy_configured(), **meta}
+            return {"layer": name, "count": len(items), "items": items, "bbox": list(parsed_bbox), "cap": cctv_cap, "windy_configured": windy_configured(), **meta}
+        return {"layer": name, "count": len(items), "items": items, "cap": cctv_cap, "windy_configured": windy_configured(), **meta}
 
     handlers = {
         "earthquakes": get_earthquakes,
@@ -869,7 +907,7 @@ def get_layer(
         raw_items = handlers[name]()
         meta = get_layer_meta(name)
         if not meta.get("cached"):
-            save_layer_snapshot(name, raw_items)
+            background_tasks.add_task(save_layer_snapshot, name, raw_items)
         if parsed_bbox is not None and name not in ("cables",):
             items = filter_items_by_bbox(raw_items, parsed_bbox, cap=250)
         else:
@@ -2344,7 +2382,7 @@ def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
         openapi_url=cfg.openapi_url,
     )
 
-    application.add_middleware(GZipMiddleware, minimum_size=1024)
+    application.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.allowed_origins,
@@ -2387,8 +2425,13 @@ def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
         class _FreshHtmlStaticFiles(StaticFiles):
             def file_response(self, full_path, stat_result, scope, status_code=200):
                 resp = super().file_response(full_path, stat_result, scope, status_code)
-                if str(full_path).lower().endswith(".html"):
+                path_norm = str(full_path).replace("\\", "/").lower()
+                if path_norm.endswith(".html"):
                     resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+                elif "/assets/" in path_norm:
+                    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                elif "/samples/" in path_norm or "/data/" in path_norm:
+                    resp.headers["Cache-Control"] = "public, max-age=86400"
                 return resp
 
         application.mount("/", _FreshHtmlStaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")
