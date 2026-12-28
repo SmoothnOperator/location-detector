@@ -387,12 +387,12 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [activeLayers, setActiveLayers] = useState<ActiveLayersMap>({
     earthquakes: false,
     satellites: false,
-    flights: true,
-    private: true,
-    jets: true,
-    military: true,
-    cargo: true,
-    helicopters: true,
+    flights: false,
+    private: false,
+    jets: false,
+    military: false,
+    cargo: false,
+    helicopters: false,
     wildfires: false,
     news: false,
     cctv: false,
@@ -801,33 +801,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         });
       }
     } else {
-      // Auto-load all 6 global aviation layers on startup so live aircraft render immediately
-      setLayerLoading((prev) => ({ ...prev, flights: true }));
-      fetchLayerLive("flights")
-        .then(({ items, source, flightMeta }) => {
-          setFlightsIsSnapshot(source === "snapshot");
-          if (items.length > 0) {
-            setLayerData((prev) => ({ ...prev, flights: items }));
-            setFlightsError(null);
-          } else if (source === "snapshot-unavailable") {
-            setFlightsError("Connect Cloud Backend in Settings for live flights");
-          }
-          if (flightMeta?.updatedAt) {
-            setFlightsUpdatedAt(flightMeta.updatedAt);
-          }
-          pushLog(
-            items.length > 0
-              ? `${source === "snapshot" ? "Aviation snapshot" : "Live aviation"} online: ${items.length.toLocaleString()} aircraft across ${flightMeta?.countriesActive || 0} countries (${source})`
-              : "No live flight backend connected — set URL in Settings"
-          );
-        })
-        .catch(() => {
-          setFlightsError("Retrying live feed…");
-          pushLog("Warning: could not auto-load live flights");
-        })
-        .finally(() => {
-          setLayerLoading((prev) => ({ ...prev, flights: false }));
-        });
+      // Flights start OFF on bare "/" (loaded on demand via Aviation drawer, presets, or ?layers=)
+      pushLog("Aviation ready (enable flights in the right rail)");
     }
     setUrlHydrated(true);
   }, []);
@@ -837,7 +812,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     if (!urlHydrated) return;
     const url = new URL(window.location.href);
     const activeIds = VALID_URL_LAYERS.filter((id) => activeLayers[id]);
-    const defaultSet = new Set<LayerKey>(["confidenceArcs", "clouds", ...AVIATION_LAYER_KEYS]);
+    const defaultSet = new Set<LayerKey>(["confidenceArcs", "clouds"]);
     const isDefaultOnly =
       activeIds.length === defaultSet.size && activeIds.every((id) => defaultSet.has(id));
     if (activeIds.length === 0 || isDefaultOnly) {
@@ -1585,11 +1560,20 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         setLayerLoading((prev) => ({ ...prev, flights: true }));
         fetchLayerLive("flights")
           .then(({ items, source, flightMeta }) => {
-            setLayerData((prev) => ({ ...prev, flights: items }));
+            setFlightsIsSnapshot(source === "snapshot");
+            if (items.length > 0) {
+              setLayerData((prev) => ({ ...prev, flights: items }));
+              setFlightsError(null);
+            } else if (source === "snapshot-unavailable") {
+              setFlightsError("Connect Cloud Backend in Settings for live flights");
+            }
             if (flightMeta?.updatedAt) setFlightsUpdatedAt(flightMeta.updatedAt);
             pushLog(`Layer loaded: flights (${items.length.toLocaleString()} · ${flightMeta?.countriesActive || 0} countries · ${source})`);
           })
-          .catch(() => pushLog("Warning: failed to load global flights"))
+          .catch(() => {
+            setFlightsError("Retrying live feed…");
+            pushLog("Warning: failed to load global flights");
+          })
           .finally(() => setLayerLoading((prev) => ({ ...prev, flights: false })));
       }
       pushLog(`Layer enabled: ${layerId}`);
