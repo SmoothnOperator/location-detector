@@ -861,17 +861,39 @@ export default function MapView({
       .htmlElement((d) => {
         const el = document.createElement("div");
         if (d.type === "actual") {
-          el.innerHTML = `<div class="actual-pin" title="Actual Location"></div>`;
+          const pin = document.createElement("div");
+          pin.className = "actual-pin";
+          pin.title = "Actual Location";
+          el.appendChild(pin);
         } else if (d.type === "cctv") {
-          el.innerHTML = `<button type="button" style="padding:1px 5px;border-radius:4px;background:#052e16;border:1px solid #10b981;color:#6ee7b7;font-family:ui-monospace,monospace;font-size:8px;font-weight:700;white-space:nowrap;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.6);" title="${d.label}">CAM</button>`;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.style.cssText =
+            "padding:1px 5px;border-radius:4px;background:#052e16;border:1px solid #10b981;color:#6ee7b7;font-family:ui-monospace,monospace;font-size:8px;font-weight:700;white-space:nowrap;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.6);";
+          btn.title = String(d.label || "Camera");
+          btn.textContent = "CAM";
+          el.appendChild(btn);
           el.addEventListener("click", (ev) => {
             ev.stopPropagation();
             onSelectCctvRef.current?.(d.cam);
           });
         } else if (d.rank === 1) {
-          el.innerHTML = `<div class="pulse-pin" title="#1 Prediction (${d.pct}%)"><div class="ring"></div><div class="core"></div></div>`;
+          const pin = document.createElement("div");
+          pin.className = "pulse-pin";
+          pin.title = `#1 Prediction (${d.pct}%)`;
+          const ring = document.createElement("div");
+          ring.className = "ring";
+          const core = document.createElement("div");
+          core.className = "core";
+          pin.appendChild(ring);
+          pin.appendChild(core);
+          el.appendChild(pin);
         } else {
-          el.innerHTML = `<div class="rank-pin" title="#${d.rank} Prediction (${d.pct}%)">${d.rank}</div>`;
+          const pin = document.createElement("div");
+          pin.className = "rank-pin";
+          pin.title = `#${d.rank} Prediction (${d.pct}%)`;
+          pin.textContent = String(d.rank);
+          el.appendChild(pin);
         }
         el.style.pointerEvents = "auto";
         el.style.cursor = "pointer";
@@ -1489,7 +1511,7 @@ export default function MapView({
       countryBordersRef.current = null;
       stateBordersRef.current = null;
       globeRef.current = null;
-      if (containerRef.current) containerRef.current.innerHTML = "";
+      if (containerRef.current) containerRef.current.replaceChildren();
     };
   }, []);
 

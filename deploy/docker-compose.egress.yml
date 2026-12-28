@@ -1,0 +1,112 @@
+# GeoDetector two-network egress-isolated Compose stack
+#
+# Network topology:
+#   - app_internal (internal: true): FastAPI worker container has NO direct
+#     internet or cloud metadata egress; it can only reach egress-proxy:3128.
+#   - egress_net (bridge): attached ONLY to egress-proxy (Squid), which
+#     enforces public-only HTTP/HTTPS egress rules from squid-egress.conf.
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.egress.yml up --build -d
+
+services:
+  egress-proxy:
+    image: ubuntu/squid:latest
+    container_name: geodetector-egress-proxy
+    volumes:
+      - ./squid-egress.conf:/etc/squid/squid.conf:ro
+    networks:
+      - app_internal
+      - egress_net
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+      - CHOWN
+      - DAC_OVERRIDE
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/3128'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: geodetector-api
+    # Matches Dockerfile CMD and port
+    command: ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port ${PORT:-8000}"]
+    environment:
+      PORT: "8000"
+      ENV: "${ENV:-production}"
+      PYTHONUNBUFFERED: "1"
+      # Outbound proxy enforcement (app-level + standard HTTP client env vars)
+      OUTBOUND_PROXY_URL: "http://egress-proxy:3128"
+      HTTP_PROXY: "http://egress-proxy:3128"
+      HTTPS_PROXY: "http://egress-proxy:3128"
+      http_proxy: "http://egress-proxy:3128"
+      https_proxy: "http://egress-proxy:3128"
+      NO_PROXY: "localhost,127.0.0.1"
+      no_proxy: "localhost,127.0.0.1"
+      # Optional Recon domain controls
+      RECON_ALLOWED_DOMAINS: "${RECON_ALLOWED_DOMAINS:-}"
+      RECON_BLOCKED_DOMAINS: "${RECON_BLOCKED_DOMAINS:-}"
+      # Backend security defaults
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-https://smoothnoperator.github.io}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-127.0.0.1,localhost}"
+      AUTH_REQUIRED: "${AUTH_REQUIRED:-0}"
+      TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-0}"
+    volumes:
+      - app_data:/app/data
+      - app_models:/app/models
+    tmpfs:
+      - /tmp
+    # Bound to loopback on host; note some strict Docker engines disallow publishing
+    # ports directly from an `internal: true` network — see deploy/EGRESS_SECURITY.md
+    # for front-ending with an ingress reverse proxy joined to app_internal.
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - app_internal
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); opener.open('http://127.0.0.1:8000/api/health', timeout=3).read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+networks:
+  app_internal:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  egress_net:
+    driver: bridge
+
+volumes:
+  app_data:
+  app_models:

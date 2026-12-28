@@ -16,7 +16,10 @@ export default function ClickSpark({
   const sparksRef = useRef([]);
   const rafRef = useRef(null);
 
+  const enabled = sparkCount > 0;
+
   useEffect(() => {
+    if (!enabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const resize = () => {
@@ -26,7 +29,7 @@ export default function ClickSpark({
     resize();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, []);
+  }, [enabled]);
 
   const draw = (timestamp) => {
     const canvas = canvasRef.current;
@@ -66,6 +69,7 @@ export default function ClickSpark({
   };
 
   const handleClick = (e) => {
+    if (!enabled) return;
     const now = performance.now();
     for (let i = 0; i < sparkCount; i++) {
       sparksRef.current.push({
@@ -79,6 +83,10 @@ export default function ClickSpark({
       rafRef.current = requestAnimationFrame(draw);
     }
   };
+
+  if (!enabled) {
+    return <div className="relative h-full w-full">{children}</div>;
+  }
 
   return (
     <div onClick={handleClick} className="relative h-full w-full">

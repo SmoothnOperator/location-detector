@@ -123,57 +123,20 @@ def _set_cached(
     return data
 
 
-def record_layer_meta(
-    layer_name: str,
-    *,
-    source: str,
-    status: str = "live",
-    attribution: str = "",
-    cached: bool = False,
-    rate_limited: bool = False,
-    notice: Optional[str] = None,
-    extra: Optional[Dict[str, Any]] = None,
-) -> None:
-    payload: Dict[str, Any] = {
-        "source": source,
-        "status": status,
-        "attribution": attribution,
-        "cached": cached,
-        "rate_limited": rate_limited,
-        "fetched_at": _utc_now_iso(),
-        "notice": notice,
-    }
-    if extra:
-        payload.update(extra)
-    with _CACHE_LOCK:
-        _LAYER_META[layer_name] = payload
-
-
-def get_layer_meta(layer_name: str) -> Dict[str, Any]:
-    with _CACHE_LOCK:
-        meta = _LAYER_META.get(layer_name)
-        return dict(meta) if meta else {
-            "source": "live",
-            "status": "live",
-            "attribution": "",
-            "cached": False,
-            "rate_limited": False,
-            "fetched_at": _utc_now_iso(),
-            "notice": None,
-        }
-
-
 def _fetch_bytes(
     url: str,
     timeout: int = 8,
     headers: Optional[Dict[str, str]] = None,
     data: Optional[bytes] = None,
 ) -> bytes:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Disallowed URL scheme: {parsed.scheme!r}")
     req_headers = {"User-Agent": "LocationDetectorHUD/2.1"}
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, headers=req_headers, data=data)
-    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context()) as resp:  # nosec B310
         return resp.read()
 
 
@@ -397,6 +360,46 @@ def get_street_imagery_near(
 # ---------------------------------------------------------------------------
 # 2. Live Flights (Credit-Guarded OpenSky Proxy + adsb.lol Feed)
 # ---------------------------------------------------------------------------
+
+
+def record_layer_meta(
+    layer_name: str,
+    *,
+    source: str,
+    status: str = "live",
+    attribution: str = "",
+    cached: bool = False,
+    rate_limited: bool = False,
+    notice: Optional[str] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    payload: Dict[str, Any] = {
+        "source": source,
+        "status": status,
+        "attribution": attribution,
+        "cached": cached,
+        "rate_limited": rate_limited,
+        "fetched_at": _utc_now_iso(),
+        "notice": notice,
+    }
+    if extra:
+        payload.update(extra)
+    with _CACHE_LOCK:
+        _LAYER_META[layer_name] = payload
+
+
+def get_layer_meta(layer_name: str) -> Dict[str, Any]:
+    with _CACHE_LOCK:
+        meta = _LAYER_META.get(layer_name)
+        return dict(meta) if meta else {
+            "source": "live",
+            "status": "live",
+            "attribution": "",
+            "cached": False,
+            "rate_limited": False,
+            "fetched_at": _utc_now_iso(),
+            "notice": None,
+        }
 
 
 def _opensky_headers() -> Tuple[Dict[str, str], bool]:
@@ -1683,6 +1686,7 @@ def get_weather_at(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "latitude": f"{lat:.4f}",
             "longitude": f"{lon:.4f}",
             "current": "temperature_2m,wind_speed_10m,wind_direction_10m,precipitation,weather_code",
+            "timezone": "auto",
         }
     )
     try:
@@ -1698,6 +1702,7 @@ def get_weather_at(lat: float, lon: float) -> Optional[Dict[str, Any]]:
             "weather_code": cur.get("weather_code"),
             "elevation_m": raw.get("elevation"),
             "timezone": raw.get("timezone"),
+            "utc_offset_seconds": raw.get("utc_offset_seconds"),
         }
         return _set_cached(key, 300, info)
     except Exception:
@@ -1941,18 +1946,43 @@ def get_capitals() -> List[Dict[str, Any]]:
     return WORLD_CAPITALS
 
 
-def get_nearest_capital(lat: float, lon: float) -> Dict[str, Any]:
+def get_nearest_capital(
+    lat: float,
+    lon: float,
+    *,
+    country_name: Optional[str] = None,
+    utc_offset_seconds: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Find matching/nearest world capital and compute accurate local time."""
     caps = get_capitals()
-    best = min(caps, key=lambda c: haversine_km(lat, lon, c["lat"], c["lon"]))
+    pool = caps
+    if country_name:
+        cn_low = country_name.strip().lower()
+        same_country = [c for c in caps if str(c.get("country", "")).lower() == cn_low]
+        if same_country:
+            pool = same_country
+    best = min(pool, key=lambda c: haversine_km(lat, lon, c["lat"], c["lon"]))
     dist_km = round(haversine_km(lat, lon, best["lat"], best["lon"]), 1)
     tz_info = get_timezone_info(lat, lon)
+    if not tz_info.get("exact") and isinstance(utc_offset_seconds, (int, float)):
+        off_s = int(utc_offset_seconds)
+        local_dt = datetime.now(timezone.utc) + timedelta(seconds=off_s)
+        abs_off = abs(off_s)
+        off_h, rem = divmod(abs_off, 3600)
+        off_m = rem // 60
+        sign = "+" if off_s >= 0 else "-"
+        tz_label = f"UTC{sign}{off_h:02d}:{off_m:02d}"
+        local_time = local_dt.strftime("%H:%M")
+    else:
+        tz_label = tz_info["utc_offset"]
+        local_time = tz_info["local_time"]
     return {
         "nearest_capital": best["city"],
-        "country": best["country"],
+        "country": country_name if country_name else best["country"],
         "distance_km": dist_km,
         "timezone": tz_info.get("timezone"),
-        "approx_utc_offset": tz_info["utc_offset"],
-        "approx_local_time": tz_info["local_time"],
+        "approx_utc_offset": tz_label,
+        "approx_local_time": local_time,
         "exact_tz": tz_info["exact"],
         "dms": format_dms(lat, lon),
     }

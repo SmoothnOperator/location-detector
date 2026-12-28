@@ -1,14 +1,40 @@
-torch
-torchvision
-transformers
-pillow
-geoclip
-numpy
-tqdm
-fastapi
-uvicorn
-python-multipart
-certifi
-sgp4
-timezonefinder
-tzdata
+# GeoDetector API server dependencies — pinned for reproducible builds, pip-audit, and Trivy scans.
+#
+# Full hash-locked lockfile workflow (recommended for release builds):
+#   pip install pip-tools
+#   pip-compile --generate-hashes --allow-unsafe -o requirements-server.lock requirements-server.txt
+#   pip install --require-hashes -r requirements-server.lock
+#
+# PyTorch CPU wheel note:
+#   Dockerfile / Dockerfile.hf install torch and torchvision FIRST from the
+#   official CPU wheel index (`--index-url https://download.pytorch.org/whl/cpu`)
+#   so PEP 440 matches `2.13.0+cpu` / `0.28.0+cpu` without pulling CUDA wheels.
+#   When installing locally on GPU or CPU, use the matching PyTorch wheel index.
+
+torch==2.13.0
+torchvision==0.28.0
+transformers==5.27.1
+pillow==13.0.0
+# geoclip==1.3.0 is pinned in requirements-geoclip.txt (installed with --no-deps)
+# because its metadata caps huggingface-hub<2 while transformers>=5.25.0 (fixing
+# HIGH CVE-2026-145808) requires huggingface-hub>=2.4.0,<3.0. All geoclip runtime
+# deps are pinned explicitly below:
+huggingface-hub==2.8.0
+safetensors==0.8.0
+pandas==3.1.2
+geopy==2.5.0
+numpy==2.5.5
+tqdm==4.70.0
+fastapi==0.138.2
+uvicorn==0.49.0
+python-multipart==0.0.32
+httpx==0.28.1
+pydantic==2.13.5
+dnspython==2.9.2
+python-whois==0.9.6
+onnxruntime==1.31.1
+defusedxml==0.7.1
+certifi==2026.11.20
+sgp4==2.27
+timezonefinder==9.2.0
+tzdata==2026.6

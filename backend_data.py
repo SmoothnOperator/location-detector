@@ -17,6 +17,8 @@ import gzip
 import hashlib
 import ipaddress
 import json
+import logging
+import math
 import os
 import re
 import socket
@@ -28,8 +30,28 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+
+
+def _safe_urlopen(req: urllib.request.Request, timeout: float = 12.0):
+    """Open an outbound HTTP/HTTPS request after enforcing scheme allowlist."""
+    if urllib.parse.urlparse(req.full_url).scheme not in ("http", "https"):
+        raise ValueError("Disallowed outbound URL scheme")
+    return urllib.request.urlopen(req, timeout=timeout, context=get_ssl_context())  # nosec B310 — scheme validated above
+
+
+def _safe_parse_xml(raw_xml: bytes) -> ET.Element:
+    """Parse XML safely via defusedxml when available, rejecting DTD/entities otherwise."""
+    try:
+        import defusedxml.ElementTree as defused_et  # type: ignore
+
+        return defused_et.fromstring(raw_xml)
+    except ImportError:
+        head = raw_xml[:4096].upper()
+        if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+            raise ValueError("XML DTD/entity declarations are forbidden")
+        return ET.fromstring(raw_xml)  # nosec B314 — DTD/entities rejected above
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -41,7 +63,7 @@ from datasets_store import (
     query_cities,
     query_news_sources,
 )
-from geo_utils import get_ssl_context
+from geo_utils import get_ssl_context, haversine_km
 from layers import (
     get_cable_landing_points,
     get_capitals,
@@ -61,13 +83,250 @@ from layers import (
     record_layer_meta,
 )
 
-DB_PATH = Path(__file__).parent / "data" / "geodetector.db"
+logger = logging.getLogger(__name__)
+
+_DATA_DIR = Path(__file__).parent / "data"
+_DEFAULT_DB_PATH = _DATA_DIR / "geodetector.db"
+DB_PATH = _DEFAULT_DB_PATH
 _DB_LOCK = threading.RLock()
+
+_ENV_DB_FILENAMES: Dict[str, str] = {
+    "staging": "geodetector.staging.db",
+    "stage": "geodetector.staging.db",
+    "production": "geodetector.prod.db",
+    "prod": "geodetector.prod.db",
+    "development": "geodetector.db",
+    "dev": "geodetector.db",
+}
+
+_ENC_PREFIX = "enc:v1:"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_WARN_LOCK = threading.Lock()
+_WARNED_NO_ENCRYPTION = False
+_WARNED_SHORT_KEY = False
+
+
+def resolve_db_path() -> Path:
+    """Resolve the active SQLite database path with environment isolation.
+
+    Precedence:
+    1. Explicit ``DB_PATH`` environment variable (when non-empty).
+    2. Monkeypatched module-level ``backend_data.DB_PATH`` (if changed from default).
+    3. ``ENV`` mapping: ``staging`` -> ``data/geodetector.staging.db``,
+       ``production`` -> ``data/geodetector.prod.db``, default/dev -> ``data/geodetector.db``.
+    """
+    env_override = os.getenv("DB_PATH", "").strip()
+    if env_override:
+        return Path(env_override)
+    if DB_PATH != _DEFAULT_DB_PATH:
+        return Path(DB_PATH)
+    env_name = os.getenv("ENV", "development").strip().lower()
+    filename = _ENV_DB_FILENAMES.get(env_name, "geodetector.db")
+    return _DATA_DIR / filename
+
+
+def _is_encryption_required() -> bool:
+    return os.getenv("DB_ENCRYPTION_REQUIRED", "").strip().lower() in ("1", "true", "yes")
+
+
+def _import_sqlcipher() -> Any:
+    """Return sqlcipher3 / pysqlcipher3 DB-API module if installed, else None."""
+    try:
+        import sqlcipher3  # type: ignore[import-not-found]
+
+        return sqlcipher3
+    except ImportError:
+        pass
+    try:
+        from pysqlcipher3 import dbapi2 as pysqlcipher  # type: ignore[import-not-found]
+
+        return pysqlcipher
+    except ImportError:
+        return None
+
+
+def _import_fernet() -> Any:
+    """Return cryptography.fernet.Fernet class if installed, else None."""
+    try:
+        from cryptography.fernet import Fernet  # type: ignore[import-not-found]
+
+        return Fernet
+    except ImportError:
+        return None
+
+
+def _derive_fernet_key(secret: str) -> bytes:
+    """Derive a URL-safe base64 Fernet key from DB_ENCRYPTION_KEY via SHA-256."""
+    digest = hashlib.sha256(secret.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest)
+
+
+def _warn_once_no_encryption() -> None:
+    global _WARNED_NO_ENCRYPTION
+    with _WARN_LOCK:
+        if not _WARNED_NO_ENCRYPTION:
+            logger.warning(
+                "DB_ENCRYPTION_KEY is set, but neither sqlcipher3/pysqlcipher3 nor "
+                "cryptography is installed. Storing payloads in plaintext; rely on "
+                "volume-level encryption at rest (e.g., Render encrypted disks) or "
+                "install cryptography/sqlcipher3."
+            )
+            _WARNED_NO_ENCRYPTION = True
+
+
+def _warn_once_short_key() -> None:
+    global _WARNED_SHORT_KEY
+    with _WARN_LOCK:
+        if not _WARNED_SHORT_KEY:
+            logger.warning(
+                "DB_ENCRYPTION_KEY is shorter than the recommended 16 characters."
+            )
+            _WARNED_SHORT_KEY = True
+
+
+def get_db_encryption_status() -> Dict[str, Any]:
+    """Return non-secret database encryption telemetry. Never returns the key."""
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    required = _is_encryption_required()
+    if not key:
+        mode = "none"
+    elif _import_sqlcipher() is not None:
+        mode = "sqlcipher"
+    elif _import_fernet() is not None:
+        mode = "fernet"
+    else:
+        mode = "none"
+    return {
+        "enabled": mode != "none",
+        "mode": mode,
+        "required": required,
+        "db_file": resolve_db_path().name,
+    }
+
+
+def encrypt_payload(plaintext: str) -> str:
+    """Encrypt a sensitive text payload with Fernet when DB_ENCRYPTION_KEY is set.
+
+    Uses SHA-256-derived Fernet keys and prefixes ciphertext with ``enc:v1:`` so
+    legacy plaintext rows remain readable. Never uses custom/homebrew crypto.
+    """
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    if not key:
+        return plaintext
+    if len(key) < 16:
+        _warn_once_short_key()
+    fernet_cls = _import_fernet()
+    if fernet_cls is None:
+        if _is_encryption_required() and _import_sqlcipher() is None:
+            raise RuntimeError(
+                "DB_ENCRYPTION_REQUIRED=1 but neither SQLCipher nor cryptography is installed."
+            )
+        _warn_once_no_encryption()
+        return plaintext
+    cipher = fernet_cls(_derive_fernet_key(key))
+    token = cipher.encrypt(plaintext.encode("utf-8")).decode("ascii")
+    return _ENC_PREFIX + token
+
+
+def decrypt_payload(ciphertext: str) -> str:
+    """Decrypt an ``enc:v1:`` Fernet payload, or return legacy plaintext as-is."""
+    if not ciphertext.startswith(_ENC_PREFIX):
+        return ciphertext
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "Encrypted database payload encountered but DB_ENCRYPTION_KEY is not set."
+        )
+    fernet_cls = _import_fernet()
+    if fernet_cls is None:
+        raise RuntimeError(
+            "Encrypted database payload encountered but cryptography is not installed."
+        )
+    token = ciphertext[len(_ENC_PREFIX) :].encode("ascii")
+    cipher = fernet_cls(_derive_fernet_key(key))
+    try:
+        return cipher.decrypt(token).decode("utf-8")
+    except Exception as exc:
+        raise RuntimeError("Failed to decrypt database payload.") from exc
+
+
+def _encode_scan_field(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    if not key or _import_sqlcipher() is not None:
+        return value
+    return encrypt_payload(value)
+
+
+def _decode_scan_json(raw: Optional[str]) -> Any:
+    if not raw:
+        return None
+    return json.loads(decrypt_payload(raw))
+
+
+def _row_to_scan_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": row["id"],
+        "created_at": row["created_at"],
+        "source_name": row["source_name"],
+        "region": row["region"],
+        "device": row["device"],
+        "place_name": row["place_name"],
+        "top_lat": row["top_lat"],
+        "top_lon": row["top_lon"],
+        "top_prob": row["top_prob"],
+        "error_km": row["error_km"],
+        "accuracy_tier": row["accuracy_tier"],
+        "predictions": json.loads(decrypt_payload(row["predictions_json"])),
+        "exif_info": _decode_scan_json(row["exif_json"]),
+        "reasoning": _decode_scan_json(row["reasoning_json"]),
+    }
+
+
+def _secure_db_file_permissions(db_path: Path) -> None:
+    if os.name == "posix" and db_path.exists():
+        try:
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
 
 
 def _connect() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
+    db_path = resolve_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    existed_before = db_path.exists()
+
+    key = os.getenv("DB_ENCRYPTION_KEY", "").strip()
+    required = _is_encryption_required()
+    if key and len(key) < 16:
+        _warn_once_short_key()
+
+    sqlcipher_mod = _import_sqlcipher() if key else None
+    fernet_cls = _import_fernet() if (key and sqlcipher_mod is None) else None
+
+    if required and (not key or (sqlcipher_mod is None and fernet_cls is None)):
+        raise RuntimeError(
+            "DB_ENCRYPTION_REQUIRED=1 requires DB_ENCRYPTION_KEY and either "
+            "sqlcipher3/pysqlcipher3 or cryptography to be installed."
+        )
+
+    if key and sqlcipher_mod is not None:
+        conn = sqlcipher_mod.connect(str(db_path), timeout=30.0, check_same_thread=False)
+        key_hex = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        if not _HEX64_RE.fullmatch(key_hex):
+            conn.close()
+            raise RuntimeError("Derived SQLCipher key digest is invalid.")
+        # SQLite PRAGMAs do not accept bound parameters; key_hex is strictly 64 hex chars.
+        pragma_sql = "PRAGMA key = \"x'" + key_hex + "'\""
+        conn.execute(pragma_sql)
+    else:
+        if key and fernet_cls is None:
+            _warn_once_no_encryption()
+        conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
+
+    if not existed_before:
+        _secure_db_file_permissions(db_path)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
@@ -98,10 +357,54 @@ def init_db() -> None:
                     error_km REAL,
                     accuracy_tier TEXT,
                     predictions_json TEXT NOT NULL,
-                    exif_json TEXT
+                    exif_json TEXT,
+                    reasoning_json TEXT
                 )
                 """
             )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(scans)").fetchall()
+            }
+            if "reasoning_json" not in cols:
+                conn.execute("ALTER TABLE scans ADD COLUMN reasoning_json TEXT")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cctv_cameras (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    stream_url TEXT,
+                    preview_url TEXT,
+                    source TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            seed_cams = globals().get("PUBLIC_CCTV_FEEDS") or []
+            if seed_cams:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO cctv_cameras (
+                        id, name, lat, lon, stream_url, preview_url, source, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            cam["id"],
+                            cam["name"],
+                            float(cam["lat"]),
+                            float(cam["lon"]),
+                            cam.get("url"),
+                            cam.get("preview_url"),
+                            cam.get("source", "public-directory"),
+                            now_iso,
+                        )
+                        for cam in seed_cams
+                    ],
+                )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS layer_snapshots (
@@ -167,6 +470,7 @@ def record_scan(
     error_km: Optional[float],
     accuracy_tier: Optional[str],
     exif_info: Optional[Dict[str, Any]],
+    reasoning: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """Persist a completed geolocation scan into SQLite and return its row id."""
     if not predictions:
@@ -180,8 +484,8 @@ def record_scan(
                 INSERT INTO scans (
                     created_at, source_name, region, device, place_name,
                     top_lat, top_lon, top_prob, error_km, accuracy_tier,
-                    predictions_json, exif_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    predictions_json, exif_json, reasoning_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -194,8 +498,9 @@ def record_scan(
                     float(top["probability"]),
                     error_km,
                     accuracy_tier,
-                    json.dumps(predictions),
-                    json.dumps(exif_info) if exif_info else None,
+                    _encode_scan_field(json.dumps(predictions)),
+                    _encode_scan_field(json.dumps(exif_info)) if exif_info else None,
+                    _encode_scan_field(json.dumps(reasoning)) if reasoning else None,
                 ),
             )
             return int(cur.lastrowid)
@@ -209,26 +514,7 @@ def list_scans(limit: int = 50) -> List[Dict[str, Any]]:
             rows = conn.execute(
                 "SELECT * FROM scans ORDER BY id DESC LIMIT ?", (safe_limit,)
             ).fetchall()
-    results: List[Dict[str, Any]] = []
-    for row in rows:
-        results.append(
-            {
-                "id": row["id"],
-                "created_at": row["created_at"],
-                "source_name": row["source_name"],
-                "region": row["region"],
-                "device": row["device"],
-                "place_name": row["place_name"],
-                "top_lat": row["top_lat"],
-                "top_lon": row["top_lon"],
-                "top_prob": row["top_prob"],
-                "error_km": row["error_km"],
-                "accuracy_tier": row["accuracy_tier"],
-                "predictions": json.loads(row["predictions_json"]),
-                "exif_info": json.loads(row["exif_json"]) if row["exif_json"] else None,
-            }
-        )
-    return results
+    return [_row_to_scan_dict(row) for row in rows]
 
 
 def clear_scans() -> int:
@@ -237,6 +523,201 @@ def clear_scans() -> int:
         with closing(_connect()) as conn, conn:
             cur = conn.execute("DELETE FROM scans")
             return cur.rowcount
+
+
+def query_scans(
+    country: Optional[str] = None,
+    max_error_km: Optional[float] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Filter persistent SQLite scans using strictly static parameterized SQL."""
+    safe_limit = max(1, min(200, int(limit)))
+    country_clean = country.strip() if country else ""
+    has_country = bool(country_clean)
+    has_err = max_error_km is not None
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            if has_country and has_err:
+                rows = conn.execute(
+                    "SELECT * FROM scans WHERE LOWER(COALESCE(place_name, '')) LIKE LOWER(?) "
+                    "AND error_km IS NOT NULL AND error_km <= ? ORDER BY id DESC LIMIT ?",
+                    (f"%{country_clean}%", float(max_error_km), safe_limit),
+                ).fetchall()
+            elif has_country:
+                rows = conn.execute(
+                    "SELECT * FROM scans WHERE LOWER(COALESCE(place_name, '')) LIKE LOWER(?) "
+                    "ORDER BY id DESC LIMIT ?",
+                    (f"%{country_clean}%", safe_limit),
+                ).fetchall()
+            elif has_err:
+                rows = conn.execute(
+                    "SELECT * FROM scans WHERE error_km IS NOT NULL AND error_km <= ? "
+                    "ORDER BY id DESC LIMIT ?",
+                    (float(max_error_km), safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM scans ORDER BY id DESC LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
+    return [_row_to_scan_dict(row) for row in rows]
+
+
+def get_latest_snapshot(layer_name: str) -> List[Dict[str, Any]]:
+    """Return the most recently persisted snapshot items for a given layer."""
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM layer_snapshots WHERE layer_name = ? ORDER BY id DESC LIMIT 1",
+                (layer_name,),
+            ).fetchone()
+    if row is None:
+        return []
+    try:
+        data = json.loads(row["payload_json"])
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def filter_items_by_bbox(
+    items: List[Dict[str, Any]],
+    bbox: Tuple[float, float, float, float],
+    cap: int = 250,
+) -> List[Dict[str, Any]]:
+    """Filter point records to (min_lat, min_lon, max_lat, max_lon) bounding box."""
+    min_lat, min_lon, max_lat, max_lon = bbox
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        try:
+            lat = float(it["lat"])
+            lon = float(it["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+            out.append(it)
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _item_title(layer_name: str, item: Dict[str, Any]) -> str:
+    return str(
+        item.get("title")
+        or item.get("name")
+        or item.get("place")
+        or item.get("callsign")
+        or item.get("city")
+        or layer_name
+    )
+
+
+def sweep_layer_snapshots(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    layers: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Sweep the latest `layer_snapshots` in SQLite within `radius_km` of `(lat, lon)`.
+
+    Uses a bounding-box pre-filter followed by exact Haversine distance filtering.
+    """
+    safe_radius = max(1.0, min(2500.0, float(radius_km)))
+    dlat = safe_radius / 111.0
+    cos_lat = max(0.15, math.cos(math.radians(lat)))
+    dlon = safe_radius / (111.0 * cos_lat)
+    min_lat, max_lat = lat - dlat, lat + dlat
+    min_lon, max_lon = lon - dlon, lon + dlon
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT s.layer_name, s.payload_json
+                FROM layer_snapshots s
+                INNER JOIN (
+                    SELECT layer_name, MAX(id) AS max_id
+                    FROM layer_snapshots
+                    GROUP BY layer_name
+                ) latest ON s.id = latest.max_id
+                """
+            ).fetchall()
+
+    allowed = set(layers) if layers else None
+    hits: List[Dict[str, Any]] = []
+    for row in rows:
+        lname = row["layer_name"]
+        if lname in ("cables", "countries"):
+            continue
+        if allowed is not None and lname not in allowed:
+            continue
+        try:
+            items = json.loads(row["payload_json"])
+        except Exception:
+            continue
+        if not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            try:
+                ilat = float(it["lat"])
+                ilon = float(it["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            # Fast bounding-box pre-filter
+            if not (min_lat <= ilat <= max_lat and min_lon <= ilon <= max_lon):
+                continue
+            dist = haversine_km(lat, lon, ilat, ilon)
+            if dist <= safe_radius:
+                hits.append(
+                    {
+                        "layer": lname,
+                        "title": _item_title(lname, it),
+                        "lat": round(ilat, 6),
+                        "lon": round(ilon, 6),
+                        "distance_km": round(dist, 2),
+                        "source": it.get("source") or lname,
+                        "url": it.get("url") or it.get("link") or it.get("stream_url"),
+                    }
+                )
+    hits.sort(key=lambda h: h["distance_km"])
+    return hits
+
+
+def build_geojson_feature_collection(
+    items: List[Dict[str, Any]],
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+) -> Dict[str, Any]:
+    """Serialize sweep matches into an RFC 7946 GeoJSON FeatureCollection."""
+    features = [
+        {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [float(it["lon"]), float(it["lat"])],
+            },
+            "properties": {
+                "layer": it["layer"],
+                "title": it["title"],
+                "distance_km": float(it["distance_km"]),
+                "source": it.get("source"),
+            },
+        }
+        for it in items
+    ]
+    return {
+        "type": "FeatureCollection",
+        "properties": {
+            "center": [round(float(center_lon), 6), round(float(center_lat), 6)],
+            "radius_km": round(float(radius_km), 2),
+            "count": len(features),
+        },
+        "features": features,
+    }
 
 
 def save_layer_snapshot(layer_name: str, items: List[Dict[str, Any]]) -> None:
@@ -263,8 +744,93 @@ def save_layer_snapshot(layer_name: str, items: List[Dict[str, Any]]) -> None:
             )
 
 
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def purge_expired_records(
+    *,
+    scans_ttl_days: Optional[float] = None,
+    snapshots_ttl_hours: Optional[float] = None,
+    cctv_ttl_days: Optional[float] = None,
+) -> Dict[str, int]:
+    """Delete expired rows from scans, layer_snapshots, and non-curated cctv_cameras.
+
+    Defaults are read from ``SCANS_RETENTION_DAYS`` (30), ``SNAPSHOTS_RETENTION_HOURS`` (24),
+    and ``CCTV_RETENTION_DAYS`` (14). Curated ``PUBLIC_CCTV_FEEDS`` rows are preserved.
+    """
+    scans_days = (
+        float(scans_ttl_days)
+        if scans_ttl_days is not None
+        else _parse_positive_float_env("SCANS_RETENTION_DAYS", 30.0)
+    )
+    snaps_hours = (
+        float(snapshots_ttl_hours)
+        if snapshots_ttl_hours is not None
+        else _parse_positive_float_env("SNAPSHOTS_RETENTION_HOURS", 24.0)
+    )
+    cctv_days = (
+        float(cctv_ttl_days)
+        if cctv_ttl_days is not None
+        else _parse_positive_float_env("CCTV_RETENTION_DAYS", 14.0)
+    )
+
+    now = datetime.now(timezone.utc)
+    scans_cutoff = (now - timedelta(days=max(0.0, scans_days))).isoformat()
+    snaps_cutoff = (now - timedelta(hours=max(0.0, snaps_hours))).isoformat()
+    cctv_cutoff = (now - timedelta(days=max(0.0, cctv_days))).isoformat()
+    curated_ids = {str(cam["id"]) for cam in PUBLIC_CCTV_FEEDS}
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            cur_scans = conn.execute(
+                "DELETE FROM scans WHERE created_at < ?",
+                (scans_cutoff,),
+            )
+            scans_deleted = max(0, int(cur_scans.rowcount or 0))
+
+            cur_snaps = conn.execute(
+                "DELETE FROM layer_snapshots WHERE fetched_at < ?",
+                (snaps_cutoff,),
+            )
+            snapshots_deleted = max(0, int(cur_snaps.rowcount or 0))
+
+            expired_cams = conn.execute(
+                "SELECT id FROM cctv_cameras WHERE updated_at < ?",
+                (cctv_cutoff,),
+            ).fetchall()
+            delete_params = [
+                (row["id"], cctv_cutoff)
+                for row in expired_cams
+                if str(row["id"]) not in curated_ids
+            ]
+            cctv_deleted = 0
+            if delete_params:
+                cur_cctv = conn.executemany(
+                    "DELETE FROM cctv_cameras WHERE id = ? AND updated_at < ?",
+                    delete_params,
+                )
+                cctv_deleted = max(0, int(cur_cctv.rowcount or 0))
+
+            conn.execute("PRAGMA optimize;")
+
+    return {
+        "scans_deleted": scans_deleted,
+        "snapshots_deleted": snapshots_deleted,
+        "cctv_deleted": cctv_deleted,
+    }
+
+
 def get_data_summary() -> Dict[str, Any]:
     """Return DB stats, average scan error, and latest snapshot counts per layer."""
+    db_path = resolve_db_path()
     with _DB_LOCK:
         with closing(_connect()) as conn:
             scan_count, avg_err = conn.execute(
@@ -285,8 +851,8 @@ def get_data_summary() -> Dict[str, Any]:
             ).fetchall()
 
     return {
-        "db_path": str(DB_PATH),
-        "db_exists": DB_PATH.exists(),
+        "db_path": str(db_path),
+        "db_exists": db_path.exists(),
         "total_scans": int(scan_count or 0),
         "countries_count": int(countries_count or 0),
         "avg_error_km": round(float(avg_err), 2) if avg_err is not None else None,
@@ -561,21 +1127,745 @@ def get_maritime() -> List[Dict[str, Any]]:
     return items
 
 
+PUBLIC_CCTV_FEEDS: List[Dict[str, Any]] = [
+    {"id": "nyc-times-sq", "name": "Times Square Live (NYC)", "city": "New York", "lat": 40.758, "lon": -73.9855, "url": "https://www.earthcam.com/usa/newyork/timessquare/", "source": "public-directory"},
+    {"id": "london-abbey", "name": "Abbey Road Crossing (London)", "city": "London", "lat": 51.532, "lon": -0.1773, "url": "https://www.earthcam.com/world/england/london/abbeyroad/", "source": "public-directory"},
+    {"id": "tokyo-shibuya", "name": "Shibuya Crossing (Tokyo)", "city": "Tokyo", "lat": 35.6595, "lon": 139.7005, "url": "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", "source": "public-directory"},
+    {"id": "paris-eiffel", "name": "Eiffel Tower Cam (Paris)", "city": "Paris", "lat": 48.8584, "lon": 2.2945, "url": "https://www.earthcam.com/world/france/paris/", "source": "public-directory"},
+    {"id": "dubai-marina", "name": "Dubai Marina Live", "city": "Dubai", "lat": 25.0805, "lon": 55.1403, "url": "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", "source": "public-directory"},
+    {"id": "venice-canal", "name": "Grand Canal (Venice)", "city": "Venice", "lat": 45.438, "lon": 12.3359, "url": "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", "source": "public-directory"},
+    {"id": "singapore-bay", "name": "Marina Bay (Singapore)", "city": "Singapore", "lat": 1.2834, "lon": 103.8607, "url": "https://www.earthcam.com/world/singapore/", "source": "public-directory"},
+    {"id": "sydney-harbour", "name": "Sydney Harbour Live", "city": "Sydney", "lat": -33.8568, "lon": 151.2153, "url": "https://www.earthcam.com/world/australia/sydney/", "source": "public-directory"},
+]
+
+
+def _fetch_tfl_jamcams(limit: int = 1000) -> List[Dict[str, Any]]:
+    """Fetch public Transport for London JamCam feed entries (all ~889 MP4 + JPG)."""
+    try:
+        req = urllib.request.Request(
+            "https://api.tfl.gov.uk/Place/Type/JamCam",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with _safe_urlopen(req, timeout=12) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for item in (rows or [])[:limit]:
+            lat = item.get("lat")
+            lon = item.get("lon")
+            if lat is None or lon is None:
+                continue
+            props = {
+                p.get("key"): p.get("value")
+                for p in (item.get("additionalProperties") or [])
+                if isinstance(p, dict)
+            }
+            out.append(
+                {
+                    "id": f"tfl-{item.get('id')}",
+                    "name": item.get("commonName") or "TfL JamCam",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": props.get("videoUrl") or props.get("imageUrl"),
+                    "preview_url": props.get("imageUrl"),
+                    "source": "TfL JamCam",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_caltrans_cameras(
+    district: str = "d4",
+    filename: str = "cctvStatusD04.json",
+    label: str = "Caltrans D4",
+    limit: int = 900,
+) -> List[Dict[str, Any]]:
+    """Fetch public Caltrans district CCTV camera list."""
+    try:
+        req = urllib.request.Request(
+            f"https://cwwp2.dot.ca.gov/data/{district}/cctv/{filename}",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with _safe_urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for entry in (payload.get("data") or [])[:limit]:
+            cctv = entry.get("cctv") or {}
+            if str(cctv.get("inService", "true")).lower() == "false":
+                continue
+            loc = cctv.get("location") or {}
+            img_data = (cctv.get("imageData") or {}).get("static") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if not lat or not lon:
+                continue
+            flat, flon = float(lat), float(lon)
+            if flat == 0.0 and flon == 0.0:
+                continue
+            out.append(
+                {
+                    "id": f"ct-{district}-{cctv.get('index', len(out))}",
+                    "name": loc.get("locationName") or label,
+                    "lat": flat,
+                    "lon": flon,
+                    "stream_url": (cctv.get("imageData") or {}).get("streamingVideoURL")
+                    or img_data.get("currentImageURL"),
+                    "preview_url": img_data.get("currentImageURL"),
+                    "source": label,
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_austin_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
+    """Fetch Austin, TX DOT traffic camera snapshots (~1,000 cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://data.austintexas.gov/resource/b4k4-adkb.json",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+        )
+        with _safe_urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for r in (rows or [])[:limit]:
+            coords = (r.get("location") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            img = r.get("screenshot_address")
+            out.append(
+                {
+                    "id": f"austin-{r.get('camera_id') or r.get('id') or len(out)}",
+                    "name": str(r.get("location_name") or "Austin DOT Cam").strip(),
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "stream_url": img or "https://cctv.austinmobility.io/",
+                    "preview_url": img,
+                    "source": "Austin DOT",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_calgary_cameras(limit: int = 400) -> List[Dict[str, Any]]:
+    """Fetch Calgary, Canada live traffic cameras (~216 cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://data.calgary.ca/resource/k7p9-kppz.json",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+        )
+        with _safe_urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for idx, r in enumerate((rows or [])[:limit]):
+            coords = (r.get("point") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            img = (r.get("camera_url") or {}).get("url")
+            out.append(
+                {
+                    "id": f"calgary-{idx}",
+                    "name": str(r.get("camera_location") or "Calgary Traffic Cam"),
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "stream_url": img or "https://trafficcam.calgary.ca/",
+                    "preview_url": img,
+                    "source": "Calgary Traffic",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_finland_cameras(limit: int = 1000) -> List[Dict[str, Any]]:
+    """Fetch Finland Digitraffic WeatherCam stations (~811 stations)."""
+    try:
+        req = urllib.request.Request(
+            "https://tie.digitraffic.fi/api/weathercam/v1/stations",
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Digitraffic-User": "LocationDetector/2.0",
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        with _safe_urlopen(req, timeout=15) as resp:
+            raw = resp.read()
+            if resp.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+            fc = json.loads(raw.decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for f in (fc.get("features") or [])[:limit]:
+            coords = (f.get("geometry") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            props = f.get("properties") or {}
+            preset = next(
+                (p for p in (props.get("presets") or []) if p.get("id") and p.get("inCollection") is not False),
+                None,
+            )
+            img = f"https://weathercam.digitraffic.fi/{preset['id']}.jpg" if preset else None
+            out.append(
+                {
+                    "id": f"fi-{f.get('id') or props.get('id')}",
+                    "name": str(props.get("name") or "Finland WeatherCam").replace("_", " "),
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "stream_url": img or "https://liikennetilanne.fintraffic.fi/",
+                    "preview_url": img,
+                    "source": "Digitraffic FI",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_singapore_cameras(limit: int = 200) -> List[Dict[str, Any]]:
+    """Fetch Singapore data.gov.sg live 1080p traffic snapshots."""
+    try:
+        req = urllib.request.Request(
+            "https://api.data.gov.sg/v1/transport/traffic-images",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with _safe_urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = payload.get("items") or []
+        cams = (items[0].get("cameras") if items else None) or []
+        out: List[Dict[str, Any]] = []
+        for c in cams[:limit]:
+            loc = c.get("location") or {}
+            lat = loc.get("latitude")
+            lon = loc.get("longitude")
+            if lat is None or lon is None:
+                continue
+            img = c.get("image")
+            cid = c.get("camera_id")
+            out.append(
+                {
+                    "id": f"sg-{cid}",
+                    "name": f"Singapore Cam {cid}",
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": img or "https://data.gov.sg/",
+                    "preview_url": img,
+                    "source": "Singapore LTA",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _fetch_hongkong_cameras(limit: int = 1200) -> List[Dict[str, Any]]:
+    """Fetch Hong Kong Transport Dept traffic snapshot XML (~1,000 live cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://static.data.gov.hk/td/traffic-snapshot-images/code/Traffic_Camera_Locations_En.xml",
+            headers={"User-Agent": "LocationDetectorHUD/2.0"},
+        )
+        with _safe_urlopen(req, timeout=12) as resp:
+            raw_xml = resp.read()
+        root = _safe_parse_xml(raw_xml)
+        out: List[Dict[str, Any]] = []
+        for node in root.findall(".//image")[:limit]:
+            key = (node.findtext("key") or "").strip()
+            lat_txt = (node.findtext("latitude") or "").strip()
+            lon_txt = (node.findtext("longitude") or "").strip()
+            img = (node.findtext("url") or "").strip() or None
+            if not key or not lat_txt or not lon_txt:
+                continue
+            if img and not (img.startswith("https://") or img.startswith("http://")):
+                img = None
+            out.append(
+                {
+                    "id": f"hk-{key}",
+                    "name": (node.findtext("description") or f"HK Cam {key}").strip(),
+                    "lat": float(lat_txt),
+                    "lon": float(lon_txt),
+                    "stream_url": img or "https://data.gov.hk/",
+                    "preview_url": img,
+                    "source": "HK Transport Dept",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+# Priority ISO2 countries where free open-gov CCTV APIs are sparse or unavailable.
+# Used when WINDY_API_KEY is set and WINDY_COUNTRIES is omitted.
+_WINDY_DEFAULT_COUNTRIES: Tuple[str, ...] = (
+    # Africa
+    "NG", "EG", "KE", "MA", "ET", "GH", "TZ", "SN", "DZ", "TN",
+    # Middle East
+    "AE", "SA", "TR", "QA", "IL", "JO",
+    # South Asia (India & neighbors)
+    "IN", "PK", "BD", "LK",
+    # East & SE Asia
+    "JP", "KR", "TH", "VN", "MY", "PH",
+    # South & Central America
+    "BR", "AR", "CL", "CO", "PE", "MX",
+    # Europe gaps
+    "FR", "IT", "DE", "NL", "PL", "SE", "GR", "PT", "CH", "AT", "IE", "IS",
+    # Oceania
+    "AU",
+)
+_WINDY_CACHE_TTL_S = 8 * 60  # 8 min (free-tier Windy tokens expire after ~10-15 min)
+_WINDY_CACHE_LOCK = threading.Lock()
+_WINDY_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+
+def windy_configured() -> bool:
+    """Return True when WINDY_API_KEY is configured for live global webcams."""
+    return bool(os.getenv("WINDY_API_KEY", "").strip())
+
+
+def _parse_windy_countries(raw: Optional[str] = None) -> List[str]:
+    """Validate and normalize comma-separated ISO2 country codes for Windy v3."""
+    source = raw if raw is not None else os.getenv("WINDY_COUNTRIES", "")
+    if not source or not source.strip():
+        return list(_WINDY_DEFAULT_COUNTRIES)
+    out: List[str] = []
+    seen = set()
+    for part in source.split(","):
+        cc = part.strip().upper()
+        if not cc:
+            continue
+        if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
+            raise ValueError(f"Invalid ISO2 country code for Windy filter: {cc!r}")
+        if cc not in seen:
+            seen.add(cc)
+            out.append(cc)
+    return out or list(_WINDY_DEFAULT_COUNTRIES)
+
+
+def _safe_http_str(url: Any) -> Optional[str]:
+    if not isinstance(url, str):
+        return None
+    s = url.strip()
+    if s.startswith("https://") or s.startswith("http://"):
+        return s
+    return None
+
+
+def _fetch_windy_webcams(
+    limit: Optional[int] = None,
+    countries: Optional[List[str]] = None,
+    max_cameras: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch balanced global webcams from Windy Webcams API v3 when `WINDY_API_KEY` is set.
+
+    Uses `countries=` batching + `limit=50` pagination (respecting the free-tier
+    `offset<=1000` cap) so gap regions (Africa, Middle East, India, South America,
+    Japan, Europe) all receive coverage without exhausting quota on one country.
+    """
+    key = os.getenv("WINDY_API_KEY", "").strip()
+    if not key:
+        return []
+
+    if max_cameras is None:
+        env_cap = os.getenv("WINDY_MAX_CAMERAS", "500").strip()
+        try:
+            total_cap = int(env_cap)
+        except ValueError:
+            total_cap = 500
+    else:
+        total_cap = int(max_cameras)
+    total_cap = max(1, min(1000, total_cap))
+    page_size = max(1, min(50, int(limit) if limit is not None else 50))
+
+    try:
+        target_countries = countries if countries is not None else _parse_windy_countries()
+    except ValueError:
+        target_countries = list(_WINDY_DEFAULT_COUNTRIES)
+
+    # Chunk countries (up to 10 per group) so each region gets a fair share of total_cap
+    chunks: List[List[str]] = [
+        target_countries[i : i + 10] for i in range(0, len(target_countries), 10)
+    ] or [[]]
+    per_chunk_cap = max(1, min(1000, (total_cap + len(chunks) - 1) // len(chunks)))
+
+    out: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for chunk in chunks:
+        if len(out) >= total_cap:
+            break
+        offset = 0
+        fetched_in_chunk = 0
+        while (
+            fetched_in_chunk < per_chunk_cap
+            and len(out) < total_cap
+            and offset < 1000
+        ):
+            req_limit = min(page_size, per_chunk_cap - fetched_in_chunk, total_cap - len(out))
+            params = {
+                "limit": str(req_limit),
+                "offset": str(offset),
+                "include": "location,images,player,urls",
+            }
+            if chunk:
+                params["countries"] = ",".join(chunk)
+            url = f"https://api.windy.com/webcams/api/v3/webcams?{urllib.parse.urlencode(params)}"
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "LocationDetectorHUD/2.0", "x-windy-api-key": key},
+            )
+            try:
+                with _safe_urlopen(req, timeout=10) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                break
+            cams = payload.get("webcams") or []
+            if not cams:
+                break
+            for wc in cams:
+                wid = wc.get("webcamId")
+                cid = f"windy-{wid}"
+                if wid is None or cid in seen_ids:
+                    continue
+                loc = wc.get("location") or {}
+                lat = loc.get("latitude")
+                lon = loc.get("longitude")
+                if lat is None or lon is None:
+                    continue
+                try:
+                    flat, flon = float(lat), float(lon)
+                except (TypeError, ValueError):
+                    continue
+                if not (-90.0 <= flat <= 90.0 and -180.0 <= flon <= 180.0):
+                    continue
+                urls = wc.get("urls") or {}
+                player = wc.get("player") or {}
+                imgs = (wc.get("images") or {}).get("current") or {}
+                preview = _safe_http_str(imgs.get("preview")) or _safe_http_str(imgs.get("thumbnail"))
+                stream = (
+                    _safe_http_str(player.get("live"))
+                    or _safe_http_str(player.get("day"))
+                    or _safe_http_str(urls.get("detail"))
+                    or _safe_http_str(urls.get("player"))
+                    or preview
+                )
+                seen_ids.add(cid)
+                out.append(
+                    {
+                        "id": cid,
+                        "name": str(wc.get("title") or "Windy Webcam").strip()[:140],
+                        "city": str(loc.get("city") or "").strip()[:80],
+                        "country": str(loc.get("country_code") or loc.get("countryCode") or "").strip().upper()[:8],
+                        "lat": flat,
+                        "lon": flon,
+                        "url": stream,
+                        "stream_url": stream,
+                        "preview_url": preview,
+                        "media_type": "jpg" if preview else "link",
+                        "source": "windy-v3",
+                    }
+                )
+                fetched_in_chunk += 1
+                if len(out) >= total_cap or fetched_in_chunk >= per_chunk_cap:
+                    break
+            if len(cams) < req_limit:
+                break
+            offset += len(cams)
+    return out
+
+
+def get_windy_webcams_cached(
+    countries: Optional[str] = None,
+    max_cameras: Optional[int] = None,
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """Return cached Windy v3 webcams (8-min TTL to keep tokenized URLs valid)."""
+    if not windy_configured():
+        return []
+    parsed_countries = _parse_windy_countries(countries)
+    cache_key = f"{','.join(sorted(parsed_countries))}|{max_cameras or ''}"
+    now = time.time()
+    if not force_refresh:
+        with _WINDY_CACHE_LOCK:
+            hit = _WINDY_CACHE.get(cache_key)
+            if hit and (now - hit[0]) < _WINDY_CACHE_TTL_S:
+                return list(hit[1])
+    items = _fetch_windy_webcams(countries=parsed_countries, max_cameras=max_cameras)
+    with _WINDY_CACHE_LOCK:
+        _WINDY_CACHE[cache_key] = (now, items)
+    return list(items)
+
+
+def _fetch_ottawa_cameras(limit: int = 600) -> List[Dict[str, Any]]:
+    """Fetch Ottawa, Canada live traffic cameras (432 cams)."""
+    try:
+        req = urllib.request.Request(
+            "https://traffic.ottawa.ca/map/service/camera",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+        )
+        with _safe_urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: List[Dict[str, Any]] = []
+        for c in (payload.get("cameras") or [])[:limit]:
+            lat = c.get("latitude")
+            lon = c.get("longitude")
+            num = c.get("camera_number") if c.get("camera_number") is not None else c.get("id")
+            if lat is None or lon is None or num is None:
+                continue
+            img = f"https://traffic.ottawa.ca/map/camera?id={urllib.parse.quote(str(num))}"
+            out.append(
+                {
+                    "id": f"ottawa-{num}",
+                    "name": str(c.get("name") or f"Ottawa Cam {num}"),
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "stream_url": img,
+                    "preview_url": img,
+                    "source": "Ottawa Traffic",
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def _load_global_bundle_cameras() -> List[Dict[str, Any]]:
+    """Load pre-synced verified open-gov snapshot bundle (15k+ global cams)."""
+    bundle_path = Path(__file__).parent / "frontend" / "public" / "data" / "global_cameras.json"
+    if not bundle_path.exists():
+        return []
+    try:
+        payload = json.loads(bundle_path.read_text(encoding="utf-8"))
+        rows = payload.get("cams") or []
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            if not isinstance(r, list) or len(r) < 8:
+                continue
+            out.append(
+                {
+                    "id": str(r[0]),
+                    "name": str(r[1]),
+                    "lat": float(r[2]),
+                    "lon": float(r[3]),
+                    "stream_url": str(r[4]),
+                    "preview_url": str(r[4]),
+                    "source": str(r[7]),
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def sync_cctv_cameras() -> int:
+    """Ingest global public CCTV networks (25k+ across US, CA, UK, EU, ZA, ASIA, NZ) into `cctv_cameras`."""
+    init_db()
+    collected: List[Dict[str, Any]] = []
+    collected.extend(_load_global_bundle_cameras())
+    collected.extend(_fetch_tfl_jamcams())
+    collected.extend(_fetch_caltrans_cameras("d4", "cctvStatusD04.json", "Caltrans D4"))
+    collected.extend(_fetch_caltrans_cameras("d11", "cctvStatusD11.json", "Caltrans D11"))
+    collected.extend(_fetch_caltrans_cameras("d3", "cctvStatusD03.json", "Caltrans D3"))
+    collected.extend(_fetch_caltrans_cameras("d2", "cctvStatusD02.json", "Caltrans D2"))
+    collected.extend(_fetch_caltrans_cameras("d9", "cctvStatusD09.json", "Caltrans D9"))
+    collected.extend(_fetch_austin_cameras())
+    collected.extend(_fetch_ottawa_cameras())
+    collected.extend(_fetch_calgary_cameras())
+    collected.extend(_fetch_finland_cameras())
+    collected.extend(_fetch_singapore_cameras())
+    collected.extend(_fetch_hongkong_cameras())
+    collected.extend(_fetch_windy_webcams())
+    if not collected:
+        return 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = [
+        (
+            c["id"],
+            c["name"],
+            float(c["lat"]),
+            float(c["lon"]),
+            c.get("stream_url"),
+            c.get("preview_url"),
+            c.get("source", "public-directory"),
+            now_iso,
+        )
+        for c in collected
+    ]
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    stream_url=excluded.stream_url,
+                    preview_url=excluded.preview_url,
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+    return len(rows)
+
+
+def upsert_cctv_camera(cam: Dict[str, Any]) -> None:
+    """Insert or update a single CCTV camera record in SQLite."""
+    init_db()
+    now_iso = cam.get("updated_at") or datetime.now(timezone.utc).isoformat()
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO cctv_cameras (
+                    id, name, lat, lon, stream_url, preview_url, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    stream_url=excluded.stream_url,
+                    preview_url=excluded.preview_url,
+                    source=excluded.source,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    str(cam["id"]),
+                    str(cam["name"]),
+                    float(cam["lat"]),
+                    float(cam["lon"]),
+                    cam.get("stream_url") or cam.get("url"),
+                    cam.get("preview_url"),
+                    str(cam.get("source", "public-directory")),
+                    now_iso,
+                ),
+            )
+
+
+def get_nearest_cctv_camera(
+    lat: float,
+    lon: float,
+    max_km: float = 100.0,
+) -> Optional[Dict[str, Any]]:
+    """Query `cctv_cameras` ordered by Haversine distance; return closest within `max_km`."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras"
+            ).fetchall()
+    best: Optional[Dict[str, Any]] = None
+    best_dist = float("inf")
+    for r in rows:
+        d = haversine_km(lat, lon, float(r["lat"]), float(r["lon"]))
+        if d <= max_km and d < best_dist:
+            best_dist = d
+            best = {
+                "id": r["id"],
+                "name": r["name"],
+                "lat": r["lat"],
+                "lon": r["lon"],
+                "stream_url": r["stream_url"],
+                "url": r["stream_url"],
+                "preview_url": r["preview_url"],
+                "source": r["source"],
+                "updated_at": r["updated_at"],
+                "distance_km": round(d, 2),
+            }
+    return best
+
+
 def get_cctv_feeds(
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     radius_km: Optional[float] = None,
+    limit: int = 100000,
 ) -> List[Dict[str, Any]]:
-    """Return SQLite-backed public live webcam directory with optional spatial filtering."""
-    items = query_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km, limit=150)
+    """Return cached public live webcam records from `cctv_cameras` or seeded directory."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, lat, lon, stream_url, preview_url, source, updated_at FROM cctv_cameras LIMIT ?",
+                (max(1, min(100000, int(limit))),),
+            ).fetchall()
+    if not rows:
+        items = query_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km, limit=min(500, limit))
+        record_layer_meta(
+            "cctv",
+            source="sqlite-public-directory",
+            status="live",
+            attribution="Public Webcam Directory",
+            cached=False,
+        )
+        return items
+
+    out: List[Dict[str, Any]] = []
+    seen_ids = set()
+    qlat = float(lat) if lat is not None else None
+    qlon = float(lon) if lon is not None else None
+    qrad = float(radius_km) if radius_km is not None else None
+    for r in rows:
+        cid = str(r["id"])
+        seen_ids.add(cid)
+        rlat = float(r["lat"])
+        rlon = float(r["lon"])
+        dist = None
+        if qlat is not None and qlon is not None:
+            dist = haversine_km(qlat, qlon, rlat, rlon)
+            if qrad is not None and dist > qrad:
+                continue
+        s_url = r["stream_url"] or ""
+        s_low = s_url.lower()
+        p_url = r["preview_url"]
+        if ".m3u8" in s_low:
+            media_type = "hls"
+        elif ".mp4" in s_low:
+            media_type = "mp4"
+        elif p_url:
+            media_type = "jpg"
+        else:
+            media_type = "link"
+        entry = {
+            "id": cid,
+            "name": r["name"],
+            "lat": rlat,
+            "lon": rlon,
+            "stream_url": r["stream_url"],
+            "url": r["stream_url"],
+            "preview_url": p_url,
+            "media_type": media_type,
+            "source": r["source"],
+            "updated_at": r["updated_at"],
+        }
+        if dist is not None:
+            entry["distance_km"] = round(dist, 1)
+        out.append(entry)
+
+    try:
+        for cam in query_cctv_feeds(lat=qlat, lon=qlon, radius_km=qrad, limit=200):
+            if cam["id"] in seen_ids:
+                continue
+            seen_ids.add(cam["id"])
+            out.append(cam)
+    except Exception:
+        pass
+
+    if qlat is not None and qlon is not None:
+        out.sort(key=lambda x: x.get("distance_km", 0.0))
     record_layer_meta(
         "cctv",
-        source="sqlite-public-directory",
+        source="sqlite-cctv-cameras",
         status="live",
-        attribution="Public Webcam Directory",
+        attribution="Public Webcam Networks",
         cached=False,
     )
-    return items
+    return out[: max(1, int(limit))]
 
 
 _WEATHER_STATIONS = [
@@ -653,7 +1943,7 @@ def get_weather_grid() -> List[Dict[str, Any]]:
     )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/1.0"})
-        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=8) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw if isinstance(raw, list) else [raw]
         items: List[Dict[str, Any]] = []
@@ -1115,6 +2405,10 @@ def refresh_all_snapshots() -> Dict[str, int]:
         items = fn()
         save_layer_snapshot(name, items)
         counts[name] = len(items)
+    try:
+        purge_expired_records()
+    except Exception:
+        logger.exception("purge_expired_records failed during refresh_all_snapshots")
     return counts
 
 
@@ -1260,7 +2554,7 @@ def _strip_html(raw: str) -> str:
 
 def _parse_rss_items(xml_bytes: bytes, source_label: str, limit: int = 12) -> List[Dict[str, Any]]:
     """Parse RSS 2.0 XML into normalized geocoded headline dicts."""
-    root = ET.fromstring(xml_bytes)
+    root = _safe_parse_xml(xml_bytes)
     items: List[Dict[str, Any]] = []
     for node in root.findall(".//item")[:limit]:
         title = _strip_html(node.findtext("title") or "")
@@ -1311,7 +2605,7 @@ def get_live_news(limit: int = 30) -> List[Dict[str, Any]]:
     for source_label, feed_url in feed_list:
         try:
             req = urllib.request.Request(feed_url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-            with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
+            with _safe_urlopen(req, timeout=6) as resp:
                 collected.extend(_parse_rss_items(resp.read(), source_label, limit=8))
         except Exception:
             continue
@@ -1430,7 +2724,7 @@ def _fetch_wb_bulk_population() -> Dict[str, int]:
     """Fetch latest population per ISO3 code in a single World Bank API request."""
     try:
         req = urllib.request.Request(_WB_BULK_POP_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=10) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         pops: Dict[str, int] = {}
@@ -1451,7 +2745,7 @@ def _fetch_wb_indicator(iso3: str, indicator: str) -> Tuple[Optional[float], Opt
     url = f"https://api.worldbank.org/v2/country/{urllib.parse.quote(iso3)}/indicator/{indicator}?format=json&mrnev=1"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=6) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
         if rows and rows[0].get("value") is not None:
@@ -1478,7 +2772,7 @@ def sync_countries(force: bool = False) -> int:
 
     try:
         req = urllib.request.Request(_COUNTRIES_JSON_URL, headers={"User-Agent": "LocationDetectorHUD/2.0"})
-        with urllib.request.urlopen(req, timeout=12, context=get_ssl_context()) as resp:
+        with _safe_urlopen(req, timeout=12) as resp:
             raw_list = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return count
@@ -1612,9 +2906,9 @@ def get_country_indicators(iso3: str) -> Dict[str, Any]:
                 return {
                     "gdp_usd": row["gdp_usd"],
                     "gdp_year": row["gdp_year"],
-                    "internet_pct": row["internet_pct"],
+                    "internet_pct": round(float(row["internet_pct"]), 1) if row["internet_pct"] is not None else None,
                     "internet_year": row["internet_year"],
-                    "pop_density": row["pop_density"],
+                    "pop_density": round(float(row["pop_density"]), 1) if row["pop_density"] is not None else None,
                     "density_year": row["density_year"],
                     "source": "worldbank-cached",
                 }

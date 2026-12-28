@@ -18,6 +18,8 @@ import csv
 import io
 import ipaddress
 import json
+import logging
+import math
 import os
 import socket
 import tempfile
@@ -28,39 +30,131 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+
+def _load_local_dotenv() -> None:
+    """Load non-empty key=value pairs from repo `.env` without overriding real env vars."""
+    if os.getenv("DISABLE_DOTENV", "") == "1" or os.getenv("DISABLE_BG_WORKER", "") == "1":
+        return
+    env_path = Path(__file__).resolve().parent / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key or not val:
+                continue
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
+_load_local_dotenv()
+
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from assistant_utils import run_map_assistant
+from audit_logger import (
+    get_bot_protection_status,
+    log_security_event,
+    verify_turnstile_token,
+)
+from image_security import (
+    ImageDedupeCache,
+    compute_ahash,
+    sandboxed_temp_path,
+    sanitize_and_reencode_image,
+    scan_bytes_for_malware,
+    should_scrub_exif,
+)
+from security_middleware import (
+    AssistantRequest,
+    BodySizeLimitMiddleware,
+    ConcurrencyGuard,
+    PointIntelParams,
+    RateLimiter,
+    ScansLimitParams,
+    SecurityConfig,
+    SweepQueryParams,
+    VerifyImageryParams,
+    fetch_image_bytes_safe,
+    get_client_ip,
+    install_error_handlers,
+    load_security_config,
+    require_role,
+    sanitize_error_detail,
+    validate_country_code,
+    validate_domain_or_ip,
+    validate_image_bytes,
+    validate_layer_name,
+    validate_optional_coords,
+    validate_public_url,
+    validate_region,
+    validate_top_k,
+)
 from backend_data import (
     ais_configured,
+    windy_configured,
+    get_windy_webcams_cached,
+    build_geojson_feature_collection,
     clear_scans,
     cloudflare_radar_configured,
+    filter_items_by_bbox,
     get_air_quality_grid,
     get_cctv_feeds,
     get_countries,
     get_country_detail,
     get_cyclones,
     get_data_summary,
+    get_db_encryption_status,
     get_disasters,
     get_internet_outages,
+    get_latest_snapshot,
     get_live_news,
     get_maritime,
+    get_nearest_cctv_camera,
     get_weather_grid,
     list_scans,
     lookup_host_geoip,
+    purge_expired_records,
+    query_scans,
     record_scan,
     refresh_all_snapshots,
     reliefweb_configured,
     save_layer_snapshot,
+    sweep_layer_snapshots,
+    sync_cctv_cameras,
 )
 from datasets_ml import fetch_dataset_by_id, list_datasets_status
 from datasets_store import (
     get_geo_dataset_stats,
     match_ocr_to_locations,
     sync_all_geo_datasets,
+)
+from recon_utils import run_recon, sanitize_recon_target
+from flights_utils import (
+    get_aircraft_intel,
+    get_all_flights,
+    parse_flight_categories,
+    parse_flight_countries,
+    parse_flight_statuses,
+    validate_callsign,
+    validate_icao24,
 )
 from geo_utils import (
     INDIA_CENTER,
@@ -96,14 +190,18 @@ from layers import (
     get_submarine_cables,
     get_weather_at,
 )
-from ocr_utils import extract_ocr_clues, get_ocr_languages, is_ocr_available
-from predictor import LocationPredictor
+from ocr_utils import extract_ocr_clues, extract_ocr_clues_with_conf, get_ocr_languages, is_ocr_available
+from predictor import LocationPredictor, get_cuda_diagnostics
+from vlm_utils import fuse_evidence, is_vlm_available
 
 # ---------------------------------------------------------------------------
 # Configuration & Telemetry
 # ---------------------------------------------------------------------------
 
+logger = logging.getLogger("geodetector.security")
+
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_EVAL_CSV_BYTES = 2 * 1024 * 1024  # 2 MB
 RATE_LIMIT_MAX_REQUESTS = 15
 RATE_LIMIT_WINDOW_S = 60.0
 
@@ -123,6 +221,76 @@ _SYNC_STATE: Dict[str, Any] = {
     "last_error": None,
 }
 
+_INITIAL_SECURITY_CONFIG = load_security_config()
+rate_limiter = RateLimiter(max_buckets=_INITIAL_SECURITY_CONFIG.rate_limit_max_buckets)
+try:
+    _DEDUPE_MAX_REPEATS = max(1, int(os.getenv("IMAGE_DEDUPE_MAX_REPEATS", "8")))
+except ValueError:
+    _DEDUPE_MAX_REPEATS = 8
+image_dedupe_cache = ImageDedupeCache(
+    ttl_s=60.0,
+    max_repeats=_DEDUPE_MAX_REPEATS,
+)
+heavy_guard = ConcurrencyGuard(
+    max_concurrent=_INITIAL_SECURITY_CONFIG.max_concurrent_heavy,
+    execution_timeout_s=_INITIAL_SECURITY_CONFIG.heavy_timeout_s,
+    queue_timeout_s=1.0,
+)
+request_guard = ConcurrencyGuard(
+    max_concurrent=max(_INITIAL_SECURITY_CONFIG.max_concurrent_heavy * 4, 16),
+    execution_timeout_s=_INITIAL_SECURITY_CONFIG.request_timeout_s,
+    queue_timeout_s=1.0,
+)
+
+api_router = APIRouter()
+
+
+def _predict_rate_limit_dep(endpoint: str):
+    """Per-IP/per-endpoint rate limiter honoring dynamic `RATE_LIMIT_MAX_REQUESTS`."""
+
+    def _dep(request: Request) -> None:
+        client_ip = get_client_ip(request)
+        rate_limiter.check(
+            client_ip,
+            endpoint=endpoint,
+            limit=RATE_LIMIT_MAX_REQUESTS,
+            window_s=RATE_LIMIT_WINDOW_S,
+        )
+
+    return _dep
+
+
+def _validation_error_detail(exc: ValidationError) -> str:
+    """Format Pydantic validation errors safely without exposing raw internals."""
+    parts: List[str] = []
+    for err in exc.errors()[:3]:
+        loc = ".".join(str(p) for p in err.get("loc", ()))
+        msg = str(err.get("msg", "invalid value"))
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return sanitize_error_detail("; ".join(parts), "Invalid request parameters")
+
+
+_CCTV_SYNC_INTERVAL_S = 6 * 3600  # 6 hours
+
+
+def _parse_bbox_param(raw_bbox: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
+    """Parse `?bbox=minLat,minLon,maxLat,maxLon` into a validated 4-float tuple."""
+    if not raw_bbox or not raw_bbox.strip():
+        return None
+    parts = [p.strip() for p in raw_bbox.split(",")]
+    if len(parts) != 4:
+        raise HTTPException(
+            status_code=400,
+            detail="bbox must have 4 comma-separated floats: minLat,minLon,maxLat,maxLon",
+        )
+    try:
+        min_lat, min_lon, max_lat, max_lon = (float(p) for p in parts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="bbox coordinates must be numeric") from exc
+    if not (-90.0 <= min_lat <= max_lat <= 90.0) or not (-180.0 <= min_lon <= max_lon <= 180.0):
+        raise HTTPException(status_code=400, detail="bbox coordinates out of range or inverted")
+    return (min_lat, min_lon, max_lat, max_lon)
+
 
 def _bg_refresh_loop(interval_s: int) -> None:
     """Periodically refresh OSINT feeds into SQLite cache."""
@@ -135,11 +303,33 @@ def _bg_refresh_loop(interval_s: int) -> None:
                 sync_all_geo_datasets(include_india_full=False)
         except Exception:
             pass
+def _bg_refresh_loop(interval_s: int) -> None:
+    """Periodically refresh OSINT feeds into SQLite cache."""
+    if _STOP_EVENT.wait(timeout=3):
+        return
+    if os.getenv("AUTO_SYNC_GEO_DATASETS") == "1":
+        try:
+            stats = get_geo_dataset_stats()["counts"]
+            if stats.get("geonames_cities", 0) == 0:
+                sync_all_geo_datasets(include_india_full=False)
+        except Exception:
+            pass
+    last_cctv_sync = 0.0
     while not _STOP_EVENT.is_set():
         try:
             refresh_all_snapshots()
         except Exception:
             pass
+        try:
+            purge_expired_records()
+        except Exception:
+            pass
+        if time.time() - last_cctv_sync >= _CCTV_SYNC_INTERVAL_S:
+            try:
+                sync_cctv_cameras()
+                last_cctv_sync = time.time()
+            except Exception:
+                pass
         _STOP_EVENT.wait(timeout=max(60, interval_s))
 
 
@@ -163,37 +353,6 @@ async def lifespan(_app: FastAPI):
         worker.join(timeout=1.0)
 
 
-app = FastAPI(
-    title="GeoDetector API (OSIRIS Tactical Globe + GeoCLIP)",
-    version="2.0.0",
-    lifespan=lifespan,
-)
-
-# Tightened CORS (override via comma-separated ALLOWED_ORIGINS env var)
-_DEFAULT_ORIGINS = [
-    "https://git-harshcode.github.io",
-    "https://smoothnoperator.github.io",
-    "http://127.0.0.1:8000",
-    "http://localhost:8000",
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
-]
-_env_origins = os.getenv("ALLOWED_ORIGINS", "").strip()
-_allowed_origins = (
-    [o.strip() for o in _env_origins.split(",") if o.strip()]
-    if _env_origins
-    else _DEFAULT_ORIGINS
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_allowed_origins,
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
-
-
 # ---------------------------------------------------------------------------
 # Security & Helper Functions
 # ---------------------------------------------------------------------------
@@ -213,15 +372,22 @@ def _extract_client_ip(request: Request) -> str:
 
 
 def check_rate_limit(client_ip: str) -> None:
-    """In-memory per-IP sliding-window rate limit with stale-bucket pruning."""
+    """In-memory per-IP sliding-window rate limit (legacy helper kept for compatibility)."""
     now = time.time()
     cutoff = now - RATE_LIMIT_WINDOW_S
     with _METRICS_LOCK:
+        # Opportunistically prune expired buckets to avoid unbounded growth
+        if len(_RATE_BUCKETS) > 1000:
+            stale = [ip for ip, ts in _RATE_BUCKETS.items() if not ts or ts[-1] <= cutoff]
+            for ip in stale:
+                _RATE_BUCKETS.pop(ip, None)
         hits = [t for t in _RATE_BUCKETS.get(client_ip, []) if t > cutoff]
         if len(hits) >= RATE_LIMIT_MAX_REQUESTS:
+            retry_after = max(1, math.ceil((hits[0] + RATE_LIMIT_WINDOW_S) - now))
             raise HTTPException(
                 status_code=429,
                 detail=f"Rate limit exceeded ({RATE_LIMIT_MAX_REQUESTS} scans/{int(RATE_LIMIT_WINDOW_S)}s). Try again shortly.",
+                headers={"Retry-After": str(retry_after)},
             )
         hits.append(now)
         _RATE_BUCKETS[client_ip] = hits
@@ -234,42 +400,63 @@ def check_rate_limit(client_ip: str) -> None:
                 _RATE_BUCKETS.pop(ip, None)
 
 
-def validate_public_image_url(raw_url: str) -> str:
-    """Block non-HTTP(S) schemes and private/loopback/link-local hosts (SSRF guard)."""
-    cleaned = raw_url.strip()
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https"):
-        raise HTTPException(status_code=400, detail="Only http:// or https:// URLs are allowed")
-    host = parsed.hostname
-    if not host:
-        raise HTTPException(status_code=400, detail="Invalid image URL host")
-    if host.lower() in ("localhost", "0.0.0.0"):
-        raise HTTPException(status_code=400, detail="Localhost URLs are not allowed")
+_AUDIT_STATUS_EVENTS: Dict[int, str] = {
+    401: "auth_failure",
+    403: "access_denied",
+    413: "payload_too_large",
+    429: "rate_limit_hit",
+}
 
+
+def _get_request_id(request: Request) -> Optional[str]:
+    return getattr(request.state, "request_id", None) or request.headers.get("x-request-id")
+
+
+async def _enforce_turnstile(
+    request: Request,
+    form_token: Optional[str] = None,
+) -> None:
+    """Verify Cloudflare Turnstile token when `TURNSTILE_SECRET_KEY` is configured."""
+    token = (
+        request.headers.get("x-turnstile-token", "").strip()
+        or (form_token or "").strip()
+        or None
+    )
+    client_ip = get_client_ip(request)
     try:
-        addr_infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as exc:
-        raise HTTPException(status_code=400, detail=f"Could not resolve host: {host}") from exc
+        await verify_turnstile_token(token, client_ip=client_ip)
+    except HTTPException as exc:
+        log_security_event(
+            "bot_check_failed",
+            request_id=_get_request_id(request),
+            client_ip=client_ip,
+            endpoint=request.url.path,
+            method=request.method,
+            status_code=exc.status_code,
+            outcome="blocked",
+            reason=sanitize_error_detail(exc.detail, "Bot verification failed"),
+        )
+        raise
 
-    for info in addr_infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="URLs pointing to private or local IP addresses are blocked",
-            )
-    return cleaned
+
+def validate_public_image_url(raw_url: str) -> str:
+    """Block non-HTTP(S) schemes, credentials, internal hosts, and forbidden IPs (SSRF guard)."""
+    try:
+        cleaned, _ips = validate_public_url(raw_url)
+        return cleaned
+    except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Invalid or forbidden image URL")
+        log_security_event(
+            "ssrf_blocked",
+            endpoint="validate_public_image_url",
+            status_code=400,
+            outcome="blocked",
+            reason=reason,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=reason,
+        ) from exc
 
 
 def validate_image_file(image_path: Path) -> None:
@@ -286,9 +473,10 @@ def validate_image_file(image_path: Path) -> None:
 
 
 def get_predictor(region: str) -> LocationPredictor:
-    region = region.lower().strip()
-    if region not in ("india", "world"):
-        raise HTTPException(status_code=400, detail="region must be 'india' or 'world'")
+    try:
+        region = validate_region(region)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if region not in _PREDICTORS:
         _PREDICTORS[region] = LocationPredictor(region=region)
     return _PREDICTORS[region]
@@ -306,17 +494,18 @@ def _accuracy_tier(error_km: float) -> str:
     return "Region / Beyond"
 
 
-def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
-    """Resolve (lat, lon) to a human-readable place name via OpenStreetMap Nominatim."""
+def _reverse_geocode_full(lat: float, lon: float) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Resolve (lat, lon) to (place_name, country_name, iso2_code) via Nominatim."""
     try:
         query = urllib.parse.urlencode(
             {"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "format": "json", "zoom": 10}
         )
+        url = f"https://nominatim.openstreetmap.org/reverse?{query}"
         req = urllib.request.Request(
-            f"https://nominatim.openstreetmap.org/reverse?{query}",
+            url,
             headers={"User-Agent": "LocationDetectorHUD/2.0"},
         )
-        with urllib.request.urlopen(req, timeout=4, context=get_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=4, context=get_ssl_context()) as resp:  # nosec B310 — hardcoded https:// Nominatim endpoint
             data = json.loads(resp.read().decode("utf-8"))
         addr = data.get("address", {})
         parts = [
@@ -328,9 +517,17 @@ def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
             addr.get("country"),
         ]
         label = ", ".join(p for p in parts if p)
-        return label or data.get("display_name")
+        country_name = str(addr.get("country") or "").strip() or None
+        country_code = str(addr.get("country_code") or "").strip().upper() or None
+        return (label or data.get("display_name")), country_name, country_code
     except Exception:
-        return None
+        return None, None, None
+
+
+def _reverse_geocode(lat: float, lon: float) -> Optional[str]:
+    """Resolve (lat, lon) to a human-readable place name via OpenStreetMap Nominatim."""
+    label, _, _ = _reverse_geocode_full(lat, lon)
+    return label
 
 
 def _format_focal(raw_val: Any) -> Optional[str]:
@@ -461,7 +658,10 @@ def _apply_ocr_rerank(
 # ---------------------------------------------------------------------------
 
 
-@app.get("/api/health")
+@api_router.get(
+    "/api/health",
+    dependencies=[Depends(rate_limiter.limit_dependency("default"))],
+)
 def health():
     cuda_ok = False
     gpu_name = None
@@ -488,13 +688,19 @@ def health():
     return {
         "status": "ok",
         "version": "2.1.0",
+        "env": load_security_config().env,
+        "db_encryption": get_db_encryption_status(),
+        "bot_protection": get_bot_protection_status(),
         "device": "cuda" if cuda_ok else "cpu",
         "gpu_name": gpu_name,
         "vram_gb": vram_gb,
         "cuda_version": cuda_ver,
+        "cuda_diagnostic": get_cuda_diagnostics(),
         "ocr_available": is_ocr_available(),
         "ocr_languages": get_ocr_languages(),
+        "vlm_available": is_vlm_available(),
         "ais_configured": ais_configured(),
+        "windy_configured": windy_configured(),
         "firms_configured": bool(os.getenv("FIRMS_MAP_KEY", "").strip()),
         "reliefweb_configured": reliefweb_configured(),
         "cloudflare_radar_configured": cloudflare_radar_configured(),
@@ -512,19 +718,37 @@ def health():
     }
 
 
-@app.get("/api/radar/frames")
+@api_router.get(
+    "/api/radar/frames",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def radar_frames():
     """Return past-2h RainViewer radar frames (Universal Blue scheme 2, max zoom 7, no nowcast)."""
     return get_rainviewer_frames()
 
 
-@app.get("/api/gibs/layers")
+@api_router.get(
+    "/api/gibs/layers",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def gibs_layers():
     """Return NASA GIBS WMTS daily satellite reflectance catalog & attribution."""
     return get_gibs_catalog()
 
 
-@app.get("/api/weather/metar")
+@api_router.get(
+    "/api/weather/metar",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def weather_metar(
     ids: Optional[str] = None,
     lat: Optional[float] = None,
@@ -537,12 +761,19 @@ def weather_metar(
     return {"layer": "metar", "count": len(items), "items": items, **get_layer_meta("metar")}
 
 
-@app.get("/api/layers/{layer_name}")
+@api_router.get(
+    "/api/layers/{layer_name}",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def get_layer(
     layer_name: str,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     radius_km: Optional[float] = None,
+    bbox: Optional[str] = None,
     lamin: Optional[float] = None,
     lomin: Optional[float] = None,
     lamax: Optional[float] = None,
@@ -551,24 +782,48 @@ def get_layer(
     query: Optional[str] = None,
     min_count: int = 1,
 ):
-    name = layer_name.lower().strip()
+    try:
+        name = validate_layer_name(layer_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=sanitize_error_detail(exc, "Unknown layer")) from exc
+
+    parsed_bbox = _parse_bbox_param(bbox)
+    if parsed_bbox is None and None not in (lamin, lomin, lamax, lomax):
+        parsed_bbox = (float(lamin), float(lomin), float(lamax), float(lomax))
+
     if name == "flights":
-        bbox = (
-            (lamin, lomin, lamax, lomax)
-            if None not in (lamin, lomin, lamax, lomax)
-            else None
-        )
-        items = get_flights(bbox=bbox)
-        meta = get_layer_meta(name)
-        if not meta.get("cached"):
-            save_layer_snapshot(name, items)
-        return {"layer": name, "count": len(items), "items": items, **meta}
+        res = get_all_flights(bbox=parsed_bbox)
+        items = res["items"]
+        if not items and parsed_bbox is not None:
+            cached = get_latest_snapshot("flights")
+            items = filter_items_by_bbox(cached, parsed_bbox, cap=1000)
+        elif parsed_bbox is None and len(items) >= 1000:
+            save_layer_snapshot("flights", items)
+        payload = {
+            "layer": name,
+            "count": len(items),
+            "items": items,
+            "total_global": res["total_global"],
+            "updated_at": res.get("updated_at"),
+            "refresh_ttl_s": res.get("refresh_ttl_s", 30),
+            "counts": res["counts"],
+            "status_counts": res.get("status_counts", {}),
+            "countries_active": res.get("countries_active", 0),
+            "countries": res.get("countries", []),
+            "sources": res["sources"],
+        }
+        if parsed_bbox is not None:
+            payload["bbox"] = list(parsed_bbox)
+        return payload
 
     if name == "news":
         items = get_gdelt_incidents(theme=theme or "all", query=query, min_count=min_count)
         meta = get_layer_meta(name)
         if not meta.get("cached"):
             save_layer_snapshot(name, items)
+        if parsed_bbox is not None:
+            items = filter_items_by_bbox(items, parsed_bbox, cap=250)
+            return {"layer": name, "count": len(items), "items": items, "bbox": list(parsed_bbox), "cap": 250, **meta}
         return {"layer": name, "count": len(items), "items": items, **meta}
 
     if name == "metar":
@@ -583,7 +838,10 @@ def get_layer(
         meta = get_layer_meta(name)
         if lat is None and lon is None and not meta.get("cached"):
             save_layer_snapshot(name, items)
-        return {"layer": name, "count": len(items), "items": items, **meta}
+        if parsed_bbox is not None:
+            items = filter_items_by_bbox(items, parsed_bbox, cap=250)
+            return {"layer": name, "count": len(items), "items": items, "bbox": list(parsed_bbox), "cap": 250, "windy_configured": windy_configured(), **meta}
+        return {"layer": name, "count": len(items), "items": items, "windy_configured": windy_configured(), **meta}
 
     handlers = {
         "earthquakes": get_earthquakes,
@@ -608,28 +866,50 @@ def get_layer(
         "countries": get_countries,
     }
     if name in handlers:
-        items = handlers[name]()
+        raw_items = handlers[name]()
         meta = get_layer_meta(name)
         if not meta.get("cached"):
-            save_layer_snapshot(name, items)
+            save_layer_snapshot(name, raw_items)
+        if parsed_bbox is not None and name not in ("cables",):
+            items = filter_items_by_bbox(raw_items, parsed_bbox, cap=250)
+        else:
+            items = raw_items
         payload = {"layer": name, "count": len(items), "items": items, **meta}
+        if parsed_bbox is not None:
+            payload["bbox"] = list(parsed_bbox)
+            payload["cap"] = 250
         if name == "maritime":
             payload["ais_configured"] = ais_configured()
         return payload
+
     if name == "landmarks":
         if lat is None or lon is None:
             raise HTTPException(status_code=400, detail="lat and lon required for landmarks")
-        items = get_nearby_landmarks(lat, lon)
+        try:
+            coords = PointIntelParams(lat=lat, lon=lon)
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+        items = get_nearby_landmarks(coords.lat, coords.lon)
         return {"layer": name, "count": len(items), "items": items}
     if name == "street_imagery":
         if lat is None or lon is None:
             raise HTTPException(status_code=400, detail="lat and lon required for street_imagery")
-        items = get_street_imagery_near(lat, lon)
+        try:
+            coords = PointIntelParams(lat=lat, lon=lon)
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+        items = get_street_imagery_near(coords.lat, coords.lon)
         return {"layer": name, "count": len(items), "items": items}
-    raise HTTPException(status_code=404, detail=f"Unknown layer '{layer_name}'")
+    raise HTTPException(status_code=404, detail="Unknown layer")
 
 
-@app.get("/api/datasets/catalog")
+@api_router.get(
+    "/api/datasets/catalog",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def datasets_catalog():
     """Return available geospatial/ML datasets and current local cache counts."""
     return list_datasets_status()
@@ -656,7 +936,13 @@ def _run_geo_sync_job(include_india_full: bool) -> Dict[str, Any]:
             _SYNC_STATE["running"] = False
 
 
-@app.post("/api/datasets/sync")
+@api_router.post(
+    "/api/datasets/sync",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/data/refresh")),
+        Depends(require_role("admin")),
+    ],
+)
 def datasets_sync(include_india_full: bool = False, background: bool = False):
     """Download & index GeoNames, OurAirports, UN/LOCODE, Power Plants & India PIN/RTO/Rail into SQLite."""
     if background:
@@ -673,7 +959,13 @@ def datasets_sync(include_india_full: bool = False, background: bool = False):
     return {"status": "ok", "counts": counts, "geo_stats": get_geo_dataset_stats()}
 
 
-@app.get("/api/datasets/sync/status")
+@api_router.get(
+    "/api/datasets/sync/status",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def datasets_sync_status():
     """Return status of background or recent geospatial dataset sync job."""
     with _SYNC_LOCK:
@@ -681,7 +973,13 @@ def datasets_sync_status():
     return {**state, "geo_stats": get_geo_dataset_stats()}
 
 
-@app.post("/api/datasets/fetch")
+@api_router.post(
+    "/api/datasets/fetch",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/data/refresh")),
+        Depends(require_role("admin")),
+    ],
+)
 def datasets_fetch(
     dataset_id: str = Form(...),
     limit: int = Form(25),
@@ -701,34 +999,336 @@ def datasets_fetch(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/data/summary")
+@api_router.get(
+    "/api/flights",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def api_flights(
+    bbox: Optional[str] = None,
+    categories: Optional[str] = None,
+    country: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: Optional[int] = None,
+):
+    """Return ALL live global aircraft across OpenSky + ADS-B.lol + ADS-B.fi.
+
+    Supports filtering by `?categories=`, `?country=` (ISO2 or country name),
+    `?status=` (`emergency,takeoff,climbing,cruising,descending,approach,holding,taxi,ground`),
+    `?bbox=minLat,minLon,maxLat,maxLon`, and optional `?limit=`.
+    """
+    parsed_bbox = _parse_bbox_param(bbox)
+    try:
+        parsed_cats = parse_flight_categories(categories)
+        parsed_countries = parse_flight_countries(country)
+        parsed_statuses = parse_flight_statuses(status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if limit is not None and (limit < 1 or limit > 30000):
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 30000")
+    res = get_all_flights(
+        bbox=parsed_bbox,
+        categories=parsed_cats,
+        countries=parsed_countries,
+        statuses=parsed_statuses,
+        limit=limit,
+    )
+    return {
+        "layer": "flights",
+        "count": res["count"],
+        "total_global": res["total_global"],
+        "updated_at": res.get("updated_at"),
+        "refresh_ttl_s": res.get("refresh_ttl_s", 30),
+        "counts": res["counts"],
+        "status_counts": res.get("status_counts", {}),
+        "countries_active": res.get("countries_active", 0),
+        "countries": res.get("countries", []),
+        "sources": res["sources"],
+        "items": res["items"],
+    }
+
+
+@api_router.get(
+    "/api/aircraft",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def api_aircraft_intel(icao24: str, callsign: Optional[str] = None):
+    """Enrich a single aircraft by ICAO24 hex with airframe, operator, route & live ADS-B data."""
+    try:
+        safe_hex = validate_icao24(icao24)
+        safe_cs = validate_callsign(callsign)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return get_aircraft_intel(safe_hex, callsign=safe_cs)
+
+
+@api_router.get(
+    "/api/layers/cctv/windy",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def layer_cctv_windy(countries: Optional[str] = None, limit: Optional[int] = None):
+    """Return fresh cached Windy Webcams API v3 feeds (8-min TTL for tokenized URLs)."""
+    if not windy_configured():
+        return {
+            "layer": "cctv-windy",
+            "configured": False,
+            "count": 0,
+            "cache_ttl_s": 480,
+            "items": [],
+        }
+    try:
+        items = get_windy_webcams_cached(countries=countries, max_cameras=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "layer": "cctv-windy",
+        "configured": True,
+        "count": len(items),
+        "cache_ttl_s": 480,
+        "items": items,
+    }
+
+
+_ADSB_CACHE: Dict[str, Tuple[float, dict]] = {}
+_ADSB_TTL_S = 20.0
+
+
+@api_router.get(
+    "/api/tactical/aircraft",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
+def tactical_aircraft(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    radius_nm: int = 250,
+):
+    """Server-side proxy for adsb.lol military/unfiltered aircraft (adds CORS for browser)."""
+    import json
+    import time
+    import urllib.request
+
+    if lat is not None and lon is not None:
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise HTTPException(status_code=400, detail="lat/lon out of range")
+        r_nm = max(25, min(250, int(radius_nm)))
+        cache_key = f"pt:{lat:.1f}:{lon:.1f}:{r_nm}"
+        target_url = f"https://api.adsb.lol/v2/point/{lat:.3f}/{lon:.3f}/{r_nm}"
+        mode = "point"
+    else:
+        cache_key = "mil"
+        target_url = "https://api.adsb.lol/v2/mil"
+        mode = "mil"
+
+    now = time.time()
+    cached = _ADSB_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _ADSB_TTL_S:
+        return cached[1]
+
+    if not target_url.startswith("https://api.adsb.lol/"):
+        raise HTTPException(status_code=400, detail="Disallowed upstream URL")
+
+    try:
+        req = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": "GeoDetector/2.0"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:  # nosec B310
+            raw = json.loads(resp.read().decode("utf-8", "ignore"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=sanitize_error_detail(exc, "adsb.lol upstream unavailable"),
+        ) from exc
+
+    items = []
+    for ac in (raw.get("ac") or [])[:300]:
+        a_lat = ac.get("lat")
+        a_lon = ac.get("lon")
+        if a_lat is None or a_lon is None:
+            continue
+        db_flags = ac.get("dbFlags") or 0
+        alt_raw = ac.get("alt_baro")
+        alt_ft = int(alt_raw) if isinstance(alt_raw, (int, float)) else None
+        gs_raw = ac.get("gs")
+        gs_kt = round(float(gs_raw)) if isinstance(gs_raw, (int, float)) else None
+        trk_raw = ac.get("track")
+        trk_deg = round(float(trk_raw)) if isinstance(trk_raw, (int, float)) else None
+        items.append(
+            {
+                "hex": str(ac.get("hex") or "").upper()[:12],
+                "callsign": str(ac.get("flight") or "").strip()[:16],
+                "reg": str(ac.get("r") or "").strip()[:16],
+                "type": str(ac.get("t") or "").strip()[:12],
+                "isMil": bool(mode == "mil" or (isinstance(db_flags, int) and (db_flags & 1))),
+                "lat": float(a_lat),
+                "lon": float(a_lon),
+                "altFt": alt_ft,
+                "gsKt": gs_kt,
+                "trackDeg": trk_deg,
+            }
+        )
+
+    payload = {
+        "source": "adsb.lol",
+        "mode": mode,
+        "count": len(items),
+        "cache_ttl_s": int(_ADSB_TTL_S),
+        "items": items,
+    }
+    _ADSB_CACHE[cache_key] = (now, payload)
+    return payload
+
+
+@api_router.post(
+    "/api/assistant",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/assistant")),
+        Depends(require_role("viewer")),
+    ],
+)
+async def map_assistant(request: Request, body: AssistantRequest):
+    """Natural-language map command endpoint (OSIRIS OI Assist style)."""
+    await _enforce_turnstile(request)
+    result = await heavy_guard.run_bounded(
+        run_map_assistant,
+        body.query,
+        timeout_s=_INITIAL_SECURITY_CONFIG.request_timeout_s,
+    )
+    matched_scans: List[dict] = []
+    for act in result.get("actions") or []:
+        if act.get("type") == "query_scans":
+            matched_scans = query_scans(
+                country=act.get("country"),
+                max_error_km=act.get("max_error_km"),
+            )
+            break
+    result["scans"] = matched_scans
+    return result
+
+
+@api_router.get(
+    "/api/sweep",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/sweep")),
+        Depends(require_role("viewer")),
+    ],
+)
+def geofence_sweep(
+    lat: float,
+    lon: float,
+    radius_km: float = 50.0,
+    format: str = "json",
+    layers: Optional[str] = None,
+):
+    """Sweep latest SQLite layer snapshots within `radius_km` of `(lat, lon)`.
+
+    Pass `format=geojson` for an RFC 7946 FeatureCollection export.
+    """
+    try:
+        params = SweepQueryParams(
+            lat=lat,
+            lon=lon,
+            radius_km=radius_km,
+            format=format,
+            layers=layers,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+
+    hits = sweep_layer_snapshots(
+        params.lat,
+        params.lon,
+        radius_km=params.radius_km,
+        layers=params.layer_list,
+    )
+    if params.format == "geojson":
+        return build_geojson_feature_collection(hits, params.lat, params.lon, params.radius_km)
+
+    counts_by_layer: Dict[str, int] = {}
+    for h in hits:
+        counts_by_layer[h["layer"]] = counts_by_layer.get(h["layer"], 0) + 1
+    return {
+        "center": {"lat": round(params.lat, 6), "lon": round(params.lon, 6)},
+        "radius_km": params.radius_km,
+        "count": len(hits),
+        "counts_by_layer": counts_by_layer,
+        "items": hits,
+    }
+
+
+@api_router.get(
+    "/api/data/summary",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def data_summary():
     """Return SQLite database stats, total saved scans, and latest OSINT feed snapshots."""
     return get_data_summary()
 
 
-@app.post("/api/data/refresh")
+@api_router.post(
+    "/api/data/refresh",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/data/refresh")),
+        Depends(require_role("admin")),
+    ],
+)
 def data_refresh():
     """Refresh all live OSINT feeds and persist latest snapshot counts to SQLite."""
     counts = refresh_all_snapshots()
     return {"status": "ok", "counts": counts, "summary": get_data_summary()}
 
 
-@app.get("/api/scans")
+@api_router.get(
+    "/api/scans",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def get_scans(limit: int = 50):
     """Return persistent geolocation scan history from SQLite."""
-    items = list_scans(limit=limit)
+    try:
+        params = ScansLimitParams(limit=limit)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+    items = list_scans(limit=params.limit)
     return {"count": len(items), "items": items}
 
 
-@app.delete("/api/scans")
+@api_router.delete(
+    "/api/scans",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/scans:delete")),
+        Depends(require_role("admin")),
+    ],
+)
 def delete_scans():
     """Clear all saved scan history from SQLite."""
     deleted = clear_scans()
     return {"status": "ok", "deleted": deleted}
 
 
-@app.get("/api/osint/geoip")
+@api_router.get(
+    "/api/osint/geoip",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def osint_geoip(target: str):
     """Resolve a public domain, URL, or IP address to GeoIP & ASN metadata (SSRF-guarded)."""
     try:
@@ -739,7 +1339,13 @@ def osint_geoip(target: str):
         raise HTTPException(status_code=502, detail=f"GeoIP lookup failed: {exc}") from exc
 
 
-@app.get("/api/osint/solar")
+@api_router.get(
+    "/api/osint/solar",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def osint_solar(lat: float, lon: float, datetime: Optional[str] = None):
     """Compute solar elevation, azimuth, shadow direction, and daylight phase at (lat, lon)."""
     return {
@@ -749,38 +1355,143 @@ def osint_solar(lat: float, lon: float, datetime: Optional[str] = None):
     }
 
 
-@app.get("/api/point-intel")
-def point_intel(lat: float, lon: float):
-    """Return timezone, solar geometry, weather, AQI, landmarks, street imagery & place name concurrently."""
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        f_cap = pool.submit(get_nearest_capital, lat, lon)
-        f_weather = pool.submit(get_weather_at, lat, lon)
-        f_aq = pool.submit(get_air_quality_at, lat, lon)
-        f_landmarks = pool.submit(get_nearby_landmarks, lat, lon)
-        f_street = pool.submit(get_street_imagery_near, lat, lon)
-        f_place = pool.submit(_reverse_geocode, lat, lon)
-        f_solar = pool.submit(evaluate_solar_consistency, lat, lon, None)
+@api_router.post(
+    "/api/admin/purge",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/data/refresh")),
+        Depends(require_role("admin")),
+    ],
+)
+def admin_purge():
+    """Purge expired scans, layer snapshots, and stale non-curated CCTV entries."""
+    counts = purge_expired_records()
+    return {"status": "ok", "purged": counts}
 
+
+@api_router.get(
+    "/api/point-intel",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/point-intel")),
+        Depends(require_role("viewer")),
+    ],
+)
+def point_intel(lat: float, lon: float):
+    """Return weather, AQI, solar geometry, nearest capital, landmarks, street imagery & closest CCTV."""
+    try:
+        params = PointIntelParams(lat=lat, lon=lon)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        f_weather = pool.submit(get_weather_at, params.lat, params.lon)
+        f_aq = pool.submit(get_air_quality_at, params.lat, params.lon)
+        f_place_full = pool.submit(_reverse_geocode_full, params.lat, params.lon)
+        f_landmarks = pool.submit(get_nearby_landmarks, params.lat, params.lon)
+        f_street = pool.submit(get_street_imagery_near, params.lat, params.lon)
+        f_solar = pool.submit(evaluate_solar_consistency, params.lat, params.lon, None)
+        f_cctv = pool.submit(get_nearest_cctv_camera, params.lat, params.lon, 100.0)
+
+        weather = f_weather.result()
+        place_name, country_name, country_code = f_place_full.result()
+        utc_off = weather.get("utc_offset_seconds") if isinstance(weather, dict) else None
+        capital = get_nearest_capital(
+            params.lat,
+            params.lon,
+            country_name=country_name,
+            utc_offset_seconds=utc_off,
+        )
+        if country_code:
+            try:
+                cd = get_country_detail(country_code, include_indicators=False)
+                if cd and cd.get("capital"):
+                    if str(capital.get("nearest_capital") or "").lower() != str(cd["capital"]).lower():
+                        capital["nearest_capital"] = cd["capital"]
+                        capital["country"] = cd.get("name") or capital["country"]
+                        capital["distance_km"] = round(
+                            haversine_km(params.lat, params.lon, float(cd["lat"]), float(cd["lon"])),
+                            1,
+                        )
+            except Exception:
+                pass
         return {
-            "lat": round(lat, 5),
-            "lon": round(lon, 5),
-            "dms": format_dms(lat, lon),
-            "capital": f_cap.result(),
-            "weather": f_weather.result(),
+            "lat": round(params.lat, 5),
+            "lon": round(params.lon, 5),
+            "dms": format_dms(params.lat, params.lon),
+            "capital": capital,
+            "weather": weather,
             "air_quality": f_aq.result(),
             "solar": f_solar.result(),
             "nearby_landmarks": (f_landmarks.result() or [])[:6],
             "street_imagery": (f_street.result() or [])[:3],
-            "place_name": f_place.result(),
+            "place_name": place_name,
+            "nearest_cctv": f_cctv.result(),
         }
 
 
-@app.get("/api/country/{code}")
+@api_router.get(
+    "/api/recon",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/recon")),
+        Depends(require_role("viewer")),
+    ],
+)
+async def cyber_recon(request: Request, target: str):
+    """Cyber-OSINT reconnaissance endpoint (DNS, WHOIS, IP/ASN geolocation, URLhaus).
+
+    Strictly rejects private, loopback, link-local, and reserved IP addresses (SSRF guard).
+    """
+    await _enforce_turnstile(request)
+    try:
+        cleaned_target = validate_domain_or_ip(target)
+        sanitize_recon_target(cleaned_target)
+    except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Invalid recon target")
+        log_security_event(
+            "ssrf_blocked",
+            request_id=_get_request_id(request),
+            client_ip=get_client_ip(request),
+            endpoint=request.url.path,
+            method=request.method,
+            status_code=400,
+            outcome="blocked",
+            reason=reason,
+        )
+        raise HTTPException(status_code=400, detail=reason) from exc
+    log_security_event(
+        "recon_request",
+        request_id=_get_request_id(request),
+        client_ip=get_client_ip(request),
+        endpoint=request.url.path,
+        method=request.method,
+        status_code=200,
+        outcome="allowed",
+        details={"target": cleaned_target},
+    )
+    return await heavy_guard.run_bounded(
+        run_recon,
+        cleaned_target,
+        timeout_s=_INITIAL_SECURITY_CONFIG.request_timeout_s,
+    )
+
+
+@api_router.get(
+    "/api/country/{code}",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("default")),
+        Depends(require_role("viewer")),
+    ],
+)
 def country_intel(code: str):
     """Return full profile, World Bank indicators, live weather, and cross-filtered live activity for one country."""
-    detail = get_country_detail(code, include_indicators=True)
+    try:
+        safe_code = validate_country_code(code)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail=sanitize_error_detail(exc, "Invalid country code")
+        ) from exc
+    detail = get_country_detail(safe_code, include_indicators=True)
     if detail is None:
-        raise HTTPException(status_code=404, detail=f"Country '{code}' not found")
+        raise HTTPException(status_code=404, detail="Country not found")
 
     clat, clon = float(detail["lat"]), float(detail["lon"])
     cname = detail["name"].lower()
@@ -845,17 +1556,119 @@ def country_intel(code: str):
 
 
 # ---------------------------------------------------------------------------
+# Visual Verification (Mapillary Street-Level + Esri Zoom-17 Satellite Crop)
+# ---------------------------------------------------------------------------
+
+
+def _latlon_to_tile(lat: float, lon: float, zoom: int = 17) -> Tuple[int, int]:
+    """Convert WGS84 (lat, lon) to Web Mercator XYZ tile indices (x, y)."""
+    lat_clamped = max(-85.05112878, min(85.05112878, float(lat)))
+    lon_clamped = max(-180.0, min(180.0, float(lon)))
+    n = 1 << int(zoom)
+    x = int((lon_clamped + 180.0) / 360.0 * n)
+    lat_rad = math.radians(lat_clamped)
+    y = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    x = max(0, min(n - 1, x))
+    y = max(0, min(n - 1, y))
+    return x, y
+
+
+def _build_bbox_around(lat: float, lon: float, radius_m: float = 250.0) -> Tuple[float, float, float, float]:
+    """Return (min_lon, min_lat, max_lon, max_lat) bbox covering `radius_m` meters around (lat, lon)."""
+    dlat = radius_m / 111_320.0
+    cos_lat = max(0.1, math.cos(math.radians(lat)))
+    dlon = radius_m / (111_320.0 * cos_lat)
+    return (
+        round(max(-180.0, lon - dlon), 6),
+        round(max(-90.0, lat - dlat), 6),
+        round(min(180.0, lon + dlon), 6),
+        round(min(90.0, lat + dlat), 6),
+    )
+
+
+@api_router.get(
+    "/api/verify-imagery",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/verify-imagery")),
+        Depends(require_role("viewer")),
+    ],
+)
+async def verify_imagery(lat: float, lon: float, radius_m: float = 250.0):
+    """Return Esri zoom-17 satellite tile crop and nearby Mapillary street-level imagery."""
+    try:
+        params = VerifyImageryParams(lat=lat, lon=lon, radius_m=radius_m)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=_validation_error_detail(exc)) from exc
+    lat = params.lat
+    lon = params.lon
+    safe_radius = params.radius_m
+    zoom = 17
+    tx, ty = _latlon_to_tile(lat, lon, zoom=zoom)
+    esri_url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
+
+    min_lon, min_lat, max_lon, max_lat = _build_bbox_around(lat, lon, radius_m=safe_radius)
+    bbox_str = f"{min_lon},{min_lat},{max_lon},{max_lat}"
+    token = os.getenv("MAPILLARY_TOKEN", "").strip()
+    mapillary_images: List[dict] = []
+    mapillary_error: Optional[str] = None
+
+    if token:
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.get(
+                    "https://graph.mapillary.com/images",
+                    params={
+                        "access_token": token,
+                        "fields": "id,thumb_1024_url,captured_at,compass_angle,geometry",
+                        "bbox": bbox_str,
+                        "limit": 6,
+                    },
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+            for item in payload.get("data") or []:
+                if not item.get("thumb_1024_url"):
+                    continue
+                coords = (item.get("geometry") or {}).get("coordinates") or []
+                mapillary_images.append(
+                    {
+                        "id": str(item.get("id")),
+                        "thumb_1024_url": item.get("thumb_1024_url"),
+                        "captured_at": item.get("captured_at"),
+                        "compass_angle": item.get("compass_angle"),
+                        "lon": coords[0] if len(coords) >= 2 else None,
+                        "lat": coords[1] if len(coords) >= 2 else None,
+                    }
+                )
+        except Exception as exc:
+            logger.warning("Mapillary lookup failed: %s", type(exc).__name__)
+            mapillary_error = sanitize_error_detail(exc, "Street-level imagery lookup failed")
+
+    return {
+        "lat": round(lat, 6),
+        "lon": round(lon, 6),
+        "radius_m": safe_radius,
+        "bbox": bbox_str,
+        "esri_tile": {
+            "z": zoom,
+            "x": tx,
+            "y": ty,
+            "url": esri_url,
+        },
+        "mapillary_configured": bool(token),
+        "mapillary_images": mapillary_images,
+        "mapillary_error": mapillary_error,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Prediction & Batch Evaluation Endpoints
 # ---------------------------------------------------------------------------
 
 
-def _fetch_remote_image_bytes(safe_url: str) -> bytes:
-    req = urllib.request.Request(
-        safe_url,
-        headers={"User-Agent": "LocationDetectorHUD/2.0"},
-    )
-    with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
-        return resp.read(MAX_UPLOAD_BYTES + 1)
+def _sse_frame(event_name: str, payload: dict) -> str:
+    """Format a Server-Sent Events (SSE) frame."""
+    return f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
 
 
 def _enrich_prediction_context(
@@ -877,7 +1690,207 @@ def _enrich_prediction_context(
         return place_names, f_landmarks.result(), f_street.result(), f_solar.result()
 
 
-@app.post("/api/predict")
+async def _prepare_uploaded_image(
+    file: Optional[UploadFile],
+    image_url: Optional[str],
+    *,
+    strip_exif: Optional[bool] = None,
+    client_ip: Optional[str] = None,
+    request_id: Optional[str] = None,
+    endpoint: Optional[str] = None,
+    method: Optional[str] = None,
+) -> Tuple[Path, str, dict]:
+    """Read/download, scan, sanitize/re-encode, dedupe-check, and sandbox an image."""
+    def _audit_reject(status_code: int, reason: str) -> None:
+        log_security_event(
+            "upload_rejected",
+            request_id=request_id,
+            client_ip=client_ip,
+            endpoint=endpoint,
+            method=method,
+            status_code=status_code,
+            outcome="blocked",
+            reason=reason,
+        )
+
+    if file is None and not image_url:
+        raise HTTPException(status_code=400, detail="Provide an image file or image_url")
+
+    if file is not None:
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        if not content:
+            _audit_reject(400, "Uploaded file is empty")
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        if len(content) > MAX_UPLOAD_BYTES:
+            _audit_reject(413, "Image exceeds 10 MB upload limit")
+            raise HTTPException(
+                status_code=413, detail="Image exceeds 10 MB upload limit"
+            )
+        raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
+        ct_to_check = None if (not raw_ct or raw_ct == "application/octet-stream") else raw_ct
+        try:
+            validate_image_bytes(content, content_type=ct_to_check)
+        except ValueError as exc:
+            reason = sanitize_error_detail(
+                exc, "Uploaded file must be a valid JPEG, PNG, or WEBP image"
+            )
+            _audit_reject(400, reason)
+            raise HTTPException(
+                status_code=400,
+                detail=reason,
+            ) from exc
+        source_name = file.filename or "upload"
+    else:
+        if not image_url:
+            raise HTTPException(status_code=400, detail="Provide an image file or image_url")
+        content, _detected_fmt, _final_url = await request_guard.run_bounded(
+            fetch_image_bytes_safe,
+            image_url,
+            max_bytes=MAX_UPLOAD_BYTES,
+            max_redirects=5,
+            timeout_s=10.0,
+        )
+        source_name = image_url
+
+    try:
+        await request_guard.run_bounded(scan_bytes_for_malware, content)
+    except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Image rejected by security scan")
+        _audit_reject(400, reason)
+        raise HTTPException(status_code=400, detail=reason) from exc
+
+    scrub_exif = should_scrub_exif(strip_exif)
+    try:
+        sanitized = await request_guard.run_bounded(
+            sanitize_and_reencode_image,
+            content,
+            scrub_exif=scrub_exif,
+        )
+    except ValueError as exc:
+        reason = sanitize_error_detail(exc, "Uploaded image failed safety validation")
+        _audit_reject(400, reason)
+        raise HTTPException(status_code=400, detail=reason) from exc
+
+    if client_ip:
+        ahash = await request_guard.run_bounded(compute_ahash, sanitized["bytes"])
+        image_dedupe_cache.check_and_record(
+            client_ip,
+            sanitized["sha256"],
+            ahash=ahash,
+        )
+
+    tmp_path = sandboxed_temp_path(suffix=sanitized["suffix"])
+    tmp_path.write_bytes(sanitized["bytes"])
+
+    try:
+        validate_image_file(tmp_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        _audit_reject(400, "Uploaded file is not a valid image")
+        raise
+
+    return tmp_path, source_name, sanitized
+
+
+def _finalize_prediction_payload(
+    *,
+    source_name: str,
+    region: str,
+    device_name: str,
+    elapsed_ms: float,
+    predictions: List[dict],
+    top_place: Optional[str],
+    landmarks: List[dict],
+    street_imagery: Optional[List[dict]] = None,
+    solar_context: Optional[dict] = None,
+    exif_gps: Optional[Tuple[float, float]],
+    exif_info: Dict[str, Any],
+    ocr_text: List[str],
+    ocr_matches: Optional[List[dict]] = None,
+    reranked_by_ocr: bool = False,
+    reasoning: Optional[dict],
+    true_lat: Optional[float],
+    true_lon: Optional[float],
+    exif_scrubbed: bool = False,
+    privacy_warning: Optional[str] = None,
+    image_sha256: Optional[str] = None,
+) -> dict:
+    """Compute distance error, persist scan to SQLite, and build unified API response."""
+    effective_exif_gps = None if exif_scrubbed else exif_gps
+    actual: Optional[dict] = None
+    if true_lat is not None and true_lon is not None:
+        actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
+    elif effective_exif_gps is not None:
+        actual = {"lat": effective_exif_gps[0], "lon": effective_exif_gps[1], "source": "exif"}
+
+    error_km: Optional[float] = None
+    tier: Optional[str] = None
+    if actual is not None and predictions:
+        error_km = round(
+            haversine_km(
+                predictions[0]["lat"],
+                predictions[0]["lon"],
+                actual["lat"],
+                actual["lon"],
+            ),
+            2,
+        )
+        tier = _accuracy_tier(error_km)
+
+    stored_exif_info = (
+        {"resolution": exif_info.get("resolution"), "camera": None, "datetime": None}
+        if exif_scrubbed
+        else exif_info
+    )
+    scan_id = record_scan(
+        source_name=source_name,
+        region=region.lower(),
+        device=device_name,
+        place_name=top_place,
+        predictions=predictions,
+        error_km=error_km,
+        accuracy_tier=tier,
+        exif_info=stored_exif_info,
+        reasoning=reasoning,
+    )
+
+    return {
+        "scan_id": scan_id,
+        "region": region.lower(),
+        "device": device_name,
+        "inference_ms": round(elapsed_ms, 1),
+        "place_name": top_place,
+        "nearby_landmarks": landmarks,
+        "street_imagery": street_imagery or [],
+        "solar_context": solar_context,
+        "predictions": predictions,
+        "exif_gps": (
+            {"lat": round(effective_exif_gps[0], 6), "lon": round(effective_exif_gps[1], 6)}
+            if effective_exif_gps
+            else None
+        ),
+        "exif_info": stored_exif_info,
+        "exif_scrubbed": exif_scrubbed,
+        "privacy_warning": privacy_warning,
+        "image_sha256": image_sha256,
+        "ocr_text": ocr_text,
+        "ocr_matches": ocr_matches or [],
+        "reranked_by_ocr": reranked_by_ocr,
+        "reasoning": reasoning,
+        "vlm_available": is_vlm_available(),
+        "actual": actual,
+        "error_km": error_km,
+        "accuracy_tier": tier,
+    }
+
+
+@api_router.post(
+    "/api/predict",
+    dependencies=[
+        Depends(_predict_rate_limit_dep("/api/predict")),
+        Depends(require_role("viewer")),
+    ],
+)
 async def predict_location(
     request: Request,
     file: Optional[UploadFile] = File(None),
@@ -886,67 +1899,57 @@ async def predict_location(
     top_k: int = Form(5),
     true_lat: Optional[float] = Form(None),
     true_lon: Optional[float] = Form(None),
+    strip_exif: Optional[bool] = Form(None),
+    cf_turnstile_token: Optional[str] = Form(None),
 ):
     global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
 
-    client_ip = _extract_client_ip(request)
-    check_rate_limit(client_ip)
+    await _enforce_turnstile(request, cf_turnstile_token)
 
-    if top_k < 1 or top_k > 10:
-        raise HTTPException(status_code=400, detail="top_k must be between 1 and 10")
-    if file is None and not image_url:
-        raise HTTPException(status_code=400, detail="Provide an image file or image_url")
+    try:
+        region = validate_region(region)
+        top_k = validate_top_k(top_k)
+        true_lat, true_lon = validate_optional_coords(true_lat, true_lon)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=sanitize_error_detail(exc, "Invalid parameters")) from exc
 
     tmp_path: Optional[Path] = None
 
     try:
-        if file is not None:
-            suffix = Path(file.filename or "upload.jpg").suffix or ".jpg"
-            content = await file.read(MAX_UPLOAD_BYTES + 1)
-            if not content:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty")
-            if len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413, detail="Image exceeds 10 MB upload limit"
-                )
-        else:
-            if not image_url:
-                raise HTTPException(status_code=400, detail="Provide an image file or image_url")
-            safe_url = await asyncio.to_thread(validate_public_image_url, image_url)
-            suffix = ".jpg"
-            content = await asyncio.to_thread(_fetch_remote_image_bytes, safe_url)
-            if not content:
-                raise HTTPException(status_code=400, detail="Downloaded image is empty")
-            if len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413, detail="Remote image exceeds 10 MB limit"
-                )
-
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(content)
-            tmp_path = Path(tmp.name)
-
-        await asyncio.to_thread(validate_image_file, tmp_path)
-
-        def _run_model_and_ocr():
-            t0 = time.perf_counter()
-            predictor = get_predictor(region)
-            preds = predictor.predict(tmp_path, top_k=top_k)
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            ocr = extract_ocr_clues(tmp_path)
-            matches = match_ocr_to_locations(ocr)
-            gps = extract_exif_gps(tmp_path)
-            ex_info = _extract_exif_info(tmp_path)
-            return predictor.device, preds, elapsed, ocr, matches, gps, ex_info
-
-        device_name, raw_preds, elapsed_ms, ocr_text, ocr_matches, exif_gps, exif_info = (
-            await asyncio.to_thread(_run_model_and_ocr)
+        tmp_path, source_name, image_meta = await _prepare_uploaded_image(
+            file,
+            image_url,
+            strip_exif=strip_exif,
+            client_ip=get_client_ip(request),
+            request_id=_get_request_id(request),
+            endpoint=request.url.path,
+            method=request.method,
         )
+
+        def _run_inference() -> Tuple[LocationPredictor, list]:
+            pred = get_predictor(region)
+            return pred, pred.predict(tmp_path, top_k=top_k)
+
+        t0 = time.perf_counter()
+        predictor, raw_preds = await heavy_guard.run_bounded(_run_inference)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         with _METRICS_LOCK:
             _INFERENCE_COUNT += 1
             _INFERENCE_TOTAL_MS += elapsed_ms
 
+        ocr_items = await heavy_guard.run_bounded(
+            extract_ocr_clues_with_conf, tmp_path, min_conf=0.4
+        )
+        ocr_text = [item["text"] for item in ocr_items]
+        ocr_matches = await asyncio.to_thread(match_ocr_to_locations, ocr_text)
         raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
+
+        exif_gps = image_meta.get("gps_coords")
+        exif_info = image_meta.get("exif_info") or {
+            "resolution": None,
+            "camera": None,
+            "datetime": None,
+        }
 
         if raw_preds:
             place_names, landmarks, street_imagery, solar_context = await asyncio.to_thread(
@@ -954,7 +1957,6 @@ async def predict_location(
             )
         else:
             place_names, landmarks, street_imagery, solar_context = [], [], [], None
-
         top_place = place_names[0] if place_names else None
 
         predictions: List[dict] = [
@@ -971,74 +1973,285 @@ async def predict_location(
             for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
         ]
 
-        actual: Optional[dict] = None
-        if true_lat is not None and true_lon is not None:
-            actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
-        elif exif_gps is not None:
-            actual = {"lat": exif_gps[0], "lon": exif_gps[1], "source": "exif"}
-
-        error_km: Optional[float] = None
-        tier: Optional[str] = None
-        if actual is not None and predictions:
-            error_km = round(
-                haversine_km(
-                    predictions[0]["lat"],
-                    predictions[0]["lon"],
-                    actual["lat"],
-                    actual["lon"],
-                ),
-                2,
-            )
-            tier = _accuracy_tier(error_km)
-
-        scan_id = record_scan(
-            source_name=(file.filename if file is not None else image_url) or "upload",
-            region=region.lower(),
-            device=device_name,
-            place_name=top_place,
-            predictions=predictions,
-            error_km=error_km,
-            accuracy_tier=tier,
+        reasoning = await heavy_guard.run_bounded(
+            fuse_evidence,
+            tmp_path,
+            predictions[:5],
+            ocr_text,
             exif_info=exif_info,
         )
 
-        return {
-            "scan_id": scan_id,
-            "region": region.lower(),
-            "device": device_name,
-            "inference_ms": round(elapsed_ms, 1),
-            "place_name": top_place,
-            "nearby_landmarks": landmarks,
-            "street_imagery": street_imagery,
-            "solar_context": solar_context,
-            "predictions": predictions,
-            "exif_gps": (
-                {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}
-                if exif_gps
-                else None
-            ),
-            "exif_info": exif_info,
-            "ocr_text": ocr_text,
-            "ocr_matches": ocr_matches,
-            "reranked_by_ocr": reranked_by_ocr,
-            "actual": actual,
-            "error_km": error_km,
-            "accuracy_tier": tier,
-        }
+        return _finalize_prediction_payload(
+            source_name=source_name,
+            region=region,
+            device_name=predictor.device,
+            elapsed_ms=elapsed_ms,
+            predictions=predictions,
+            top_place=top_place,
+            landmarks=landmarks,
+            street_imagery=street_imagery,
+            solar_context=solar_context,
+            exif_gps=exif_gps,
+            exif_info=exif_info,
+            ocr_text=ocr_text,
+            ocr_matches=ocr_matches,
+            reranked_by_ocr=reranked_by_ocr,
+            reasoning=reasoning,
+            true_lat=true_lat,
+            true_lon=true_lon,
+            exif_scrubbed=bool(image_meta.get("exif_scrubbed")),
+            privacy_warning=image_meta.get("privacy_warning"),
+            image_sha256=image_meta.get("sha256"),
+        )
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
 
 
-@app.post("/api/evaluate")
+@api_router.post(
+    "/api/predict/stream",
+    dependencies=[
+        Depends(_predict_rate_limit_dep("/api/predict/stream")),
+        Depends(require_role("viewer")),
+    ],
+)
+async def predict_location_stream(
+    request: Request,
+    file: Optional[UploadFile] = File(None),
+    image_url: Optional[str] = Form(None),
+    region: str = Form("world"),
+    top_k: int = Form(5),
+    true_lat: Optional[float] = Form(None),
+    true_lon: Optional[float] = Form(None),
+    strip_exif: Optional[bool] = Form(None),
+    cf_turnstile_token: Optional[str] = Form(None),
+):
+    """Streaming prediction pipeline using Server-Sent Events (SSE)."""
+    await _enforce_turnstile(request, cf_turnstile_token)
+
+    try:
+        region = validate_region(region)
+        top_k = validate_top_k(top_k)
+        true_lat, true_lon = validate_optional_coords(true_lat, true_lon)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=sanitize_error_detail(exc, "Invalid parameters")) from exc
+
+    tmp_path, source_name, image_meta = await _prepare_uploaded_image(
+        file,
+        image_url,
+        strip_exif=strip_exif,
+        client_ip=get_client_ip(request),
+        request_id=_get_request_id(request),
+        endpoint=request.url.path,
+        method=request.method,
+    )
+
+    async def event_generator() -> AsyncIterator[str]:
+        global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
+        try:
+            t_exif = time.perf_counter()
+            exif_gps = image_meta.get("gps_coords")
+            exif_info = image_meta.get("exif_info") or {
+                "resolution": None,
+                "camera": None,
+                "datetime": None,
+            }
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "exif",
+                    "status": "done",
+                    "ms": round((time.perf_counter() - t_exif) * 1000.0, 1),
+                    "scrubbed": bool(image_meta.get("exif_scrubbed")),
+                },
+            )
+
+            def _run_inference() -> Tuple[LocationPredictor, list]:
+                pred = get_predictor(region)
+                return pred, pred.predict(tmp_path, top_k=top_k)
+
+            t_geo = time.perf_counter()
+            predictor, raw_preds = await heavy_guard.run_bounded(_run_inference)
+            elapsed_ms = (time.perf_counter() - t_geo) * 1000.0
+            with _METRICS_LOCK:
+                _INFERENCE_COUNT += 1
+                _INFERENCE_TOTAL_MS += elapsed_ms
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "geoclip",
+                    "status": "done",
+                    "ms": round(elapsed_ms, 1),
+                },
+            )
+
+            t_ocr = time.perf_counter()
+            ocr_items = await heavy_guard.run_bounded(
+                extract_ocr_clues_with_conf, tmp_path, 8, 0.4
+            )
+            ocr_text = [item["text"] for item in ocr_items]
+            ocr_matches = await asyncio.to_thread(match_ocr_to_locations, ocr_text)
+            raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "ocr",
+                    "status": "done" if is_ocr_available() else "skipped",
+                    "ms": round((time.perf_counter() - t_ocr) * 1000.0, 1),
+                    "count": len(ocr_text),
+                },
+            )
+
+            t_rc = time.perf_counter()
+            place_names: List[Optional[str]] = []
+            for rank, (lat, lon, _prob) in enumerate(raw_preds, start=1):
+                if rank <= 3:
+                    place_names.append(
+                        await request_guard.run_bounded(_reverse_geocode, lat, lon)
+                    )
+                else:
+                    place_names.append(None)
+            top_place = place_names[0] if place_names else None
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "geocode",
+                    "status": "done",
+                    "ms": round((time.perf_counter() - t_rc) * 1000.0, 1),
+                },
+            )
+
+            predictions: List[dict] = [
+                {
+                    "rank": rank,
+                    "lat": round(lat, 6),
+                    "lon": round(lon, 6),
+                    "dms": format_dms(lat, lon),
+                    "probability": round(prob, 6),
+                    "error_radius_km": _estimate_error_radius_km(prob, rank),
+                    "place_name": place_names[rank - 1],
+                    "google_maps_url": f"https://www.google.com/maps?q={lat:.6f},{lon:.6f}",
+                }
+                for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
+            ]
+
+            t_lm = time.perf_counter()
+            landmarks = (
+                await request_guard.run_bounded(
+                    get_nearby_landmarks, raw_preds[0][0], raw_preds[0][1]
+                )
+                if raw_preds
+                else []
+            )
+            street_imagery = (
+                await request_guard.run_bounded(
+                    get_street_imagery_near, raw_preds[0][0], raw_preds[0][1]
+                )
+                if raw_preds
+                else []
+            )
+            solar_context = (
+                evaluate_solar_consistency(
+                    raw_preds[0][0], raw_preds[0][1], exif_info.get("datetime")
+                )
+                if raw_preds
+                else None
+            )
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "landmarks",
+                    "status": "done",
+                    "ms": round((time.perf_counter() - t_lm) * 1000.0, 1),
+                    "count": len(landmarks),
+                },
+            )
+
+            t_vlm = time.perf_counter()
+            reasoning = await heavy_guard.run_bounded(
+                fuse_evidence,
+                tmp_path,
+                predictions[:5],
+                ocr_text,
+                exif_info=exif_info,
+            )
+            yield _sse_frame(
+                "stage",
+                {
+                    "step": "vlm",
+                    "status": "done" if reasoning is not None else "skipped",
+                    "ms": round((time.perf_counter() - t_vlm) * 1000.0, 1),
+                },
+            )
+
+            payload = _finalize_prediction_payload(
+                source_name=source_name,
+                region=region,
+                device_name=predictor.device,
+                elapsed_ms=elapsed_ms,
+                predictions=predictions,
+                top_place=top_place,
+                landmarks=landmarks,
+                street_imagery=street_imagery,
+                solar_context=solar_context,
+                exif_gps=exif_gps,
+                exif_info=exif_info,
+                ocr_text=ocr_text,
+                ocr_matches=ocr_matches,
+                reranked_by_ocr=reranked_by_ocr,
+                reasoning=reasoning,
+                true_lat=true_lat,
+                true_lon=true_lon,
+                exif_scrubbed=bool(image_meta.get("exif_scrubbed")),
+                privacy_warning=image_meta.get("privacy_warning"),
+                image_sha256=image_meta.get("sha256"),
+            )
+            yield _sse_frame("result", payload)
+        except HTTPException as exc:
+            yield _sse_frame(
+                "error",
+                {"detail": sanitize_error_detail(exc.detail, "Request could not be completed")},
+            )
+        except Exception as exc:
+            logger.exception("Unhandled error during /api/predict/stream", exc_info=exc)
+            yield _sse_frame("error", {"detail": sanitize_error_detail(exc)})
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@api_router.post(
+    "/api/evaluate",
+    dependencies=[
+        Depends(rate_limiter.limit_dependency("/api/evaluate")),
+        Depends(require_role("admin")),
+    ],
+)
 async def evaluate_dataset(
     file: UploadFile = File(...),
     region: str = Form("world"),
 ):
     """Evaluate a CSV (columns: image_path,lat,lon) against local images and report km-error metrics."""
-    raw = await file.read(2 * 1024 * 1024)
+    try:
+        region = validate_region(region)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=sanitize_error_detail(exc, "Invalid region")) from exc
+
+    raw = await file.read(MAX_EVAL_CSV_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="CSV file is empty")
+    if len(raw) > MAX_EVAL_CSV_BYTES:
+        raise HTTPException(status_code=413, detail="CSV file exceeds 2 MB limit")
     try:
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8")))
     except UnicodeDecodeError as exc:
@@ -1050,41 +2263,139 @@ async def evaluate_dataset(
             status_code=400, detail="CSV must contain columns: image_path,lat,lon"
         )
 
-    predictor = get_predictor(region)
-    errors_km: List[float] = []
-    rows_out: List[dict] = []
+    def _resolve_eval_image_path(raw_value: str) -> Optional[Path]:
+        if not isinstance(raw_value, str):
+            return None
+        cleaned = raw_value.strip()
+        if not cleaned or "\x00" in cleaned or any(ord(ch) < 32 for ch in cleaned):
+            return None
+        candidate = Path(cleaned)
+        if ".." in candidate.parts:
+            return None
+        allowed_roots = (Path(__file__).parent.resolve(), Path.cwd().resolve())
+        try:
+            resolved = candidate.resolve(strict=False)
+        except (OSError, RuntimeError):
+            return None
+        if not any(resolved.is_relative_to(root) for root in allowed_roots):
+            return None
+        return resolved
 
-    for row in reader:
-        img_path = Path(str(row["image_path"]).strip())
-        if not img_path.exists():
-            rows_out.append({"image_path": str(img_path), "error": "file not found"})
-            continue
-        true_lat = float(row["lat"])
-        true_lon = float(row["lon"])
-        top_lat, top_lon, prob = predictor.predict(img_path, top_k=1)[0]
-        err = round(haversine_km(top_lat, top_lon, true_lat, true_lon), 2)
-        errors_km.append(err)
-        rows_out.append(
-            {
-                "image_path": str(img_path),
-                "pred_lat": round(top_lat, 5),
-                "pred_lon": round(top_lon, 5),
-                "prob": round(prob, 4),
-                "error_km": err,
-            }
+    def _run_eval() -> dict:
+        predictor = get_predictor(region)
+        errors_km: List[float] = []
+        rows_out: List[dict] = []
+
+        for row in reader:
+            raw_path = str(row["image_path"]).strip()
+            img_path = _resolve_eval_image_path(raw_path)
+            if img_path is None:
+                rows_out.append({"image_path": sanitize_error_detail(raw_path, "invalid"), "error": "invalid or disallowed path"})
+                continue
+            if not img_path.exists():
+                rows_out.append({"image_path": sanitize_error_detail(raw_path, "missing"), "error": "file not found"})
+                continue
+            try:
+                true_lat, true_lon = validate_optional_coords(
+                    float(row["lat"]), float(row["lon"])
+                )
+                if true_lat is None or true_lon is None:
+                    raise ValueError("missing coordinates")
+            except (TypeError, ValueError):
+                rows_out.append({"image_path": str(img_path), "error": "invalid coordinates"})
+                continue
+            top_lat, top_lon, prob = predictor.predict(img_path, top_k=1)[0]
+            err = round(haversine_km(top_lat, top_lon, true_lat, true_lon), 2)
+            errors_km.append(err)
+            rows_out.append(
+                {
+                    "image_path": str(img_path),
+                    "pred_lat": round(top_lat, 5),
+                    "pred_lon": round(top_lon, 5),
+                    "prob": round(prob, 4),
+                    "error_km": err,
+                }
+            )
+
+        return {
+            "region": region.lower(),
+            "metrics": compute_metrics(errors_km, region=region),
+            "results": rows_out,
+        }
+
+    return await heavy_guard.run_bounded(_run_eval)
+
+
+# Serve the built Next.js static export (`frontend/out`) or Vite build (`frontend/dist`)
+_FRONTEND_OUT = Path(__file__).parent / "frontend" / "out"
+_FRONTEND_DIST = Path(__file__).parent / "frontend" / "dist"
+_DIST_DIR = _FRONTEND_OUT if _FRONTEND_OUT.exists() else _FRONTEND_DIST
+
+
+def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
+    """Create and configure the hardened FastAPI application instance."""
+    cfg = security_config or load_security_config()
+    application = FastAPI(
+        title="GeoDetector API (OSIRIS Tactical Globe + GeoCLIP)",
+        version="2.1.0",
+        lifespan=lifespan,
+        docs_url=cfg.docs_url,
+        redoc_url=cfg.redoc_url,
+        openapi_url=cfg.openapi_url,
+    )
+
+    application.add_middleware(GZipMiddleware, minimum_size=1024)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.allowed_origins,
+        allow_credentials=False,
+        allow_methods=cfg.allowed_cors_methods,
+        allow_headers=cfg.allowed_cors_headers,
+    )
+    application.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=cfg.allowed_hosts,
+    )
+    application.add_middleware(BodySizeLimitMiddleware)
+    install_error_handlers(application)
+
+    async def _http_exception_audit_handler(
+        request: Request, exc: HTTPException
+    ) -> JSONResponse:
+        event_type = _AUDIT_STATUS_EVENTS.get(exc.status_code)
+        if event_type is not None:
+            log_security_event(
+                event_type,
+                request_id=_get_request_id(request),
+                client_ip=get_client_ip(request),
+                endpoint=request.url.path,
+                method=request.method,
+                status_code=exc.status_code,
+                outcome="blocked",
+                reason=sanitize_error_detail(exc.detail, event_type),
+            )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail},
+            headers=exc.headers,
         )
 
-    return {
-        "region": region.lower(),
-        "metrics": compute_metrics(errors_km, region=region),
-        "results": rows_out,
-    }
+    application.add_exception_handler(HTTPException, _http_exception_audit_handler)
+
+    application.include_router(api_router)
+    if _DIST_DIR.exists():
+        class _FreshHtmlStaticFiles(StaticFiles):
+            def file_response(self, full_path, stat_result, scope, status_code=200):
+                resp = super().file_response(full_path, stat_result, scope, status_code)
+                if str(full_path).lower().endswith(".html"):
+                    resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+                return resp
+
+        application.mount("/", _FreshHtmlStaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")
+    return application
 
 
-# Serve the built React frontend directly at "/" when available
-_DIST_DIR = Path(__file__).parent / "frontend" / "dist"
-if _DIST_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(_DIST_DIR), html=True), name="frontend")
+app = create_app(_INITIAL_SECURITY_CONFIG)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,80 @@
+title = "GeoDetector Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aisstream-api-key"
+description = "Detected hardcoded AISSTREAM_API_KEY value"
+regex = '''(?i)\bAISSTREAM_API_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_\-]{20,})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["aisstream_api_key"]
+
+[[rules]]
+id = "vlm-api-key"
+description = "Detected hardcoded VLM_API_KEY value"
+regex = '''(?i)\bVLM_API_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_\-\.]{20,})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["vlm_api_key"]
+
+[[rules]]
+id = "mapillary-token"
+description = "Detected hardcoded MAPILLARY_TOKEN value"
+regex = '''(?i)\bMAPILLARY_TOKEN\b\s*[:=]\s*["']?([A-Za-z0-9_\|\-\.]{20,})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["mapillary_token"]
+
+[[rules]]
+id = "windy-api-key"
+description = "Detected hardcoded WINDY_API_KEY value"
+regex = '''(?i)\bWINDY_API_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_\-]{16,})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["windy_api_key"]
+
+[[rules]]
+id = "ipinfo-token"
+description = "Detected hardcoded IPINFO_TOKEN value"
+regex = '''(?i)\bIPINFO_TOKEN\b\s*[:=]\s*["']?([A-Za-z0-9_\-]{12,})["']?'''
+secretGroup = 1
+entropy = 2.8
+keywords = ["ipinfo_token"]
+
+[[rules]]
+id = "jwt-secret"
+description = "Detected hardcoded JWT_SECRET value"
+regex = '''(?i)\bJWT_SECRET\b\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{24,})["']?'''
+secretGroup = 1
+entropy = 3.2
+keywords = ["jwt_secret"]
+
+[[rules]]
+id = "db-encryption-key"
+description = "Detected hardcoded DB_ENCRYPTION_KEY value"
+regex = '''(?i)\bDB_ENCRYPTION_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{16,})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["db_encryption_key"]
+
+[[rules]]
+id = "admin-api-keys"
+description = "Detected hardcoded ADMIN_API_KEYS value"
+regex = '''(?i)\bADMIN_API_KEYS\b\s*[:=]\s*["']?([A-Za-z0-9_\-,]{16,})["']?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["admin_api_keys"]
+
+[allowlist]
+description = "Allowlist non-secret templates, test fixtures, and deployment placeholders"
+paths = [
+  '''^tests/.*''',
+  '''^deploy/.*''',
+  '''^frontend/package-lock\.json$''',
+]
+regexes = [
+  '''(?i)<[a-z0-9_\-]+>''',
+  '''(?i)(changeme|placeholder|example|dummy|replace_with)''',
+]

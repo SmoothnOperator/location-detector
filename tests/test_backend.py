@@ -313,6 +313,165 @@ class TestApiEndpoints(unittest.TestCase):
             self.assertEqual(lr.json()["layer"], layer_name)
             self.assertEqual(lr.json()["count"], 1)
 
+        fake_flights = [
+            {"id": "1", "callsign": "DEL1", "lat": 28.6, "lon": 77.2, "altitude_m": 5000, "category": "commercial"},
+            {"id": "2", "callsign": "NYC1", "lat": 40.7, "lon": -74.0, "altitude_m": 9000, "category": "commercial"},
+        ]
+        fake_payload = {
+            "items": fake_flights[:1],
+            "count": 1,
+            "total_global": 2,
+            "counts": {"commercial": 2, "private": 0, "jets": 0, "military": 0, "cargo": 0, "helicopters": 0, "emergency": 0},
+            "sources": ["mock"],
+        }
+        with patch.object(server, "get_all_flights", return_value=fake_payload) as mock_fl:
+            res = self.client.get("/api/layers/flights?bbox=27,76,30,79")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["total_global"], 2)
+        self.assertEqual(body["items"][0]["callsign"], "DEL1")
+        self.assertNotIn("cap", body)
+        mock_fl.assert_called_once_with(bbox=(27.0, 76.0, 30.0, 79.0))
+
+        # Generic layer bbox filtering keeps cap=250
+        res2 = self.client.get("/api/layers/hubs?bbox=27,76,30,79")
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(res2.json()["cap"], 250)
+        self.assertTrue(all(27 <= it["lat"] <= 30 and 76 <= it["lon"] <= 79 for it in res2.json()["items"]))
+
+        # Invalid bbox rejected
+        bad = self.client.get("/api/layers/hubs?bbox=35,76,20,79")
+        self.assertEqual(bad.status_code, 400)
+
+
+class TestPhase3CctvAndRecon(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_recon_ssrf_blocks_private_and_loopback(self):
+        blocked = [
+            "127.0.0.1",
+            "localhost",
+            "10.0.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "::1",
+            "http://127.0.0.1:8080/admin",
+        ]
+        for target in blocked:
+            res = self.client.get("/api/recon", params={"target": target})
+            self.assertEqual(res.status_code, 400, msg=f"Should have blocked {target}")
+
+    def test_recon_endpoint_contract(self):
+        from unittest.mock import patch
+
+        fake_result = {
+            "target": "example.com",
+            "target_type": "domain",
+            "resolved_ip": "93.184.216.34",
+            "dns_records": {"A": ["93.184.216.34"], "AAAA": [], "MX": [], "TXT": [], "NS": ["ns1.example.com"]},
+            "whois": {"registrar": "IANA", "creation_date": "1995-08-14"},
+            "geo": {"ip": "93.184.216.34", "lat": 34.05, "lon": -118.24, "country": "United States", "city": "Los Angeles", "asn": "AS15133 Edgecast"},
+            "lat": 34.05,
+            "lon": -118.24,
+            "threat_intel": {"listed": False, "status": "no_results", "url_count": 0, "source": "abuse.ch-urlhaus"},
+        }
+        with patch.object(server, "sanitize_recon_target", return_value={"host": "example.com", "target_type": "domain", "resolved_ip": "93.184.216.34"}), \
+             patch.object(server, "run_recon", return_value=fake_result):
+            res = self.client.get("/api/recon?target=example.com")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["resolved_ip"], "93.184.216.34")
+        self.assertEqual(body["geo"]["country"], "United States")
+
+    def test_sqlite_cctv_nearest_neighbor(self):
+        from contextlib import closing
+
+        cam_id = "unit-test-cam-delhi"
+        bd.upsert_cctv_camera(
+            {
+                "id": cam_id,
+                "name": "Connaught Place Test Cam",
+                "lat": 28.6315,
+                "lon": 77.2167,
+                "stream_url": "https://example.com/cp-cam",
+                "preview_url": "https://example.com/cp-cam.jpg",
+                "source": "unit-test",
+            }
+        )
+        try:
+            near = bd.get_nearest_cctv_camera(28.6139, 77.2090, max_km=100.0)
+            self.assertIsNotNone(near)
+            self.assertEqual(near["id"], cam_id)
+            self.assertLess(near["distance_km"], 5.0)
+
+            # Far middle-of-ocean coordinate should return None (outside 100 km)
+            far = bd.get_nearest_cctv_camera(-45.0, -140.0, max_km=100.0)
+            self.assertIsNone(far)
+        finally:
+            with bd._DB_LOCK:
+                with closing(bd._connect()) as conn, conn:
+                    conn.execute("DELETE FROM cctv_cameras WHERE id = ?", (cam_id,))
+
+
+class TestPhase4PerformanceAndOnnx(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+
+    def test_health_exposes_cuda_diagnostic_telemetry(self):
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertIn("cuda_diagnostic", body)
+        diag = body["cuda_diagnostic"]
+        for key in (
+            "cuda_available",
+            "cuda_version",
+            "cuda_visible_devices",
+            "onnx_available",
+            "onnx_model_exists",
+            "recommended_backend",
+            "diagnosis",
+        ):
+            self.assertIn(key, diag)
+
+    def test_new_layer_contracts(self):
+        from unittest.mock import patch
+
+        fake_point = [{"id": "t1", "name": "Test Item", "lat": 28.6, "lon": 77.2}]
+        for layer_name in (
+            "mil_flights",
+            "metar",
+            "landing_points",
+            "space_weather",
+            "air_quality",
+            "ixps",
+            "outages",
+            "disasters",
+            "power_plants",
+            "cities",
+        ):
+            with patch.dict(
+                "server.__dict__",
+                {
+                    "get_mil_flights": lambda: fake_point,
+                    "get_metar_reports": lambda **kwargs: fake_point,
+                    "get_cable_landing_points": lambda: fake_point,
+                    "get_space_weather": lambda: fake_point,
+                    "get_air_quality_grid": lambda: fake_point,
+                    "get_ixps": lambda: fake_point,
+                    "get_internet_outages": lambda: fake_point,
+                    "get_disasters": lambda: fake_point,
+                    "get_power_plants": lambda: fake_point,
+                    "get_cities": lambda: fake_point,
+                },
+            ):
+                lr = self.client.get(f"/api/layers/{layer_name}")
+            self.assertEqual(lr.status_code, 200, f"Failed layer {layer_name}")
+            self.assertEqual(lr.json()["layer"], layer_name)
+            self.assertEqual(lr.json()["count"], 1)
+
     def test_2026_apis_radar_gibs_metar_gdelt_and_guards(self):
         from unittest.mock import patch
         import layers as ly
