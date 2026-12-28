@@ -30,6 +30,20 @@ export interface TierLimits {
   layersPollMs: number;
   radarPollMs: number;
   clockMs: number;
+  // Adaptive Three.js globe quality controls (single shared WebGL2 context)
+  threeQuality: "minimal" | "balanced" | "high";
+  cloudTexWidth: number;
+  sphereSegs: [number, number];
+  threeDriftIntervalMs: number;
+  showCloudsDefault: boolean;
+  showCloudMist: boolean;
+  showCloudShadows: boolean;
+  showOrbitalDust: boolean;
+  showAurora: boolean;
+  showOrbitalRings: boolean;
+  showCometsAndGlare: boolean;
+  showCityLights: boolean;
+  showSunSheen: boolean;
 }
 
 export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
@@ -54,6 +68,19 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     layersPollMs: 120000,
     radarPollMs: 600000,
     clockMs: 5000,
+    threeQuality: "minimal",
+    cloudTexWidth: 0,
+    sphereSegs: [32, 20],
+    threeDriftIntervalMs: 0,
+    showCloudsDefault: false,
+    showCloudMist: false,
+    showCloudShadows: false,
+    showOrbitalDust: false,
+    showAurora: false,
+    showOrbitalRings: false,
+    showCometsAndGlare: false,
+    showCityLights: false,
+    showSunSheen: true,
   },
   balanced: {
     tier: "balanced",
@@ -76,6 +103,19 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     layersPollMs: 90000,
     radarPollMs: 300000,
     clockMs: 2000,
+    threeQuality: "balanced",
+    cloudTexWidth: 256,
+    sphereSegs: [40, 24],
+    threeDriftIntervalMs: 160,
+    showCloudsDefault: true,
+    showCloudMist: true,
+    showCloudShadows: false,
+    showOrbitalDust: false,
+    showAurora: false,
+    showOrbitalRings: true,
+    showCometsAndGlare: false,
+    showCityLights: true,
+    showSunSheen: true,
   },
   full: {
     tier: "full",
@@ -98,6 +138,19 @@ export const TIER_LIMITS: Record<ResolvedPerf, TierLimits> = {
     layersPollMs: 60000,
     radarPollMs: 300000,
     clockMs: 1000,
+    threeQuality: "high",
+    cloudTexWidth: 512,
+    sphereSegs: [56, 36],
+    threeDriftIntervalMs: 75,
+    showCloudsDefault: true,
+    showCloudMist: true,
+    showCloudShadows: true,
+    showOrbitalDust: true,
+    showAurora: true,
+    showOrbitalRings: true,
+    showCometsAndGlare: true,
+    showCityLights: true,
+    showSunSheen: true,
   },
 };
 

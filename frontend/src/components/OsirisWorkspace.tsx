@@ -222,6 +222,7 @@ const VALID_URL_LAYERS: LayerKey[] = [
   "capitals",
   "weather_grid",
   "rainRadar",
+  "clouds",
   "heatmap",
   "confidenceArcs",
 ];
@@ -233,6 +234,7 @@ const LOCAL_ONLY_LAYERS = new Set<LayerKey>([
   "cargo",
   "helicopters",
   "cctv_previews",
+  "clouds",
   "heatmap",
   "confidenceArcs",
 ]);
@@ -391,7 +393,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     capitals: false,
     weather_grid: false,
     rainRadar: false,
-    clouds: false,
+    clouds: true,
     heatmap: false,
     confidenceArcs: true,
   });
@@ -682,7 +684,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     if (!urlHydrated) return;
     const url = new URL(window.location.href);
     const activeIds = VALID_URL_LAYERS.filter((id) => activeLayers[id]);
-    const defaultSet = new Set<LayerKey>(["confidenceArcs", ...AVIATION_LAYER_KEYS]);
+    const defaultSet = new Set<LayerKey>(["confidenceArcs", "clouds", ...AVIATION_LAYER_KEYS]);
     const isDefaultOnly =
       activeIds.length === defaultSet.size && activeIds.every((id) => defaultSet.has(id));
     if (activeIds.length === 0 || isDefaultOnly) {
@@ -1746,6 +1748,7 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
           <MapLibreGlobe
             lowPower={isLite}
             perfTier={resolvedPerf}
+            showClouds={activeLayers.clouds && perfLimits.cloudTexWidth > 0}
             predictions={predictions}
             actual={actual}
             onMapClick={handleMapClick}
@@ -3762,6 +3765,13 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                               {Number.isFinite(perfLimits.maxFlights)
                                 ? `${perfLimits.maxFlights.toLocaleString()} flights cap`
                                 : "All flights"}
+                            </span>
+                            <span className="rounded bg-zinc-950 px-1.5 py-0.5 ring-1 ring-zinc-800">
+                              Three.js: {perfLimits.threeQuality === "high"
+                                ? "Clouds·Aurora·Glare"
+                                : perfLimits.threeQuality === "balanced"
+                                  ? "Clouds·Mist·Orbits"
+                                  : "Rim only"}
                             </span>
                           </div>
                         </div>

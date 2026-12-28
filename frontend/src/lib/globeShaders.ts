@@ -336,17 +336,17 @@ void main() {
     accumAlpha = softDarkA + accumAlpha * (1.0 - softDarkA);
   }
 
-  // 2. Real-time UTC Solar Terminator (civil -> nautical -> astronomical twilight)
+  // 2. Soft UTC Solar Twilight (only if explicitly enabled — no harsh blue seam!)
   if (u_terminator > 0.001) {
-    float nightMask = 1.0 - smoothstep(-0.22, 0.14, cosTheta);
-    float shadowA = nightMask * mix(0.56, 0.62, u_is_night) * u_terminator;
-    vec3 shadowCol = mix(vec3(0.01, 0.02, 0.065), vec3(0.0, 0.0, 0.018), u_is_night);
+    float nightMask = 1.0 - smoothstep(-0.34, 0.24, cosTheta);
+    float shadowA = nightMask * mix(0.42, 0.48, u_is_night) * u_terminator;
+    vec3 shadowCol = mix(vec3(0.01, 0.02, 0.055), vec3(0.0, 0.0, 0.015), u_is_night);
 
-    // Physical twilight scattering band right along dusk / dawn curve
-    float duskBand = exp(-pow((cosTheta + 0.025) / 0.09, 2.0)) * u_terminator;
-    float duskA = duskBand * mix(0.30, 0.22, u_is_night);
+    // Wide, gentle twilight scattering gradient along dusk / dawn arc
+    float duskBand = exp(-pow((cosTheta + 0.02) / 0.16, 2.0)) * u_terminator;
+    float duskA = duskBand * mix(0.18, 0.12, u_is_night);
 
-    // Premultiplied blend: shadow first, then twilight glow
+    // Premultiplied blend: shadow first, then soft twilight glow
     accumColor = shadowCol * shadowA + accumColor * (1.0 - shadowA);
     accumAlpha = shadowA + accumAlpha * (1.0 - shadowA);
     accumColor = duskBase * duskA + accumColor * (1.0 - duskA);

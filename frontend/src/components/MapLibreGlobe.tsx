@@ -50,6 +50,9 @@ import {
   fetchTacticalAircraft,
   type TacticalSatElement,
 } from "@/lib/tacticalLayers";
+import { createThreeCloudLayer } from "@/lib/threeCloudLayer";
+import { createThreeGlobeEffectsLayer } from "@/lib/threeGlobeEffects";
+import { createGeodesicRadarLayer, type RadarTarget } from "@/lib/globeShaders";
 
 function drawAirlinerShape(ctx: CanvasRenderingContext2D) {
   ctx.beginPath();
@@ -356,6 +359,7 @@ interface MapLibreGlobeProps {
   dockRightOffset?: number;
   lowPower?: boolean;
   perfTier?: ResolvedPerf;
+  showClouds?: boolean;
 }
 
 function MapLibreGlobe({
@@ -402,12 +406,15 @@ function MapLibreGlobe({
   dockRightOffset = 0,
   lowPower = false,
   perfTier,
+  showClouds,
 }: MapLibreGlobeProps) {
   const effectiveTier: ResolvedPerf = perfTier ?? (lowPower ? "lite" : "full");
   const tierLimits = getTierLimits(effectiveTier);
   const isLiteTier = effectiveTier === "lite";
   const resolvedTheme: GlobeTheme =
     theme ?? (globeSkin === "day" ? "earth" : "obsidian");
+  const cloudsEnabled =
+    typeof showClouds === "boolean" ? showClouds : tierLimits.showCloudsDefault;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const telemetryRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -432,10 +439,17 @@ function MapLibreGlobe({
   const showCctvPreviewsRef = useRef(showCctvPreviews);
   const lowPowerRef = useRef(isLiteTier);
   const tierRef = useRef<ResolvedPerf>(effectiveTier);
+  const themeRef = useRef<GlobeTheme>(resolvedTheme);
+  const globeSkinRef = useRef<"day" | "night">(globeSkin);
+  const cloudsEnabledRef = useRef<boolean>(cloudsEnabled);
+  const radarTargetsRef = useRef<RadarTarget[]>([]);
   useEffect(() => {
     lowPowerRef.current = isLiteTier;
     tierRef.current = effectiveTier;
-  }, [isLiteTier, effectiveTier]);
+    themeRef.current = resolvedTheme;
+    globeSkinRef.current = globeSkin;
+    cloudsEnabledRef.current = cloudsEnabled;
+  }, [isLiteTier, effectiveTier, resolvedTheme, globeSkin, cloudsEnabled]);
   const [styleTick, setStyleTick] = useState(0);
   const [isTilted, setIsTilted] = useState(false);
   const [previewCards, setPreviewCards] = useState<{ cam: CctvFeed; x: number; y: number }[]>([]);
@@ -1146,6 +1160,69 @@ function MapLibreGlobe({
       readyRef.current = true;
       registerAircraftIcons(map);
 
+      // Mount adaptive Three.js globe stack on MapLibre's EXACT WebGL2 context (1 context total!)
+      try {
+        const beforeClouds = map.getLayer("cables-layer") ? "cables-layer" : undefined;
+        map.addLayer(
+          createThreeCloudLayer(() => {
+            const limits = getTierLimits(tierRef.current);
+            return {
+              enabled: cloudsEnabledRef.current && tierRef.current !== "lite" && mapModeRef.current !== "2d",
+              globeSkin: globeSkinRef.current,
+              theme: themeRef.current,
+              reducedMotion: tierRef.current === "lite",
+              tier: tierRef.current,
+              cloudTexWidth: limits.cloudTexWidth,
+              sphereSegs: limits.sphereSegs,
+              driftIntervalMs: limits.threeDriftIntervalMs,
+              showMist: limits.showCloudMist,
+              showShadows: limits.showCloudShadows,
+              showDust: limits.showOrbitalDust,
+            };
+          }),
+          beforeClouds
+        );
+      } catch {
+        // Safe degradation if WebGL context blocks custom layers
+      }
+
+      try {
+        const beforeFx = map.getLayer("flights-layer") ? "flights-layer" : undefined;
+        map.addLayer(
+          createThreeGlobeEffectsLayer(() => {
+            const limits = getTierLimits(tierRef.current);
+            return {
+              tier: tierRef.current,
+              theme: themeRef.current,
+              globeSkin: globeSkinRef.current,
+              reducedMotion: tierRef.current === "lite",
+              sphereSegs: limits.sphereSegs,
+              driftIntervalMs: limits.threeDriftIntervalMs,
+              showAurora: limits.showAurora,
+              showOrbitalRings: limits.showOrbitalRings,
+              showCometsAndGlare: limits.showCometsAndGlare,
+              showSunSheen: limits.showSunSheen,
+            };
+          }),
+          beforeFx
+        );
+      } catch {
+        // Safe degradation
+      }
+
+      try {
+        const beforeRadar = map.getLayer("flights-layer") ? "flights-layer" : undefined;
+        map.addLayer(
+          createGeodesicRadarLayer(() => ({
+            targets: radarTargetsRef.current,
+            reducedMotion: tierRef.current === "lite",
+          })),
+          beforeRadar
+        );
+      } catch {
+        // Safe degradation
+      }
+
       // Load clean country polygons + label centroids so zoomed-out Earth (Satellite) mode
       // shows ONLY country names first, then state/city labels fade in at zoom 5.0+.
       fetch(
@@ -1450,10 +1527,48 @@ function MapLibreGlobe({
           !tierLimits.show3dBuildings || mapMode === "2d" ? "none" : "visible"
         );
       }
+      map.triggerRepaint();
     } catch {
       // Ignore during style transition
     }
-  }, [effectiveTier, tierLimits.pixelRatioCap, tierLimits.show3dBuildings, mapMode, styleTick]);
+  }, [effectiveTier, tierLimits.pixelRatioCap, tierLimits.show3dBuildings, cloudsEnabled, mapMode, styleTick]);
+
+  // Keep geodesic SDF radar rings synced with active predictions & geofence sweeps
+  useEffect(() => {
+    const nextTargets: RadarTarget[] = [];
+    if (sweepCircle && Number.isFinite(sweepCircle.lat) && Number.isFinite(sweepCircle.lon)) {
+      nextTargets.push({
+        lat: sweepCircle.lat,
+        lon: sweepCircle.lon,
+        radiusKm: sweepCircle.radiusKm || 50,
+        color: resolvedTheme === "thermal" ? [0.98, 0.72, 0.18] : [0.06, 0.73, 0.51],
+        sweep: true,
+      });
+    } else if (predictions.length > 0) {
+      const top =
+        (selectedRank !== null
+          ? predictions.find((p) => p.rank === selectedRank)
+          : predictions[0]) || predictions[0];
+      if (top && Number.isFinite(top.lat) && Number.isFinite(top.lon)) {
+        nextTargets.push({
+          lat: top.lat,
+          lon: top.lon,
+          radiusKm: Math.max(25, Math.min(350, Math.round(180 * (1 - Math.min(0.85, top.probability || 0.4))))),
+          color:
+            resolvedTheme === "tactical"
+              ? [0.20, 0.83, 0.60]
+              : resolvedTheme === "thermal"
+                ? [0.98, 0.65, 0.16]
+                : [0.22, 0.74, 0.97],
+          sweep: false,
+        });
+      }
+    }
+    radarTargetsRef.current = nextTargets;
+    if (mapRef.current && readyRef.current) {
+      mapRef.current.triggerRepaint();
+    }
+  }, [predictions, selectedRank, sweepCircle, resolvedTheme, styleTick]);
 
   // Apply 4 cinematic themes (Obsidian / Earth / Tactical / Thermal)
   // via zero-cost GPU raster paint grading + live MapLibre sky atmosphere.
@@ -1586,7 +1701,7 @@ function MapLibreGlobe({
       );
     }
 
-    // Live 3D atmosphere horizon halo per theme (disabled in flat 2D Mercator)
+    // Avoid double-blended sky fog when Three.js outer atmosphere shell is active in 3D mode
     try {
       const horizonColor = isEarth
         ? "rgba(56, 189, 248, 0.52)"
@@ -1602,6 +1717,7 @@ function MapLibreGlobe({
           : isThermal
             ? "rgba(28, 16, 4, 0.32)"
             : "rgba(9, 9, 11, 0.28)";
+      const hasThreeAtmo = mapMode !== "2d" && Boolean(map.getLayer("three-globe-effects"));
       map.setSky({
         "sky-color": "transparent",
         "sky-horizon-blend": 0.48,
@@ -1610,7 +1726,7 @@ function MapLibreGlobe({
         "fog-color": fogColor,
         "fog-ground-blend": 0.35,
         "atmosphere-blend":
-          mapMode === "2d" || tierLimits.skyAtmosphere === 0
+          mapMode === "2d" || tierLimits.skyAtmosphere === 0 || hasThreeAtmo
             ? 0
             : ["interpolate", ["linear"], ["zoom"], 0, tierLimits.skyAtmosphere, 5, tierLimits.skyAtmosphere * 0.4, 8, 0],
       });

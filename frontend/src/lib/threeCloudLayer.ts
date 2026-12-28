@@ -20,6 +20,13 @@ export interface ThreeCloudState {
   globeSkin: "day" | "night";
   theme?: "obsidian" | "earth" | "tactical" | "thermal";
   reducedMotion: boolean;
+  tier?: "lite" | "balanced" | "full";
+  cloudTexWidth?: number;
+  sphereSegs?: [number, number];
+  driftIntervalMs?: number;
+  showMist?: boolean;
+  showShadows?: boolean;
+  showDust?: boolean;
 }
 
 function cloudThemeIndex(theme?: string, globeSkin?: string): number {
@@ -131,6 +138,7 @@ function createBakedCloudTexture(width = 512, height = 256): THREE.DataTexture {
 }
 
 const CLOUD_VERT = /* glsl */ `
+precision mediump float;
 varying vec3 vNormalDir;
 varying vec2 vUv;
 void main() {
@@ -256,6 +264,7 @@ void main() {
 `;
 
 const DUST_VERT = /* glsl */ `
+precision mediump float;
 attribute float aScale;
 attribute float aPhase;
 uniform float uTime;
@@ -298,6 +307,7 @@ void main() {
 
 // Fast texture-based screen-space cloud fly-through mist (2 texture lookups/pixel!)
 const MIST_VERT = /* glsl */ `
+precision mediump float;
 varying vec2 vUv;
 void main() {
   vUv = uv;
@@ -418,11 +428,18 @@ export function createThreeCloudLayer(
     renderingMode: "3d",
     onAdd(map, gl) {
       mapInstance = map;
+      const initState = getState();
+      const texW = initState.cloudTexWidth === 512 ? 512 : initState.cloudTexWidth === 0 ? 0 : 256;
+      const segW = initState.sphereSegs?.[0] ?? 40;
+      const segH = initState.sphereSegs?.[1] ?? 24;
+
       scene = new THREE.Scene();
       camera = new THREE.Camera();
       mistScene = new THREE.Scene();
       mistCamera = new THREE.Camera();
-      cloudTex = createBakedCloudTexture(256, 128);
+
+      // Defer/skip texture bake entirely when cloudTexWidth === 0 (Lite tier = 0 ms cost)
+      cloudTex = texW > 0 ? createBakedCloudTexture(texW, Math.round(texW / 2)) : null;
 
       const sharedUniforms = () => ({
         uCloudTex: { value: cloudTex },
@@ -436,8 +453,7 @@ export function createThreeCloudLayer(
         uZoomVel: { value: 0 },
       });
 
-      // Low-poly smooth spheres (48×32 = 4× fewer triangles than 96×64)
-      shadowGeo = new THREE.SphereGeometry(1.003, 48, 32);
+      shadowGeo = new THREE.SphereGeometry(1.003, segW, segH);
       shadowMat = new THREE.ShaderMaterial({
         uniforms: sharedUniforms(),
         vertexShader: CLOUD_VERT,
@@ -449,9 +465,10 @@ export function createThreeCloudLayer(
       });
       const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
       shadowMesh.renderOrder = 1;
+      shadowMesh.name = "cloud-shadow";
       scene.add(shadowMesh);
 
-      cloudGeo = new THREE.SphereGeometry(1.015, 48, 32);
+      cloudGeo = new THREE.SphereGeometry(1.015, segW, segH);
       cloudMat = new THREE.ShaderMaterial({
         uniforms: sharedUniforms(),
         vertexShader: CLOUD_VERT,
@@ -463,9 +480,10 @@ export function createThreeCloudLayer(
       });
       const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
       cloudMesh.renderOrder = 2;
+      cloudMesh.name = "cloud-deck";
       scene.add(cloudMesh);
 
-      dustGeo = createOrbitalDustGeometry(260);
+      dustGeo = createOrbitalDustGeometry(initState.tier === "full" ? 260 : 140);
       dustMat = new THREE.ShaderMaterial({
         uniforms: sharedUniforms(),
         vertexShader: DUST_VERT,
@@ -476,6 +494,7 @@ export function createThreeCloudLayer(
       });
       const dustPoints = new THREE.Points(dustGeo, dustMat);
       dustPoints.renderOrder = 3;
+      dustPoints.name = "orbital-dust";
       scene.add(dustPoints);
 
       mistGeo = new THREE.PlaneGeometry(2, 2);
@@ -504,15 +523,28 @@ export function createThreeCloudLayer(
       map.on("zoomend", onInteractEnd);
       map.on("rotateend", onInteractEnd);
 
-      // Gentle ~10 FPS idle drift ticker (NEVER starves the GPU during drag/rotate!)
+      // Adaptive idle drift ticker (NEVER starves the GPU during drag/rotate or Lite mode!)
+      let lastTickTs = 0;
       driftTimer = setInterval(() => {
         const s = getState();
-        if (!s.enabled || s.reducedMotion || interacting || document.hidden) return;
+        const interval = s.driftIntervalMs ?? 120;
+        if (
+          !s.enabled ||
+          s.reducedMotion ||
+          interval <= 0 ||
+          interacting ||
+          document.hidden
+        ) {
+          return;
+        }
+        const now = performance.now();
+        if (now - lastTickTs < interval) return;
+        lastTickTs = now;
         const z = map.getZoom();
         if (z <= 10.2 || zoomVel > 0.02) {
           map.triggerRepaint();
         }
-      }, 100);
+      }, 60);
     },
     render(gl, options: CustomRenderMethodInput) {
       const state = getState();
@@ -530,6 +562,16 @@ export function createThreeCloudLayer(
       ) {
         return;
       }
+      // Lazily bake cloud texture only if user switched up from Lite -> Balanced/Full
+      if (!cloudTex) {
+        const texW = state.cloudTexWidth === 512 ? 512 : state.cloudTexWidth === 0 ? 0 : 256;
+        if (texW <= 0) return;
+        cloudTex = createBakedCloudTexture(texW, Math.round(texW / 2));
+        for (const mat of [shadowMat, cloudMat, dustMat, mistMat]) {
+          mat.uniforms.uCloudTex.value = cloudTex;
+        }
+      }
+
       const pd = options.defaultProjectionData;
       if (!pd) return;
 
@@ -560,6 +602,12 @@ export function createThreeCloudLayer(
       const tIdx = cloudThemeIndex(state.theme, state.globeSkin);
       const globeMix = pd.projectionTransition;
 
+      // Toggle sub-meshes live by hardware tier (zero geometry rebuild)
+      const shadowObj = scene.getObjectByName("cloud-shadow");
+      if (shadowObj) shadowObj.visible = Boolean(state.showShadows ?? true);
+      const dustObj = scene.getObjectByName("orbital-dust");
+      if (dustObj) dustObj.visible = Boolean(state.showDust ?? true);
+
       for (const mat of [shadowMat, cloudMat, dustMat, mistMat]) {
         mat.uniforms.uTime.value = elapsed;
         (mat.uniforms.uSunDir.value as THREE.Vector3).copy(sunVec);
@@ -583,9 +631,11 @@ export function createThreeCloudLayer(
         renderer.render(scene, camera);
       }
 
-      // Skip mist draw entirely when neither near cloud deck nor actively zooming
+      // Skip mist draw entirely when disabled, or neither near cloud deck nor zooming
+      const allowMist = state.showMist ?? true;
       const mistLikely =
-        (zoom >= 5.0 && zoom <= 10.8) || (zoomVel > 0.04 && zoom >= 2.0 && zoom <= 14.2);
+        allowMist &&
+        ((zoom >= 5.0 && zoom <= 10.8) || (zoomVel > 0.04 && zoom >= 2.0 && zoom <= 14.2));
       if (mistLikely) {
         renderer.render(mistScene, mistCamera);
       }

@@ -427,6 +427,13 @@ export default function RightLayersDeck({
           count: rainFrameCount > 0 ? `${rainFrameCount}f` : "LIVE",
         },
         {
+          id: "clouds",
+          title: "3D Clouds & Mist",
+          description: lowPower ? "Auto-paused in Lite" : "Three.js volumetric",
+          icon: <Cloud className="h-3.5 w-3.5 text-sky-200" />,
+          count: lowPower ? "LITE" : activeLayers.clouds ? "3D" : "OFF",
+        },
+        {
           id: "heatmap",
           title: "Scan Heatmap",
           description: "Saved scans",
