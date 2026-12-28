@@ -170,6 +170,8 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("uptime_s", body)
         self.assertIn("total_inferences", body)
         self.assertIn("ocr_available", body)
+        self.assertIn("ocr_languages", body)
+        self.assertIn("datasets_sync_running", body)
         self.assertIn("ais_configured", body)
         self.assertIn("reliefweb_configured", body)
         self.assertIn("cloudflare_radar_configured", body)
@@ -405,14 +407,62 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertIn("dms", body)
+        self.assertIn("solar", body)
         self.assertEqual(body["capital"]["timezone"], "Asia/Kolkata")
         self.assertEqual(body["air_quality"]["european_aqi"], 45)
         self.assertEqual(len(body["street_imagery"]), 1)
 
+    def test_new_osint_and_sync_endpoints(self):
+        from unittest.mock import patch
+
+        # 1. Solar endpoint
+        sol = self.client.get("/api/osint/solar?lat=28.6139&lon=77.2090&datetime=2026:06:21%2012:00:00")
+        self.assertEqual(sol.status_code, 200)
+        sbody = sol.json()
+        self.assertTrue(sbody["from_exif_timestamp"])
+        self.assertGreater(sbody["solar_elevation_deg"], 60.0)
+        self.assertEqual(sbody["daylight_phase"], "daylight")
+
+        # 2. GeoIP SSRF block & mocked lookup
+        bad_geoip = self.client.get("/api/osint/geoip?target=127.0.0.1")
+        self.assertEqual(bad_geoip.status_code, 400)
+        with patch.object(
+            server,
+            "lookup_host_geoip",
+            return_value={"host": "example.com", "ip": "93.184.216.34", "country_code": "US", "asn": 15133},
+        ):
+            ok_geoip = self.client.get("/api/osint/geoip?target=example.com")
+        self.assertEqual(ok_geoip.status_code, 200)
+        self.assertEqual(ok_geoip.json()["country_code"], "US")
+
+        # 3. Cyclones layer & spatial CCTV filter
+        with patch.object(
+            server,
+            "get_cyclones",
+            return_value=[{"id": "nhc-1", "name": "Test Cyclone", "lat": 15.0, "lon": 85.0}],
+        ):
+            cyc = self.client.get("/api/layers/cyclones")
+        self.assertEqual(cyc.status_code, 200)
+        self.assertEqual(cyc.json()["layer"], "cyclones")
+        self.assertEqual(cyc.json()["count"], 1)
+
+        cctv_near = self.client.get("/api/layers/cctv?lat=28.61&lon=77.21&radius_km=50")
+        self.assertEqual(cctv_near.status_code, 200)
+        self.assertGreaterEqual(cctv_near.json()["count"], 1)
+
+        # 4. Sync status endpoint
+        st = self.client.get("/api/datasets/sync/status")
+        self.assertEqual(st.status_code, 200)
+        self.assertIn("running", st.json())
+        self.assertIn("india_rail_stations", st.json()["geo_stats"]["counts"])
+
 
 class TestOcrAndRerank(unittest.TestCase):
-    def test_ocr_pincode_rto_matching_and_rerank(self):
+    def test_ocr_pincode_rto_rail_std_matching_and_rerank(self):
         from contextlib import closing
+        import csv
+        import io
+        import layers as ly
 
         ds.init_geo_tables()
         with ds._DB_LOCK:
@@ -432,15 +482,36 @@ class TestOcrAndRerank(unittest.TestCase):
                     """
                 )
         try:
-            matches = ds.match_ocr_to_locations(["Shop 4, 499991", "ZZ-99 AB 1234"])
+            matches = ds.match_ocr_to_locations(
+                ["Shop 4, 499991", "ZZ-99 AB 1234", "NDLS JN PLATFORM 1", "Tel: 022-22651234"]
+            )
             kinds = {m["kind"] for m in matches}
             self.assertIn("india_pincode", kinds)
             self.assertIn("india_rto", kinds)
+            self.assertIn("india_railway_station", kinds)
+            self.assertIn("india_std_code", kinds)
 
             raw_preds = [(28.6139, 77.2090, 0.7), (18.53, 73.85, 0.3)]
             reranked, changed = server._apply_ocr_rerank(raw_preds, matches, top_k=2)
             self.assertTrue(changed)
             self.assertAlmostEqual(reranked[0][0], 18.53, places=2)
+
+            # CSV schema validation guard
+            bad_reader = csv.DictReader(io.StringIO("wrong_col1,wrong_col2\n1,2\n"))
+            with self.assertRaises(ValueError):
+                ds._validate_csv_columns(bad_reader, ("ident", "name"), "TestDataset")
+
+            # Bounded layer cache check
+            orig_max = ly._MAX_CACHE_ENTRIES
+            try:
+                ly._MAX_CACHE_ENTRIES = 5
+                for i in range(8):
+                    ly._set_cached(f"unit_test_bound_{i}", 60, i)
+                self.assertLessEqual(len(ly._CACHE), 5)
+            finally:
+                for i in range(8):
+                    ly._CACHE.pop(f"unit_test_bound_{i}", None)
+                ly._MAX_CACHE_ENTRIES = orig_max
         finally:
             with ds._DB_LOCK:
                 with closing(ds._connect()) as conn, conn:

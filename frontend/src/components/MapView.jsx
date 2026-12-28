@@ -7,6 +7,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import CanvasControlsHud from "./CanvasControlsHud.jsx";
 import {
   buildGibsTileUrl,
+  buildGoogleTileUrlFn,
   fetchAllCountryBorders,
   fetchNaturalEarthPlaces,
   fetchStateBorderLines,
@@ -29,15 +30,6 @@ const EARTH_CLOUDS_URL =
   "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/planets/earth_clouds_1024.png";
 const EARTH_NIGHT_URL =
   "https://unpkg.com/three-globe/example/img/earth-night.jpg";
-
-const ESRI_SATELLITE_TILE = (x, y, l) =>
-  `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${l}/${y}/${x}`;
-const ESRI_REFERENCE_TILE = (x, y, l) =>
-  `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${l}/${y}/${x}`;
-const ESRI_TRANSPORTATION_TILE = (x, y, l) =>
-  `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${l}/${y}/${x}`;
-const ESRI_STREET_TILE = (x, y, l) =>
-  `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${l}/${y}/${x}`;
 
 function getSubsolarLatLon(now = new Date()) {
   const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
@@ -578,6 +570,8 @@ export default function MapView({
   highlightCountry = null,
   viewMode = "3d",
   onToggleViewMode = null,
+  autoRotate: autoRotateProp,
+  onToggleAutoRotate = null,
   initialPov = WORLD_POV,
   onPovSync = null,
   dockLeftOffset = 0,
@@ -592,8 +586,12 @@ export default function MapView({
   const telemetryAltRef = useRef(null);
 
   const globeRef = useRef(null);
-  const refOverlayRef = useRef(null);
-  const roadOverlayRef = useRef(null);
+  const tileEngineRef = useRef(null);
+  const lastTileKeyRef = useRef("");
+  const cloudsReadyRef = useRef(false);
+  const flyTimersRef = useRef([]);
+  const syncCameraFnRef = useRef(null);
+  const ensureTileEngineRef = useRef(null);
   const gibsOverlayRef = useRef(null);
   const countryBordersRef = useRef(null);
   const stateBordersRef = useRef(null);
@@ -626,8 +624,21 @@ export default function MapView({
   const onSelectCctvRef = useRef(onSelectCctv);
   const onSelectCountryRef = useRef(onSelectCountry);
   const onPovSyncRef = useRef(onPovSync);
-  const [autoRotate, setAutoRotate] = useState(!effectiveLowPower);
-  const autoRotateRef = useRef(!effectiveLowPower);
+  const [internalAutoRotate, setInternalAutoRotate] = useState(false);
+  const autoRotate =
+    typeof autoRotateProp === "boolean" ? autoRotateProp : internalAutoRotate;
+  const setAutoRotateVal = (next) => {
+    if (onToggleAutoRotate) {
+      if (typeof next === "boolean") {
+        if (next !== autoRotate) onToggleAutoRotate();
+      } else {
+        onToggleAutoRotate();
+      }
+    } else {
+      setInternalAutoRotate(next);
+    }
+  };
+  const autoRotateRef = useRef(false);
 
   const bumpActivity = (durationMs = 2000) => {
     idleUntilRef.current = Math.max(idleUntilRef.current, performance.now() + durationMs);
@@ -685,7 +696,12 @@ export default function MapView({
     if (!globe) return;
     const skin = skinRef.current;
 
-    if (!labelsEnabledRef.current || skin === "hybrid" || skin === "streets") {
+    if (
+      !labelsEnabledRef.current ||
+      skin === "hybrid" ||
+      skin === "satellite" ||
+      skin === "streets"
+    ) {
       globe.customLayerData([]);
       lastLodPovRef.current = { lat: 999, lng: 999, altitude: 999 };
       return;
@@ -769,7 +785,17 @@ export default function MapView({
     const { latDeg, lonDeg } = getSubsolarLatLon(new Date());
     sunUniformRef.current.value.copy(latLonToUnitVec(latDeg, lonDeg));
 
+    const initialTileFn = buildGoogleTileUrlFn(
+      skinRef.current,
+      labelsEnabledRef.current,
+      qMode === "high"
+    );
+    lastTileKeyRef.current = initialTileFn
+      ? `${skinRef.current}:${labelsEnabledRef.current ? 1 : 0}:${qMode === "high" ? 2 : 1}`
+      : "";
+
     const globe = Globe({
+      animateIn: false,
       rendererConfig: {
         antialias: qMode === "high",
         powerPreference: isLow ? "default" : "high-performance",
@@ -781,13 +807,22 @@ export default function MapView({
       .backgroundColor("rgba(0, 0, 0, 0)")
       .globeCurvatureResolution(qMode === "performance" ? 8 : qMode === "high" ? 4 : 5)
       .globeImageUrl(EARTH_ALBEDO_URL)
-      .globeTileEngineUrl(skinRef.current === "day" || skinRef.current === "night" ? null : ESRI_SATELLITE_TILE)
-      .globeTileEngineMaxLevel(qMode === "performance" ? 14 : qMode === "high" ? 17 : 16)
+      .globeTileEngineUrl(initialTileFn)
+      .globeTileEngineMaxLevel(qMode === "performance" ? 16 : qMode === "high" ? 20 : 19)
+      .onGlobeReady(() => {
+        const te = ensureTileEngineRef.current?.();
+        syncCameraFnRef.current?.(povRef.current?.altitude);
+        globeRef.current?.camera()?.updateMatrixWorld?.(true);
+        if (te) {
+          te.updatePov?.(globeRef.current?.camera?.());
+        }
+        bumpActivity(2500);
+      })
       .showAtmosphere(false)
       .showGraticules(false)
       .lights([
-        new THREE.AmbientLight(0xdbeafe, 2.2),
-        new THREE.DirectionalLight(0xffffff, 1.35),
+        new THREE.AmbientLight(0xf8fafc, 2.45),
+        new THREE.DirectionalLight(0xffffff, 1.05),
       ])
       .customLayerData([])
       .customThreeObject((d) => createEarthLabelSprite(d))
@@ -844,6 +879,7 @@ export default function MapView({
       });
 
     const renderer = globe.renderer();
+    const maxAniso = renderer?.capabilities?.getMaxAnisotropy?.() || 1;
     if (renderer) {
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     }
@@ -851,6 +887,49 @@ export default function MapView({
     const scene = globe.scene();
     const radius = globe.getGlobeRadius();
     const texLoader = new THREE.TextureLoader();
+
+    // Lazy helper to attach SlippyMap tuning & async-tile wakeup as soon as ThreeGlobe mounts
+    const ensureTileEngine = () => {
+      if (tileEngineRef.current) return tileEngineRef.current;
+      const g = globeRef.current || globe;
+      const gScene = g?.scene?.();
+      if (!gScene) return null;
+      let found = null;
+      gScene.traverse((obj) => {
+        if (!found && Array.isArray(obj?.thresholds) && typeof obj?.clearTiles === "function") {
+          found = obj;
+        }
+      });
+      if (!found) return null;
+      tileEngineRef.current = found;
+      found.thresholds = Array.from({ length: 30 }, (_, idx) => 14 / Math.pow(2, idx));
+      if (!found.userData._geoPatched) {
+        found.userData._geoPatched = true;
+        const origTileAdd = found.add.bind(found);
+        found.add = function (obj) {
+          if (obj?.material) {
+            const src = String(obj.material.map?.image?.src || "");
+            const zMatch = src.match(/[?&]z=(\d+)/) || src.match(/\/(\d+)\//);
+            const tileZ = zMatch ? Number(zMatch[1]) : found.level;
+            obj.renderOrder = tileZ;
+            if (obj.material.map) {
+              obj.material.map.anisotropy = Math.min(
+                maxAniso,
+                qualityRef.current === "performance" ? 1 : qualityRef.current === "high" ? 8 : 4
+              );
+              obj.material.map.needsUpdate = true;
+            }
+            obj.material.depthWrite = true;
+          }
+          const res = origTileAdd(obj);
+          bumpActivity(900);
+          return res;
+        };
+      }
+      return found;
+    };
+    ensureTileEngineRef.current = ensureTileEngine;
+    ensureTileEngine();
 
     // Inject photorealistic night-side city lights along real UTC solar terminator into globeMaterial
     const placeholderBlack = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
@@ -949,7 +1028,7 @@ export default function MapView({
       new THREE.SphereGeometry(radius * 1.0055, 48, 24),
       cloudMat
     );
-    cloudMesh.visible = qMode !== "performance" && skinRef.current !== "streets";
+    cloudMesh.visible = false;
     scene.add(cloudMesh);
     cloudMeshRef.current = cloudMesh;
 
@@ -960,10 +1039,16 @@ export default function MapView({
           return;
         }
         pbrTexRef.current.clouds = tex;
+        cloudsReadyRef.current = true;
         cloudMat.map = tex;
         cloudMat.alphaMap = tex;
         cloudMat.needsUpdate = true;
-        bumpActivity(400);
+        cloudMesh.visible =
+          qualityRef.current !== "performance" &&
+          skinRef.current !== "streets" &&
+          skinRef.current !== "satellite" &&
+          (povRef.current?.altitude ?? 2) > 0.38;
+        bumpActivity(500);
       });
     }
 
@@ -983,31 +1068,7 @@ export default function MapView({
     scene.add(instMesh);
     instancedRef.current = instMesh;
 
-    // 5. Progressive Overlays (Roads + Boundaries/Places + NASA GIBS)
-    const roadOverlay = createTransparentOverlay(
-      radius * 1.001,
-      9,
-      isLow ? 14 : 16,
-      -1,
-      1.0
-    );
-    roadOverlay.visible = false;
-    scene.add(roadOverlay);
-    roadOverlayRef.current = roadOverlay;
-
-    const refOverlay = createTransparentOverlay(
-      radius * 1.0018,
-      0,
-      isLow ? 14 : 16,
-      -2,
-      1.0
-    );
-    const showOverlay = skinRef.current === "hybrid" && labelsEnabledRef.current;
-    refOverlay.visible = showOverlay;
-    if (showOverlay) refOverlay.tileUrl = ESRI_REFERENCE_TILE;
-    scene.add(refOverlay);
-    refOverlayRef.current = refOverlay;
-
+    // 5. Progressive Overlays (NASA GIBS daily Earth obs)
     const gibsOverlay = createTransparentOverlay(radius * 1.0028, 0, 9, -3, 0.85);
     gibsOverlay.visible = Boolean(gibsRef.current.enabled);
     if (gibsRef.current.enabled) {
@@ -1070,10 +1131,30 @@ export default function MapView({
     controls.dampingFactor = 0.14;
     controls.zoomSpeed = 0.85;
     controls.rotateSpeed = 0.65;
-    controls.minDistance = 101.2;
+    controls.minDistance = radius * 1.00006;
     controls.maxDistance = 480;
-    controls.autoRotate = !isLow;
+    controls.autoRotate = Boolean(autoRotateRef.current);
     controls.autoRotateSpeed = 0.32;
+
+    const syncCameraAndControlsForAlt = (altVal) => {
+      const alt = Math.max(0.00005, altVal ?? 2.15);
+      const cam = globeRef.current?.camera?.();
+      if (cam) {
+        const nextNear = alt < 0.08 ? Math.max(0.0008, Math.min(0.35, alt * 6)) : 0.35;
+        const nextFar = alt < 0.08 ? 420 : 2500;
+        if (cam.near > nextNear * 1.05 || cam.near < nextNear * 0.8 || cam.far !== nextFar) {
+          cam.near = nextNear;
+          cam.far = nextFar;
+          cam.updateProjectionMatrix();
+        }
+      }
+      if (controls) {
+        controls.minDistance = radius * 1.00006;
+        controls.rotateSpeed = Math.max(0.04, Math.min(0.75, 0.02 + alt * 1.35));
+        controls.zoomSpeed = Math.max(0.38, Math.min(0.95, 0.45 + alt * 0.28));
+      }
+    };
+    syncCameraFnRef.current = syncCameraAndControlsForAlt;
 
     let lodTimer = null;
     const handlePovChange = () => {
@@ -1082,47 +1163,36 @@ export default function MapView({
       const pov = globeRef.current.pointOfView();
       povRef.current = pov;
       onPovSyncRef.current?.(pov);
+      syncCameraAndControlsForAlt(pov.altitude);
 
-      // Fade cloud sphere cleanly on city zoom so imagery stays sharp
+      // Fade cloud sphere cleanly on city zoom so Google satellite imagery stays crisp
       if (cloudMeshRef.current && qualityRef.current !== "performance") {
-        const showClouds = skinRef.current !== "streets" && pov.altitude > 0.35;
+        const showClouds =
+          cloudsReadyRef.current &&
+          skinRef.current !== "streets" &&
+          skinRef.current !== "satellite" &&
+          pov.altitude > 0.38;
         cloudMeshRef.current.visible = showClouds;
         if (showClouds) {
-          const factor = Math.min(1, Math.max(0, (pov.altitude - 0.35) / 0.55));
-          cloudMeshRef.current.material.opacity = 0.28 * factor;
+          const factor = Math.min(1, Math.max(0, (pov.altitude - 0.38) / 0.52));
+          cloudMeshRef.current.material.opacity = 0.26 * factor;
         }
       }
 
       const prevO = lastOverlayPovRef.current;
       const relAltChange =
-        Math.abs(pov.altitude - prevO.altitude) / Math.max(0.015, prevO.altitude);
-      const panThreshold = Math.max(0.25, pov.altitude * 3.0);
+        Math.abs(pov.altitude - prevO.altitude) / Math.max(0.0001, prevO.altitude);
+      const panThreshold = Math.max(0.0002, pov.altitude * 0.35);
       const movedEnough =
-        relAltChange > 0.1 ||
+        relAltChange > 0.08 ||
         approxDegDist(pov.lat, pov.lng, prevO.lat, prevO.lng) > panThreshold;
 
       if (movedEnough) {
         lastOverlayPovRef.current = { ...pov };
-        const isHybrid = skinRef.current === "hybrid" && labelsEnabledRef.current;
 
-        if (refOverlayRef.current) {
-          refOverlayRef.current.visible = isHybrid;
-          if (isHybrid) {
-            refOverlayRef.current.updatePov(globeRef.current.camera());
-            enforceSingleTileLevel(refOverlayRef.current);
-          }
-        }
-
-        if (roadOverlayRef.current) {
-          const showRoads = isHybrid && pov.altitude < 0.18;
-          roadOverlayRef.current.visible = showRoads;
-          if (showRoads) {
-            if (!roadOverlayRef.current.tileUrl) {
-              roadOverlayRef.current.tileUrl = ESRI_TRANSPORTATION_TILE;
-            }
-            roadOverlayRef.current.updatePov(globeRef.current.camera());
-            enforceSingleTileLevel(roadOverlayRef.current);
-          }
+        const te = ensureTileEngine();
+        if (te && te.tileUrl) {
+          te.updatePov(globeRef.current.camera());
         }
 
         if (gibsOverlayRef.current && gibsRef.current.enabled) {
@@ -1234,10 +1304,16 @@ export default function MapView({
           const coords = globeRef.current.toGlobeCoords(x, y);
           const pov = globeRef.current.pointOfView();
           if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
-            const eyeKm = Math.round((pov?.altitude ?? 2.15) * 6371);
+            const eyeKm = (pov?.altitude ?? 2.15) * 6371;
+            const eyeStr =
+              eyeKm < 1
+                ? `${Math.round(eyeKm * 1000)} m`
+                : eyeKm < 20
+                ? `${eyeKm.toFixed(1)} km`
+                : `${Math.round(eyeKm).toLocaleString()} km`;
             telemetryDmsRef.current.textContent = formatDms(coords.lat, coords.lng);
             telemetryDecRef.current.textContent = `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
-            telemetryAltRef.current.textContent = `3D · Eye ${eyeKm.toLocaleString()} km`;
+            telemetryAltRef.current.textContent = `3D · Eye ${eyeStr}`;
             telemetryRef.current.style.opacity = "1";
           } else {
             telemetryRef.current.style.opacity = "0";
@@ -1280,8 +1356,24 @@ export default function MapView({
       bumpActivity(500);
     }, 30000);
 
+    let lastTickPov = { lat: 999, lng: 999, altitude: 999 };
     const idleCheckTimer = setInterval(() => {
       if (!globeRef.current || document.hidden) return;
+      if (!animPausedRef.current) {
+        const curPov = globeRef.current.pointOfView();
+        const relA = Math.abs((curPov.altitude ?? 2) - lastTickPov.altitude) / Math.max(0.0001, curPov.altitude ?? 2);
+        if (relA > 0.08 || approxDegDist(curPov.lat, curPov.lng, lastTickPov.lat, lastTickPov.lng) > Math.max(0.0002, (curPov.altitude ?? 2) * 0.3)) {
+          lastTickPov = { ...curPov };
+          povRef.current = curPov;
+          onPovSyncRef.current?.(curPov);
+          syncCameraAndControlsForAlt(curPov.altitude);
+          const te = ensureTileEngine();
+          if (te && te.tileUrl) {
+            globeRef.current.camera()?.updateMatrixWorld?.(true);
+            te.updatePov(globeRef.current.camera());
+          }
+        }
+      }
       if (cloudMeshRef.current && cloudMeshRef.current.visible && qualityRef.current !== "performance") {
         cloudMeshRef.current.rotation.y += 0.0007;
       }
@@ -1314,12 +1406,22 @@ export default function MapView({
 
     globe.pointOfView(initialPov || WORLD_POV, 0);
     globeRef.current = globe;
-    if (showOverlay) {
-      refOverlay.updatePov(globe.camera());
-      enforceSingleTileLevel(refOverlay);
-    }
+    syncCameraAndControlsForAlt((initialPov || WORLD_POV).altitude);
+    controls.update();
+    globe.camera()?.updateMatrixWorld?.(true);
+    ensureTileEngine()?.updatePov?.(globe.camera());
     syncLodLabels(initialPov || WORLD_POV, true);
-    bumpActivity(2500);
+    bumpActivity(6000);
+    const mountRafId = requestAnimationFrame(() => {
+      if (!globeRef.current) return;
+      controls.update();
+      globeRef.current.camera()?.updateMatrixWorld?.(true);
+      const te = ensureTileEngine();
+      if (te) {
+        te.updatePov?.(globeRef.current.camera());
+      }
+      bumpActivity(5000);
+    });
 
     const handleResize = () => {
       if (!containerRef.current || !globeRef.current) return;
@@ -1331,6 +1433,9 @@ export default function MapView({
     window.addEventListener("resize", handleResize);
 
     return () => {
+      cancelAnimationFrame(mountRafId);
+      flyTimersRef.current.forEach((t) => clearTimeout(t));
+      flyTimersRef.current = [];
       clearTimeout(deferTimer);
       clearInterval(sunTimer);
       clearInterval(idleCheckTimer);
@@ -1345,8 +1450,6 @@ export default function MapView({
 
       try {
         globe.globeTileEngineClearCache?.();
-        refOverlayRef.current?.clearTiles?.();
-        roadOverlayRef.current?.clearTiles?.();
         gibsOverlayRef.current?.clearTiles?.();
         disposeObjectTree(instancedRef.current);
         disposeObjectTree(starfieldRef.current);
@@ -1381,8 +1484,7 @@ export default function MapView({
       starfieldRef.current = null;
       instancedRef.current = null;
       errorCircleRef.current = null;
-      refOverlayRef.current = null;
-      roadOverlayRef.current = null;
+      tileEngineRef.current = null;
       gibsOverlayRef.current = null;
       countryBordersRef.current = null;
       stateBordersRef.current = null;
@@ -1409,23 +1511,23 @@ export default function MapView({
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     }
     globe.globeCurvatureResolution(qualityMode === "performance" ? 8 : qualityMode === "high" ? 4 : 5);
-    globe.globeTileEngineMaxLevel(qualityMode === "performance" ? 14 : qualityMode === "high" ? 17 : 16);
+    globe.globeTileEngineMaxLevel(qualityMode === "performance" ? 16 : qualityMode === "high" ? 20 : 19);
     if (cloudMeshRef.current) {
       cloudMeshRef.current.visible =
+        cloudsReadyRef.current &&
         qualityMode !== "performance" &&
         globeSkin !== "streets" &&
-        (povRef.current?.altitude ?? 2) > 0.35;
+        globeSkin !== "satellite" &&
+        (povRef.current?.altitude ?? 2) > 0.38;
     }
     if (qualityMode === "performance") {
-      setAutoRotate(false);
+      setAutoRotateVal(false);
     }
   }, [qualityMode, effectiveLowPower, globeSkin]);
 
-  // Sync labels, borders, skin & NASA GIBS WMTS
+  // Sync labels, borders, Google Earth tiles, skin & NASA GIBS WMTS
   useEffect(() => {
     const globe = globeRef.current;
-    const refOverlay = refOverlayRef.current;
-    const roadOverlay = roadOverlayRef.current;
     const gibsOverlay = gibsOverlayRef.current;
     if (!globe) return;
     bumpActivity(1400);
@@ -1445,59 +1547,43 @@ export default function MapView({
     }
 
     const maxTileLvl =
-      qualityMode === "performance" ? 14 : qualityMode === "high" ? 17 : 16;
+      qualityMode === "performance" ? 16 : qualityMode === "high" ? 20 : 19;
+    const hiDpi = qualityMode === "high";
+    const googleTileFn = buildGoogleTileUrlFn(globeSkin, showEarthLabels, hiDpi);
+    const nextTileKey = googleTileFn
+      ? `${globeSkin}:${showEarthLabels ? 1 : 0}:${hiDpi ? 2 : 1}`
+      : "";
+
+    const tileEngineChanged = nextTileKey !== lastTileKeyRef.current;
+    if (tileEngineChanged) {
+      lastTileKeyRef.current = nextTileKey;
+      globe.globeTileEngineClearCache?.();
+    }
 
     if (globeSkin === "night") {
-      if (refOverlay) refOverlay.visible = false;
-      if (roadOverlay) roadOverlay.visible = false;
       lightsMixUniformRef.current.value = 1.35;
+      if (tileEngineChanged) globe.globeTileEngineUrl(null);
       globe
-        .globeTileEngineUrl(null)
         .globeImageUrl(EARTH_NIGHT_URL)
         .showGraticules(true);
-    } else if (globeSkin === "streets") {
-      if (refOverlay) refOverlay.visible = false;
-      if (roadOverlay) roadOverlay.visible = false;
-      lightsMixUniformRef.current.value = 0.0;
-      globe
-        .globeImageUrl(EARTH_ALBEDO_URL)
-        .globeTileEngineUrl(ESRI_STREET_TILE)
-        .globeTileEngineMaxLevel(maxTileLvl)
-        .showGraticules(false);
     } else if (globeSkin === "day") {
       // Photorealistic 2K PBR Relief Globe + Ocean Specular + Real UTC Terminator Night Lights
-      if (refOverlay) refOverlay.visible = false;
-      if (roadOverlay) roadOverlay.visible = false;
       lightsMixUniformRef.current.value = 1.1;
+      if (tileEngineChanged) globe.globeTileEngineUrl(null);
       globe
-        .globeTileEngineUrl(null)
         .globeImageUrl(EARTH_ALBEDO_URL)
         .showGraticules(false);
     } else {
-      // Google Earth Hybrid: Progressive Satellite + Single-level Boundaries/Places + Zoomed Roads
-      lightsMixUniformRef.current.value = 0.8;
+      // Google Earth Hybrid (lyrs=y / lyrs=s), Pure Google Satellite (lyrs=s), or Google Maps Streets (lyrs=m)
+      lightsMixUniformRef.current.value = 0.7;
       globe
         .globeImageUrl(EARTH_ALBEDO_URL)
-        .globeTileEngineUrl(ESRI_SATELLITE_TILE)
         .globeTileEngineMaxLevel(maxTileLvl)
         .showGraticules(false);
-      if (refOverlay) {
-        refOverlay.visible = showEarthLabels;
-        if (showEarthLabels) {
-          if (!refOverlay.tileUrl) refOverlay.tileUrl = ESRI_REFERENCE_TILE;
-          refOverlay.updatePov(globe.camera());
-          enforceSingleTileLevel(refOverlay);
-        }
+      if (tileEngineChanged) {
+        globe.globeTileEngineUrl(googleTileFn);
       }
-      if (roadOverlay) {
-        const showRoads = showEarthLabels && (povRef.current?.altitude ?? 2) < 0.18;
-        roadOverlay.visible = showRoads;
-        if (showRoads) {
-          if (!roadOverlay.tileUrl) roadOverlay.tileUrl = ESRI_TRANSPORTATION_TILE;
-          roadOverlay.updatePov(globe.camera());
-          enforceSingleTileLevel(roadOverlay);
-        }
-      }
+      ensureTileEngineRef.current?.()?.updatePov?.(globe.camera());
     }
 
     if (gibsOverlay) {
@@ -1621,6 +1707,37 @@ export default function MapView({
     errorCircleRef.current = circle;
     bumpActivity(800);
   }, [predictions, selectedRank]);
+
+  const flyGlobeWithTiles = (povTarget, durationMs = 950) => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    flyTimersRef.current.forEach((t) => clearTimeout(t));
+    flyTimersRef.current = [];
+    bumpActivity(Math.max(1600, durationMs + 1200));
+    globe.pointOfView(povTarget, durationMs);
+    const syncTick = () => {
+      if (!globeRef.current) return;
+      const curPov = globeRef.current.pointOfView();
+      povRef.current = curPov;
+      onPovSyncRef.current?.(curPov);
+      syncCameraFnRef.current?.(curPov?.altitude);
+      const te = ensureTileEngineRef.current?.();
+      if (te && te.tileUrl) {
+        globeRef.current.camera()?.updateMatrixWorld?.(true);
+        te.updatePov(globeRef.current.camera());
+      }
+      if (cloudMeshRef.current && qualityRef.current !== "performance") {
+        cloudMeshRef.current.visible =
+          cloudsReadyRef.current &&
+          skinRef.current !== "streets" &&
+          skinRef.current !== "satellite" &&
+          (curPov?.altitude ?? 2) > 0.38;
+      }
+      bumpActivity(900);
+    };
+    const steps = durationMs > 0 ? [durationMs + 60, durationMs + 500] : [20];
+    flyTimersRef.current = steps.map((ms) => setTimeout(syncTick, ms));
+  };
 
   // Update batched InstancedMesh + minimal HTML pins + Wind/Confidence Arcs
   useEffect(() => {
@@ -2029,7 +2146,7 @@ export default function MapView({
     globe.arcsData(arcs);
 
     if (predictions.length > 0 && !loading) {
-      globe.pointOfView({ lat: predictions[0].lat, lng: predictions[0].lon, altitude: 0.72 }, 950);
+      flyGlobeWithTiles({ lat: predictions[0].lat, lng: predictions[0].lon, altitude: 0.72 }, 950);
     }
 
     return () => {
@@ -2072,9 +2189,8 @@ export default function MapView({
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe || !flyTarget) return;
-    bumpActivity(1600);
-    setAutoRotate(false);
-    globe.pointOfView(
+    setAutoRotateVal(false);
+    flyGlobeWithTiles(
       {
         lat: flyTarget.lat,
         lng: flyTarget.lng,
@@ -2089,18 +2205,16 @@ export default function MapView({
     if (!globe || !selectedRank) return;
     const target = predictions.find((p) => p.rank === selectedRank);
     if (target) {
-      bumpActivity(1200);
-      globe.pointOfView({ lat: target.lat, lng: target.lon, altitude: 0.38 }, 800);
+      flyGlobeWithTiles({ lat: target.lat, lng: target.lon, altitude: 0.38 }, 800);
     }
   }, [selectedRank, predictions]);
 
   const zoomBy = (factor) => {
     const globe = globeRef.current;
     if (!globe) return;
-    bumpActivity(800);
     const pov = globe.pointOfView();
-    const nextAlt = Math.max(0.015, Math.min(3.0, pov.altitude * factor));
-    globe.pointOfView({ ...pov, altitude: nextAlt }, 260);
+    const nextAlt = Math.max(0.00008, Math.min(3.0, pov.altitude * factor));
+    flyGlobeWithTiles({ ...pov, altitude: nextAlt }, 260);
   };
 
   return (
@@ -2117,14 +2231,11 @@ export default function MapView({
       <CanvasControlsHud
         viewMode={viewMode}
         onToggleViewMode={onToggleViewMode}
-        onZoomIn={() => zoomBy(0.65)}
-        onZoomOut={() => zoomBy(1.45)}
-        onResetView={() => {
-          bumpActivity(1000);
-          globeRef.current?.pointOfView(WORLD_POV, 700);
-        }}
+        onZoomIn={() => zoomBy(0.6)}
+        onZoomOut={() => zoomBy(1.55)}
+        onResetView={() => flyGlobeWithTiles(WORLD_POV, 700)}
         autoRotate={autoRotate}
-        onToggleAutoRotate={() => setAutoRotate((v) => !v)}
+        onToggleAutoRotate={() => setAutoRotateVal((v) => !v)}
         rulerMode={rulerMode}
         onToggleRuler={onToggleRuler}
         dockLeftOffset={dockLeftOffset}

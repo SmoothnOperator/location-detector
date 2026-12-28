@@ -151,6 +151,52 @@ export const GIBS_PRODUCTS = [
   { id: "VIIRS_NOAA20_CorrectedReflectance_TrueColor", label: "VIIRS NOAA-20 True Color" },
 ];
 
+const GOOGLE_TILE_HOSTS = [
+  "mt0.google.com",
+  "mt1.google.com",
+  "mt2.google.com",
+  "mt3.google.com",
+];
+
+/**
+ * Resolve Google Maps / Google Earth tile layer parameter (`lyrs`) for basemap skins.
+ * - hybrid: Google Earth satellite imagery + crisp roads, streets, buildings, areas & cities (`y`),
+ *           or pure satellite imagery (`s`) when earth labels are toggled off.
+ * - satellite: pure Google Earth satellite imagery (`s`).
+ * - streets: Google Maps streets, roads, buildings, areas & cities (`m`).
+ */
+export function getGoogleLyrs(globeSkin = "hybrid", showEarthLabels = true) {
+  if (globeSkin === "satellite") return "s";
+  if (globeSkin === "streets") return "m";
+  if (globeSkin === "hybrid") return showEarthLabels ? "y" : "s";
+  return null;
+}
+
+export function buildGoogleTileUrlFn(
+  globeSkin = "hybrid",
+  showEarthLabels = true,
+  hiDpi = true
+) {
+  const lyrs = getGoogleLyrs(globeSkin, showEarthLabels);
+  if (!lyrs) return null;
+  const scaleParam = hiDpi ? "&scale=2" : "";
+  return (x, y, l) => {
+    const host = GOOGLE_TILE_HOSTS[((x + y) & 3)];
+    return `https://${host}/vt/lyrs=${lyrs}&hl=en&x=${x}&y=${y}&z=${l}${scaleParam}`;
+  };
+}
+
+export function buildGoogleLeafletTileUrl(
+  globeSkin = "hybrid",
+  showEarthLabels = true,
+  hiDpi = true
+) {
+  const lyrs = getGoogleLyrs(globeSkin, showEarthLabels);
+  if (!lyrs) return null;
+  const scaleParam = hiDpi ? "&scale=2" : "";
+  return `https://mt{s}.google.com/vt/lyrs=${lyrs}&hl=en&x={x}&y={y}&z={z}${scaleParam}`;
+}
+
 export function buildGibsTileUrl(productId = "MODIS_Terra_CorrectedReflectance_TrueColor", dateStr = "latest") {
   const layer = GIBS_PRODUCTS.some((p) => p.id === productId)
     ? productId

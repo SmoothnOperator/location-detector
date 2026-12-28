@@ -77,6 +77,15 @@ DATASET_CATALOG: List[Dict[str, Any]] = [
         "description": "Maps 6-digit Indian PIN codes and vehicle plate prefixes (e.g. MH12, DL01) to GPS coordinates for OCR matching.",
     },
     {
+        "id": "india-railways",
+        "name": "India Railway Stations & STD Codes",
+        "kind": "sqlite_geo",
+        "size_hint": "~1.5 MB GeoJSON (~8,000+ stations + STD codes)",
+        "license": "ODbL / Community",
+        "source": "https://github.com/datameet/railways",
+        "description": "Maps Indian Railways station codes (e.g. NDLS, CSMT, SBC) and STD telephone area codes to GPS coordinates for OCR matching.",
+    },
+    {
         "id": "osv5m",
         "name": "OpenStreetView-5M (osv5m/osv5m)",
         "kind": "ml_benchmark",
@@ -141,6 +150,10 @@ def list_datasets_status() -> Dict[str, Any]:
         elif ds_id == "india-codes":
             entry["cached_rows"] = counts.get("india_pincodes", 0) + counts.get(
                 "india_rto", 0
+            )
+        elif ds_id == "india-railways":
+            entry["cached_rows"] = counts.get("india_rail_stations", 0) + counts.get(
+                "india_std_codes", 0
             )
         else:
             entry["cached_rows"] = None
@@ -384,6 +397,10 @@ def fetch_dataset_by_id(
         from datasets_store import sync_india_codes
 
         return sync_india_codes()
+    if ds == "india-railways":
+        from datasets_store import sync_india_railways
+
+        return {"india_rail_stations": sync_india_railways()}
     if ds == "osv5m":
         return fetch_osv5m_subset(
             limit=limit, region=region, download_images=download_images

@@ -197,7 +197,7 @@ export default function CanvasControlsHud({
               </div>
               {activeLegendItems.length === 0 ? (
                 <p className="text-[11px] text-slate-400">
-                  No overlay layers enabled. Basemap credits: Esri World Imagery / Street Map, OpenStreetMap, Natural Earth.
+                  No overlay layers enabled. Basemap credits: Google Earth / Google Maps (mt0–mt3), Natural Earth, NASA EOSDIS GIBS.
                 </p>
               ) : (
                 <div className="slim-scroll max-h-56 space-y-1.5 overflow-y-auto pr-1">
@@ -223,7 +223,7 @@ export default function CanvasControlsHud({
                     </div>
                   ))}
                   <div className="border-t border-white/10 pt-1.5 font-mono text-[9px] text-slate-400">
-                    Basemap: Esri, Maxar, Earthstar Geographics, Natural Earth, OSM
+                    Basemap: Google Earth / Google Maps (mt0–mt3), Natural Earth, CARTO
                   </div>
                 </div>
               )}

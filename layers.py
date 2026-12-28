@@ -90,6 +90,9 @@ def _get_cached(key: str):
     return entry["data"] if entry else None
 
 
+_MAX_CACHE_ENTRIES = 512
+
+
 def _set_cached(
     key: str,
     ttl_seconds: float,
@@ -105,6 +108,18 @@ def _set_cached(
             "expires_at": now + ttl_seconds,
             "stale_until": now + ttl_seconds + stale_grace_s,
         }
+        if len(_CACHE) > _MAX_CACHE_ENTRIES:
+            expired = [
+                k for k, v in _CACHE.items()
+                if now >= max(v.get("expires_at", 0.0), v.get("stale_until", 0.0))
+            ]
+            for k in expired:
+                _CACHE.pop(k, None)
+            if len(_CACHE) > _MAX_CACHE_ENTRIES:
+                overflow = len(_CACHE) - _MAX_CACHE_ENTRIES
+                oldest = sorted(_CACHE.items(), key=lambda kv: kv[1].get("expires_at", 0.0))
+                for k, _ in oldest[:overflow]:
+                    _CACHE.pop(k, None)
     return data
 
 
@@ -1707,6 +1722,7 @@ def get_space_weather(min_prob: int = 12, max_points: int = 450) -> List[Dict[st
         return entry["data"]
 
     kp_val = None
+    scales_summary: Optional[Dict[str, Any]] = None
     try:
         kp_rows = _fetch_json(
             "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json",
@@ -1714,6 +1730,20 @@ def get_space_weather(min_prob: int = 12, max_points: int = 450) -> List[Dict[st
         )
         if isinstance(kp_rows, list) and kp_rows:
             kp_val = kp_rows[-1].get("estimated_kp") or kp_rows[-1].get("kp_index")
+    except Exception:
+        pass
+    try:
+        scales_raw = _fetch_json(
+            "https://services.swpc.noaa.gov/products/noaa-scales.json",
+            timeout=5,
+        )
+        cur_scales = scales_raw.get("0") if isinstance(scales_raw, dict) else None
+        if isinstance(cur_scales, dict):
+            scales_summary = {
+                "R": (cur_scales.get("R") or {}).get("Scale"),
+                "S": (cur_scales.get("S") or {}).get("Scale"),
+                "G": (cur_scales.get("G") or {}).get("Scale"),
+            }
     except Exception:
         pass
 
@@ -1745,8 +1775,9 @@ def get_space_weather(min_prob: int = 12, max_points: int = 450) -> List[Dict[st
             "space_weather",
             source="noaa-swpc",
             status="live",
-            attribution="NOAA SWPC OVATION",
+            attribution="NOAA SWPC OVATION & Storm Scales",
             cached=False,
+            extra={"noaa_scales": scales_summary} if scales_summary else None,
         )
         return _set_cached("space_weather", 300, items)
     except Exception:

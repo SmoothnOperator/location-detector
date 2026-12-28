@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import re
 import sqlite3
@@ -41,9 +42,17 @@ UNLOCODE_URL = "https://raw.githubusercontent.com/datasets/un-locode/master/data
 WRI_POWER_PLANTS_URL = "https://raw.githubusercontent.com/wri/global-power-plant-database/master/output_database/global_power_plant_database.csv"
 INDIA_PINCODES_URL = "https://raw.githubusercontent.com/dropdevrahul/pincodes-india/master/pincode.csv"
 INDIA_RTO_URL = "https://raw.githubusercontent.com/kishorek/India-Codes/master/csv/RTO.csv"
+INDIA_RAILWAYS_URL = "https://raw.githubusercontent.com/datameet/railways/master/stations.json"
 
 _PIN_RE = re.compile(r"\b([1-8]\d{5})\b")
 _RTO_RE = re.compile(r"\b([A-Z]{2})[\s\-]?(\d{1,2})\b")
+_STD_RE = re.compile(r"(?:\+91[\s\-]?|(?<![\d.])0)([1-8]\d{1,3})[\s\-]+(\d{5,8})\b")
+_RAIL_CTX_RE = re.compile(
+    r"\b(?:JN|JUNCTION|RLY|RAILWAY|STATION|TERMINUS|CANTT|EXPRESS|STN)\b",
+    re.IGNORECASE,
+)
+_RAIL_CODE_RE = re.compile(r"\b([A-Z]{2,5})\b")
+_HIGHWAY_RE = re.compile(r"\b(NH|SH)[\s\-]?(\d{1,3}[A-Z]?)\b", re.IGNORECASE)
 
 # Fallback India state capitals / metro centers if RTO place lookup needs coarse anchor
 _INDIA_STATE_ANCHORS: Dict[str, Tuple[float, float]] = {
@@ -92,7 +101,118 @@ def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+    except sqlite3.Error:
+        pass
     return conn
+
+
+_CURATED_RAIL_STATIONS: List[Tuple[str, str, str, str, float, float]] = [
+    ("NDLS", "New Delhi", "Delhi", "NR", 28.6429, 77.2191),
+    ("DLI", "Old Delhi Junction", "Delhi", "NR", 28.6619, 77.2280),
+    ("NZM", "Hazrat Nizamuddin", "Delhi", "NR", 28.5877, 77.2508),
+    ("CSMT", "Chhatrapati Shivaji Maharaj Terminus", "Maharashtra", "CR", 18.9398, 72.8355),
+    ("BCT", "Mumbai Central", "Maharashtra", "WR", 18.9696, 72.8193),
+    ("LTT", "Lokmanya Tilak Terminus", "Maharashtra", "CR", 19.0694, 72.8919),
+    ("PUNE", "Pune Junction", "Maharashtra", "CR", 18.5289, 73.8744),
+    ("NGP", "Nagpur Junction", "Maharashtra", "CR", 21.1520, 79.0887),
+    ("HWH", "Howrah Junction", "West Bengal", "ER", 22.5839, 88.3426),
+    ("SDAH", "Sealdah", "West Bengal", "ER", 22.5667, 88.3709),
+    ("MAS", "Puratchi Thalaivar Dr. MGR Central", "Tamil Nadu", "SR", 13.0827, 80.2757),
+    ("SBC", "KSR Bengaluru City Junction", "Karnataka", "SWR", 12.9781, 77.5697),
+    ("YPR", "Yesvantpur Junction", "Karnataka", "SWR", 13.0238, 77.5504),
+    ("SC", "Secunderabad Junction", "Telangana", "SCR", 17.4344, 78.5013),
+    ("HYB", "Hyderabad Deccan", "Telangana", "SCR", 17.3924, 78.4682),
+    ("ADI", "Ahmedabad Junction", "Gujarat", "WR", 23.0265, 72.6008),
+    ("ST", "Surat", "Gujarat", "WR", 21.2052, 72.8407),
+    ("BRC", "Vadodara Junction", "Gujarat", "WR", 22.3106, 73.1812),
+    ("JP", "Jaipur Junction", "Rajasthan", "NWR", 26.9196, 75.7880),
+    ("JU", "Jodhpur Junction", "Rajasthan", "NWR", 26.2845, 73.0221),
+    ("LKO", "Lucknow Charbagh", "Uttar Pradesh", "NR", 26.8317, 80.9219),
+    ("CNB", "Kanpur Central", "Uttar Pradesh", "NCR", 26.4539, 80.3512),
+    ("PRYJ", "Prayagraj Junction", "Uttar Pradesh", "NCR", 25.4461, 81.8342),
+    ("BSB", "Varanasi Junction", "Uttar Pradesh", "NR", 25.3274, 82.9866),
+    ("AGC", "Agra Cantt", "Uttar Pradesh", "NCR", 27.1575, 77.9896),
+    ("PNBE", "Patna Junction", "Bihar", "ECR", 25.6033, 85.1371),
+    ("BPL", "Bhopal Junction", "Madhya Pradesh", "WCR", 23.2683, 77.4126),
+    ("INDB", "Indore Junction", "Madhya Pradesh", "WR", 22.7170, 75.8685),
+    ("ASR", "Amritsar Junction", "Punjab", "NR", 31.6331, 74.8673),
+    ("CDG", "Chandigarh Junction", "Chandigarh", "NR", 30.7016, 76.8214),
+    ("GHY", "Guwahati", "Assam", "NFR", 26.1818, 91.7506),
+    ("BBS", "Bhubaneswar", "Odisha", "ECoR", 20.2669, 85.8436),
+    ("VSKP", "Visakhapatnam Junction", "Andhra Pradesh", "ECoR", 17.7219, 83.2895),
+    ("ERS", "Ernakulam Junction", "Kerala", "SR", 9.9693, 76.2907),
+    ("TVC", "Thiruvananthapuram Central", "Kerala", "SR", 8.4875, 76.9525),
+]
+
+_CURATED_STD_CODES: List[Tuple[str, str, str, float, float]] = [
+    ("11", "New Delhi", "Delhi", 28.6139, 77.2090),
+    ("22", "Mumbai", "Maharashtra", 19.0760, 72.8777),
+    ("33", "Kolkata", "West Bengal", 22.5726, 88.3639),
+    ("44", "Chennai", "Tamil Nadu", 13.0827, 80.2707),
+    ("80", "Bengaluru", "Karnataka", 12.9716, 77.5946),
+    ("40", "Hyderabad", "Telangana", 17.3850, 78.4867),
+    ("20", "Pune", "Maharashtra", 18.5204, 73.8567),
+    ("79", "Ahmedabad", "Gujarat", 23.0225, 72.5714),
+    ("141", "Jaipur", "Rajasthan", 26.9124, 75.7873),
+    ("522", "Lucknow", "Uttar Pradesh", 26.8467, 80.9462),
+    ("512", "Kanpur", "Uttar Pradesh", 26.4499, 80.3319),
+    ("172", "Chandigarh", "Chandigarh", 30.7333, 76.7794),
+    ("484", "Kochi", "Kerala", 9.9312, 76.2673),
+    ("471", "Thiruvananthapuram", "Kerala", 8.5241, 76.9366),
+    ("712", "Nagpur", "Maharashtra", 21.1458, 79.0882),
+    ("755", "Bhopal", "Madhya Pradesh", 23.2599, 77.4126),
+    ("731", "Indore", "Madhya Pradesh", 22.7196, 75.8577),
+    ("612", "Patna", "Bihar", 25.5941, 85.1376),
+    ("674", "Bhubaneswar", "Odisha", 20.2961, 85.8245),
+    ("361", "Guwahati", "Assam", 26.1445, 91.7362),
+    ("891", "Visakhapatnam", "Andhra Pradesh", 17.6868, 83.2185),
+    ("422", "Coimbatore", "Tamil Nadu", 11.0168, 76.9558),
+    ("261", "Surat", "Gujarat", 21.1702, 72.8311),
+    ("265", "Vadodara", "Gujarat", 22.3072, 73.1812),
+    ("161", "Ludhiana", "Punjab", 30.9010, 75.8573),
+    ("183", "Amritsar", "Punjab", 31.6340, 74.8723),
+    ("542", "Varanasi", "Uttar Pradesh", 25.3176, 82.9739),
+    ("562", "Agra", "Uttar Pradesh", 27.1767, 78.0081),
+    ("135", "Dehradun", "Uttarakhand", 30.3165, 78.0322),
+    ("194", "Srinagar", "Jammu and Kashmir", 34.0837, 74.7973),
+    ("651", "Ranchi", "Jharkhand", 23.3441, 85.3096),
+    ("771", "Raipur", "Chhattisgarh", 21.2514, 81.6296),
+    ("832", "Panaji", "Goa", 15.4909, 73.8278),
+]
+
+_CURATED_CCTV_FEEDS: List[Tuple[str, str, str, str, str, float, float, str, str]] = [
+    ("nyc-times-sq", "Times Square Live (NYC)", "New York", "US", "city-cam", 40.758, -73.9855, "https://www.earthcam.com/usa/newyork/timessquare/", "public-directory"),
+    ("london-abbey", "Abbey Road Crossing (London)", "London", "GB", "traffic-cam", 51.532, -0.1773, "https://www.earthcam.com/world/england/london/abbeyroad/", "public-directory"),
+    ("tokyo-shibuya", "Shibuya Crossing (Tokyo)", "Tokyo", "JP", "city-cam", 35.6595, 139.7005, "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", "public-directory"),
+    ("paris-eiffel", "Eiffel Tower Cam (Paris)", "Paris", "FR", "landmark-cam", 48.8584, 2.2945, "https://www.earthcam.com/world/france/paris/", "public-directory"),
+    ("dubai-marina", "Dubai Marina Live", "Dubai", "AE", "harbor-cam", 25.0805, 55.1403, "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", "public-directory"),
+    ("venice-canal", "Grand Canal (Venice)", "Venice", "IT", "harbor-cam", 45.438, 12.3359, "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", "public-directory"),
+    ("singapore-bay", "Marina Bay (Singapore)", "Singapore", "SG", "harbor-cam", 1.2834, 103.8607, "https://www.earthcam.com/world/singapore/", "public-directory"),
+    ("sydney-harbour", "Sydney Harbour Live", "Sydney", "AU", "harbor-cam", -33.8568, 151.2153, "https://www.earthcam.com/world/australia/sydney/", "public-directory"),
+    ("delhi-india-gate", "New Delhi Skyline / Weather Cam", "New Delhi", "IN", "weather-cam", 28.6129, 77.2295, "https://www.windy.com/-Webcams/India/Delhi/New-Delhi/webcams", "public-directory"),
+    ("mumbai-marine", "Mumbai Marine Drive / Coast Cam", "Mumbai", "IN", "harbor-cam", 18.9438, 72.8232, "https://www.windy.com/-Webcams/India/Maharashtra/Mumbai/webcams", "public-directory"),
+    ("bengaluru-sky", "Bengaluru City Weather Cam", "Bengaluru", "IN", "weather-cam", 12.9716, 77.5946, "https://www.windy.com/-Webcams/India/Karnataka/Bengaluru/webcams", "public-directory"),
+    ("chennai-coast", "Chennai Marina Coast Cam", "Chennai", "IN", "harbor-cam", 13.0500, 80.2824, "https://www.windy.com/-Webcams/India/Tamil-Nadu/Chennai/webcams", "public-directory"),
+    ("amsterdam-dam", "Dam Square Live (Amsterdam)", "Amsterdam", "NL", "city-cam", 52.3731, 4.8926, "https://www.skylinewebcams.com/en/webcam/netherlands/north-holland/amsterdam/dam-square.html", "public-directory"),
+    ("zurich-alps", "Zurich Airport & Alps Cam", "Zurich", "CH", "airport-cam", 47.4582, 8.5555, "https://www.windy.com/-Webcams/Switzerland/Zurich/webcams", "public-directory"),
+    ("istanbul-bosphorus", "Bosphorus Strait Cam (Istanbul)", "Istanbul", "TR", "harbor-cam", 41.0422, 29.0077, "https://www.skylinewebcams.com/en/webcam/turkey/marmara/istanbul.html", "public-directory"),
+    ("cairo-pyramids", "Giza Plateau Cam (Cairo)", "Cairo", "EG", "landmark-cam", 29.9792, 31.1342, "https://www.skylinewebcams.com/en/webcam/egypt/giza/cairo/pyramids-of-giza.html", "public-directory"),
+    ("rio-copacabana", "Copacabana Beach Cam (Rio)", "Rio de Janeiro", "BR", "harbor-cam", -22.9711, -43.1825, "https://www.skylinewebcams.com/en/webcam/brazil/rio-de-janeiro/rio-de-janeiro/copacabana.html", "public-directory"),
+    ("miami-port", "PortMiami Live Cam", "Miami", "US", "harbor-cam", 25.7781, -80.1794, "https://www.portmiamiwebcam.com/", "public-directory"),
+]
+
+_CURATED_NEWS_SOURCES: List[Tuple[str, str, str, str, int]] = [
+    ("bbc-world", "BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml", "world", 1),
+    ("aljazeera", "Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", "world", 1),
+    ("the-hindu-national", "The Hindu (India)", "https://www.thehindu.com/news/national/feeder/default.rss", "india", 1),
+    ("the-hindu-intl", "The Hindu (World)", "https://www.thehindu.com/news/international/feeder/default.rss", "world", 1),
+    ("un-news", "UN News", "https://news.un.org/feed/subscribe/en/news/all/rss.xml", "world", 1),
+]
 
 
 def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
@@ -194,6 +314,58 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
         )
         c.execute(
             """
+            CREATE TABLE IF NOT EXISTS india_rail_stations (
+                code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                state TEXT,
+                zone TEXT,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL
+            )
+            """
+        )
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_rail_name ON india_rail_stations(LOWER(name))"
+        )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS india_std_codes (
+                std_code TEXT PRIMARY KEY,
+                city TEXT NOT NULL,
+                state TEXT NOT NULL,
+                lat REAL,
+                lon REAL
+            )
+            """
+        )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cctv_feeds (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                city TEXT,
+                country TEXT,
+                kind TEXT,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL,
+                url TEXT NOT NULL,
+                source TEXT NOT NULL
+            )
+            """
+        )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS news_sources (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                region TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        c.execute(
+            """
             CREATE TABLE IF NOT EXISTS dataset_sync_meta (
                 dataset_name TEXT PRIMARY KEY,
                 row_count INTEGER NOT NULL,
@@ -201,6 +373,34 @@ def init_geo_tables(conn: Optional[sqlite3.Connection] = None) -> None:
                 synced_at TEXT NOT NULL
             )
             """
+        )
+        c.executemany(
+            """
+            INSERT OR IGNORE INTO india_rail_stations (code, name, state, zone, lat, lon)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            _CURATED_RAIL_STATIONS,
+        )
+        c.executemany(
+            """
+            INSERT OR IGNORE INTO india_std_codes (std_code, city, state, lat, lon)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            _CURATED_STD_CODES,
+        )
+        c.executemany(
+            """
+            INSERT OR IGNORE INTO cctv_feeds (id, name, city, country, kind, lat, lon, url, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            _CURATED_CCTV_FEEDS,
+        )
+        c.executemany(
+            """
+            INSERT OR IGNORE INTO news_sources (id, name, url, region, enabled)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            _CURATED_NEWS_SOURCES,
         )
 
     if conn is not None:
@@ -335,11 +535,23 @@ def sync_geonames(include_india_full: bool = False) -> int:
     return len(rows)
 
 
+def _validate_csv_columns(
+    reader: csv.DictReader, required: Iterable[str], dataset_name: str
+) -> None:
+    fields = set(reader.fieldnames or [])
+    missing = [col for col in required if col not in fields]
+    if missing:
+        raise ValueError(
+            f"{dataset_name} CSV schema mismatch: missing columns {missing}"
+        )
+
+
 def sync_airports() -> int:
     """Download OurAirports airports.csv and import major/medium airports into SQLite."""
     init_geo_tables()
     raw_text = _download_bytes(OURAIRPORTS_URL, timeout=45).decode("utf-8", errors="ignore")
     reader = csv.DictReader(io.StringIO(raw_text))
+    _validate_csv_columns(reader, ("ident", "name", "type", "latitude_deg", "longitude_deg"), "OurAirports")
     rows: List[Tuple[Any, ...]] = []
     for r in reader:
         kind = (r.get("type") or "").strip()
@@ -408,6 +620,7 @@ def sync_ports() -> int:
     init_geo_tables()
     raw_text = _download_bytes(UNLOCODE_URL, timeout=45).decode("utf-8", errors="ignore")
     reader = csv.DictReader(io.StringIO(raw_text))
+    _validate_csv_columns(reader, ("Country", "Location", "Function", "Coordinates"), "UN/LOCODE")
     rows: List[Tuple[Any, ...]] = []
     for r in reader:
         func = (r.get("Function") or "").strip()
@@ -461,6 +674,7 @@ def sync_power_plants() -> int:
         "utf-8", errors="ignore"
     )
     reader = csv.DictReader(io.StringIO(raw_text))
+    _validate_csv_columns(reader, ("gppd_idnr", "name", "latitude", "longitude"), "WRI Power Plants")
     rows: List[Tuple[Any, ...]] = []
     for r in reader:
         gid = (r.get("gppd_idnr") or "").strip()
@@ -543,9 +757,11 @@ def sync_india_codes() -> Dict[str, int]:
     pin_text = _download_bytes(INDIA_PINCODES_URL, timeout=60).decode(
         "utf-8", errors="ignore"
     )
+    pin_reader = csv.DictReader(io.StringIO(pin_text))
+    _validate_csv_columns(pin_reader, ("Pincode", "Latitude", "Longitude"), "India PIN codes")
     pin_acc: Dict[str, Dict[str, Any]] = {}
     district_acc: Dict[str, List[Tuple[float, float]]] = {}
-    for r in csv.DictReader(io.StringIO(pin_text)):
+    for r in pin_reader:
         pin = (r.get("Pincode") or "").strip()
         if not _PIN_RE.fullmatch(pin):
             continue
@@ -607,8 +823,10 @@ def sync_india_codes() -> Dict[str, int]:
 
     # 2. India RTO registration codes
     rto_text = _download_bytes(INDIA_RTO_URL, timeout=30).decode("utf-8", errors="ignore")
+    rto_reader = csv.DictReader(io.StringIO(rto_text))
+    _validate_csv_columns(rto_reader, ("RegNo", "Place", "State"), "India RTO")
     rto_rows: List[Tuple[Any, ...]] = []
-    for r in csv.DictReader(io.StringIO(rto_text)):
+    for r in rto_reader:
         reg = re.sub(r"[^A-Z0-9]", "", (r.get("RegNo") or "").upper())
         place = (r.get("Place") or "").strip()
         state = (r.get("State") or "").strip()
@@ -653,6 +871,61 @@ def sync_india_codes() -> Dict[str, int]:
     return {"india_pincodes": len(pin_rows), "india_rto": len(rto_rows)}
 
 
+def sync_india_railways() -> int:
+    """Download DataMeet Indian Railways GeoJSON stations and upsert into SQLite (falls back to curated seed)."""
+    init_geo_tables()
+    rows: List[Tuple[Any, ...]] = []
+    try:
+        raw = json.loads(_download_bytes(INDIA_RAILWAYS_URL, timeout=30).decode("utf-8", errors="ignore"))
+        for feat in raw.get("features") or []:
+            geom = feat.get("geometry") or {}
+            coords = geom.get("coordinates") or []
+            props = feat.get("properties") or {}
+            code = str(props.get("code") or "").strip().upper()
+            name = str(props.get("name") or "").strip()
+            if not code or not name or len(coords) < 2:
+                continue
+            try:
+                lon, lat = float(coords[0]), float(coords[1])
+            except (TypeError, ValueError):
+                continue
+            if not (INDIA_BOUNDS["lat_min"] - 1 <= lat <= INDIA_BOUNDS["lat_max"] + 2 and INDIA_BOUNDS["lon_min"] - 1 <= lon <= INDIA_BOUNDS["lon_max"] + 1):
+                continue
+            rows.append(
+                (
+                    code,
+                    name,
+                    str(props.get("state") or "").strip(),
+                    str(props.get("zone") or "").strip(),
+                    round(lat, 5),
+                    round(lon, 5),
+                )
+            )
+    except Exception:
+        rows = []
+
+    if rows:
+        with _DB_LOCK:
+            with closing(_connect()) as conn, conn:
+                conn.executemany(
+                    """
+                    INSERT INTO india_rail_stations (code, name, state, zone, lat, lon)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(code) DO UPDATE SET
+                        name=excluded.name,
+                        state=excluded.state,
+                        zone=excluded.zone,
+                        lat=excluded.lat,
+                        lon=excluded.lon
+                    """,
+                    rows,
+                )
+                _record_sync(conn, "india_rail_stations", len(rows), INDIA_RAILWAYS_URL)
+        return len(rows)
+
+    return _table_count("india_rail_stations")
+
+
 def sync_all_geo_datasets(include_india_full: bool = False) -> Dict[str, Any]:
     """Sync all geospatial reference tables into SQLite and return counts."""
     counts: Dict[str, Any] = {}
@@ -661,6 +934,10 @@ def sync_all_geo_datasets(include_india_full: bool = False) -> Dict[str, Any]:
     counts["ports"] = sync_ports()
     counts["power_plants"] = sync_power_plants()
     counts.update(sync_india_codes())
+    counts["india_rail_stations"] = sync_india_railways()
+    counts["india_std_codes"] = _table_count("india_std_codes")
+    counts["cctv_feeds"] = _table_count("cctv_feeds")
+    counts["news_sources"] = _table_count("news_sources")
     return counts
 
 
@@ -885,8 +1162,60 @@ def lookup_city_by_text(text: str) -> Optional[Dict[str, Any]]:
             return _lookup_city_with_conn(conn, text)
 
 
+def query_cctv_feeds(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    radius_km: Optional[float] = None,
+    limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """Return SQLite-backed public webcam/traffic-cam directory with optional spatial filtering."""
+    init_geo_tables()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, name, city, country, kind, lat, lon, url, source FROM cctv_feeds ORDER BY id ASC"
+            ).fetchall()
+    items = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "city": r["city"],
+            "country": r["country"],
+            "kind": r["kind"],
+            "lat": float(r["lat"]),
+            "lon": float(r["lon"]),
+            "url": r["url"],
+            "source": r["source"],
+        }
+        for r in rows
+    ]
+    if lat is not None and lon is not None:
+        qlat, qlon = float(lat), float(lon)
+        filtered = []
+        for it in items:
+            d = haversine_km(qlat, qlon, it["lat"], it["lon"])
+            if radius_km is None or d <= float(radius_km):
+                filtered.append({**it, "distance_km": round(d, 1)})
+        filtered.sort(key=lambda x: x["distance_km"])
+        items = filtered
+    return items[: max(1, min(500, int(limit)))]
+
+
+def query_news_sources(enabled_only: bool = True) -> List[Dict[str, Any]]:
+    """Return configured RSS news feed sources from SQLite."""
+    init_geo_tables()
+    sql = "SELECT id, name, url, region, enabled FROM news_sources"
+    if enabled_only:
+        sql += " WHERE enabled = 1"
+    sql += " ORDER BY id ASC"
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
 def match_ocr_to_locations(clues: Iterable[str]) -> List[Dict[str, Any]]:
-    """Resolve OCR text clues against India PIN codes, RTO vehicle codes, and GeoNames cities."""
+    """Resolve OCR clues against India PINs, RTOs, Railway stations, STD codes, and GeoNames cities."""
     init_geo_tables()
     matches: List[Dict[str, Any]] = []
     seen_keys = set()
@@ -943,7 +1272,54 @@ def match_ocr_to_locations(clues: Iterable[str]) -> List[Dict[str, Any]]:
                             }
                         )
 
-                # 3. Direct city name match (if geonames synced)
+                # 3. Indian Railways station code (when railway/station context present)
+                if _RAIL_CTX_RE.search(text):
+                    for code in _RAIL_CODE_RE.findall(text.upper()):
+                        if code in ("JN", "RLY", "STN", "CANTT", "INDIA"):
+                            continue
+                        key = f"rail:{code}"
+                        if key in seen_keys:
+                            continue
+                        row = conn.execute(
+                            "SELECT code, name, state, lat, lon FROM india_rail_stations WHERE code = ?",
+                            (code,),
+                        ).fetchone()
+                        if row is not None:
+                            seen_keys.add(key)
+                            matches.append(
+                                {
+                                    "clue": code,
+                                    "kind": "india_railway_station",
+                                    "label": f"Railway {row['code']} — {row['name']}, {row['state']}",
+                                    "lat": float(row["lat"]),
+                                    "lon": float(row["lon"]),
+                                    "confidence": 0.86,
+                                }
+                            )
+
+                # 4. India STD telephone area codes (e.g. 022-22651234 or +91 80 22211111)
+                for std_code, _subscriber in _STD_RE.findall(text):
+                    key = f"std:{std_code}"
+                    if key in seen_keys:
+                        continue
+                    row = conn.execute(
+                        "SELECT std_code, city, state, lat, lon FROM india_std_codes WHERE std_code = ?",
+                        (std_code,),
+                    ).fetchone()
+                    if row is not None and row["lat"] is not None and row["lon"] is not None:
+                        seen_keys.add(key)
+                        matches.append(
+                            {
+                                "clue": f"0{row['std_code']}",
+                                "kind": "india_std_code",
+                                "label": f"STD 0{row['std_code']} — {row['city']}, {row['state']}",
+                                "lat": float(row["lat"]),
+                                "lon": float(row["lon"]),
+                                "confidence": 0.80,
+                            }
+                        )
+
+                # 5. Direct city name match (if geonames synced)
                 cleaned = re.sub(r"[^A-Za-z\s\-]", " ", text).strip()
                 if len(cleaned) >= 4:
                     city = _lookup_city_with_conn(conn, cleaned)
@@ -974,6 +1350,10 @@ def get_geo_dataset_stats() -> Dict[str, Any]:
         "power_plants",
         "india_pincodes",
         "india_rto",
+        "india_rail_stations",
+        "india_std_codes",
+        "cctv_feeds",
+        "news_sources",
     ]
     counts: Dict[str, int] = {}
     meta: Dict[str, Any] = {}

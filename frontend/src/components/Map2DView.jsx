@@ -4,18 +4,19 @@ import "leaflet/dist/leaflet.css";
 import CanvasControlsHud from "./CanvasControlsHud.jsx";
 import {
   buildGibsTileUrl,
+  buildGoogleLeafletTileUrl,
   fetchAllCountryBorders,
   formatDms,
 } from "../utils/liveFeeds.js";
 import { runGeoTask } from "../utils/workerClient.js";
 
 function altitudeToZoom(alt = 2.15) {
-  const z = Math.round(3.1 - Math.log2(Math.max(0.015, alt)));
-  return Math.max(2, Math.min(16, z));
+  const z = Math.round(3.1 - Math.log2(Math.max(0.00004, alt)));
+  return Math.max(2, Math.min(20, z));
 }
 
 function zoomToAltitude(zoom = 3) {
-  return Math.max(0.015, Math.min(2.9, Math.pow(2, 3.1 - zoom) * 0.85));
+  return Math.max(0.00012, Math.min(2.9, Math.pow(2, 3.1 - zoom) * 0.85));
 }
 
 export default function Map2DView({
@@ -109,7 +110,7 @@ export default function Map2DView({
       center: [initialPov?.lat ?? 20, initialPov?.lng ?? 20],
       zoom: altitudeToZoom(initialPov?.altitude ?? 2.15),
       minZoom: 2,
-      maxZoom: 17,
+      maxZoom: 20,
       zoomControl: false,
       attributionControl: false,
       preferCanvas: true,
@@ -205,27 +206,30 @@ export default function Map2DView({
       refOverlayRef.current = null;
     }
 
-    if (globeSkin === "streets") {
-      baseLayerRef.current = L.tileLayer(
-        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 17 }
-      ).addTo(map);
+    const googleUrl = buildGoogleLeafletTileUrl(globeSkin, showEarthLabels, true);
+    if (googleUrl) {
+      baseLayerRef.current = L.tileLayer(googleUrl, {
+        subdomains: ["0", "1", "2", "3"],
+        tileSize: 256,
+        maxNativeZoom: 20,
+        maxZoom: 20,
+      }).addTo(map);
     } else if (globeSkin === "night") {
       baseLayerRef.current = L.tileLayer(
         "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-        { maxZoom: 17, subdomains: "abcd" }
+        { maxZoom: 20, subdomains: "abcd" }
       ).addTo(map);
     } else {
+      // Relief ("day"): Google Satellite imagery + clean vector borders
       baseLayerRef.current = L.tileLayer(
-        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 17 }
+        "https://mt{s}.google.com/vt/lyrs=s&hl=en&x={x}&y={y}&z={z}&scale=2",
+        {
+          subdomains: ["0", "1", "2", "3"],
+          tileSize: 256,
+          maxNativeZoom: 20,
+          maxZoom: 20,
+        }
       ).addTo(map);
-      if (globeSkin === "hybrid" && showEarthLabels) {
-        refOverlayRef.current = L.tileLayer(
-          "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
-          { maxZoom: 16, pane: "overlayPane" }
-        ).addTo(map);
-      }
     }
 
     if (bordersLayerRef.current) {

@@ -12,10 +12,17 @@ Provides:
 
 from __future__ import annotations
 
+import base64
+import gzip
+import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
+import ssl
+import struct
 import threading
 import time
 import urllib.parse
@@ -30,6 +37,9 @@ from datasets_store import (
     get_geo_dataset_stats,
     init_geo_tables,
     lookup_city_by_text,
+    query_cctv_feeds,
+    query_cities,
+    query_news_sources,
 )
 from geo_utils import get_ssl_context
 from layers import (
@@ -59,6 +69,13 @@ def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+    except sqlite3.Error:
+        pass
     return conn
 
 
@@ -318,14 +335,177 @@ def reliefweb_configured() -> bool:
     return bool(os.getenv("RELIEFWEB_APPNAME", "").strip())
 
 
+_MARITIME_LIVE_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
+
+
+def _fetch_aisstream_vessels(api_key: str, limit: int = 40, duration_s: float = 2.5) -> List[Dict[str, Any]]:
+    """Collect a short live vessel snapshot from aisstream.io via stdlib RFC 6455 TLS WebSocket."""
+    vessels: Dict[str, Dict[str, Any]] = {}
+    ctx = get_ssl_context() or ssl.create_default_context()
+    raw_sock = socket.create_connection(("stream.aisstream.io", 443), timeout=5)
+    sock = ctx.wrap_socket(raw_sock, server_hostname="stream.aisstream.io")
+    try:
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        handshake = (
+            "GET /v0/stream HTTP/1.1\r\n"
+            "Host: stream.aisstream.io\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        sock.sendall(handshake.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return []
+            buf += chunk
+        header_end = buf.index(b"\r\n\r\n") + 4
+        headers_text = buf[:header_end].decode("latin-1", errors="ignore")
+        if "101" not in headers_text.splitlines()[0]:
+            return []
+        extra = buf[header_end:]
+
+        sub_msg = json.dumps(
+            {
+                "APIKey": api_key,
+                "BoundingBoxes": [[[-90, -180], [90, 180]]],
+                "FilterMessageTypes": ["PositionReport"],
+            }
+        ).encode("utf-8")
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(sub_msg))
+        n = len(sub_msg)
+        if n < 126:
+            frame_hdr = struct.pack("!BB", 0x81, 0x80 | n)
+        else:
+            frame_hdr = struct.pack("!BBH", 0x81, 0x80 | 126, n)
+        sock.sendall(frame_hdr + mask + masked)
+        sock.settimeout(1.0)
+
+        deadline = time.time() + duration_s
+        stream_buf = bytearray(extra)
+        while time.time() < deadline and len(vessels) < limit:
+            while len(stream_buf) >= 2:
+                b0, b1 = stream_buf[0], stream_buf[1]
+                opcode = b0 & 0x0F
+                plen = b1 & 0x7F
+                idx = 2
+                if plen == 126:
+                    if len(stream_buf) < 4:
+                        break
+                    plen = struct.unpack("!H", stream_buf[2:4])[0]
+                    idx = 4
+                elif plen == 127:
+                    if len(stream_buf) < 10:
+                        break
+                    plen = struct.unpack("!Q", stream_buf[2:10])[0]
+                    idx = 10
+                if len(stream_buf) < idx + plen:
+                    break
+                payload = bytes(stream_buf[idx : idx + plen])
+                del stream_buf[: idx + plen]
+                if opcode == 0x8:
+                    return list(vessels.values())
+                if opcode == 0x1:
+                    try:
+                        msg = json.loads(payload.decode("utf-8", errors="ignore"))
+                        meta = msg.get("MetaData") or {}
+                        pos = (msg.get("Message") or {}).get("PositionReport") or {}
+                        mmsi = str(meta.get("MMSI") or pos.get("UserID") or "").strip()
+                        lat = pos.get("Latitude") if pos.get("Latitude") is not None else meta.get("latitude")
+                        lon = pos.get("Longitude") if pos.get("Longitude") is not None else meta.get("longitude")
+                        if not mmsi or lat is None or lon is None:
+                            continue
+                        vessels[mmsi] = {
+                            "id": f"ais-{mmsi}",
+                            "mmsi": mmsi,
+                            "name": (meta.get("ShipName") or f"Vessel {mmsi}").strip(),
+                            "lat": round(float(lat), 5),
+                            "lon": round(float(lon), 5),
+                            "sog_kn": pos.get("Sog"),
+                            "cog_deg": pos.get("Cog"),
+                            "kind": "vessel",
+                            "source": "aisstream.io",
+                        }
+                    except Exception:
+                        continue
+            try:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                stream_buf.extend(chunk)
+            except socket.timeout:
+                continue
+    except Exception:
+        pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+    return list(vessels.values())
+
+
+def _fetch_digitraffic_ais(limit: int = 45) -> List[Dict[str, Any]]:
+    """Fetch open live vessel AIS locations from Finnish Digitraffic (free, zero-key)."""
+    url = "https://meri.digitraffic.fi/api/ais/v1/locations"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "LocationDetectorHUD/2.1",
+            "Accept": "application/geo+json",
+            "Accept-Encoding": "gzip",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=7, context=get_ssl_context()) as resp:
+        raw_bytes = resp.read()
+        if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+            raw_bytes = gzip.decompress(raw_bytes)
+        raw = json.loads(raw_bytes.decode("utf-8"))
+    items: List[Dict[str, Any]] = []
+    for feat in raw.get("features") or []:
+        coords = (feat.get("geometry") or {}).get("coordinates") or []
+        props = feat.get("properties") or {}
+        if len(coords) < 2:
+            continue
+        sog = props.get("sog")
+        if sog is not None and float(sog) < 0.5:
+            continue
+        mmsi = str(feat.get("mmsi") or props.get("mmsi") or len(items))
+        items.append(
+            {
+                "id": f"ais-{mmsi}",
+                "mmsi": mmsi,
+                "name": f"MMSI {mmsi}",
+                "lat": round(float(coords[1]), 5),
+                "lon": round(float(coords[0]), 5),
+                "sog_kn": sog,
+                "cog_deg": props.get("cog"),
+                "kind": "vessel",
+                "source": "digitraffic-ais",
+            }
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
 def get_maritime() -> List[Dict[str, Any]]:
-    """Return major global maritime chokepoints & synced UN/LOCODE ports."""
+    """Return global maritime chokepoints, major UN/LOCODE ports, and live AIS vessel telemetry."""
     items = list(MARITIME_CHOKEPOINTS)
     try:
         with _DB_LOCK:
             with closing(_connect()) as conn:
                 rows = conn.execute(
-                    "SELECT locode, country_code, name, lat, lon FROM ports LIMIT 120"
+                    """
+                    SELECT locode, country_code, name, lat, lon
+                    FROM ports
+                    ORDER BY CASE WHEN country_code IN ('CN','SG','US','NL','AE','IN','JP','KR','GB','DE','BR','EG','PA') THEN 0 ELSE 1 END,
+                             locode ASC
+                    LIMIT 140
+                    """
                 ).fetchall()
         for r in rows:
             items.append(
@@ -340,46 +520,68 @@ def get_maritime() -> List[Dict[str, Any]]:
             )
     except Exception:
         pass
+
+    vessels: List[Dict[str, Any]] = []
+    ais_src = "none"
+    if time.time() < _MARITIME_LIVE_CACHE["expires"] and _MARITIME_LIVE_CACHE["items"]:
+        vessels = _MARITIME_LIVE_CACHE["items"]
+        ais_src = vessels[0].get("source", "ais")
+    else:
+        api_key = os.getenv("AISSTREAM_API_KEY", "").strip()
+        if api_key:
+            vessels = _fetch_aisstream_vessels(api_key)
+            if vessels:
+                ais_src = "aisstream.io"
+        if not vessels and os.getenv("DISABLE_LIVE_AIS_FALLBACK") != "1":
+            try:
+                vessels = _fetch_digitraffic_ais(limit=45)
+                if vessels:
+                    ais_src = "digitraffic-ais"
+            except Exception:
+                vessels = []
+        if vessels:
+            _MARITIME_LIVE_CACHE["items"] = vessels
+            _MARITIME_LIVE_CACHE["expires"] = time.time() + 180
+
+    items.extend(vessels)
+    notice = None
+    if not ais_configured():
+        notice = (
+            "AISStream key unset (set AISSTREAM_API_KEY for global vessels); "
+            + ("showing open Digitraffic AIS vessels + ports" if vessels else "showing maritime corridors & ports")
+        )
     record_layer_meta(
         "maritime",
-        source="un-locode+chokepoints",
+        source=f"un-locode+chokepoints+{ais_src}" if vessels else "un-locode+chokepoints",
         status="live",
-        attribution="UN/LOCODE Ports & Maritime Chokepoints",
+        attribution="UN/LOCODE Ports, Maritime Chokepoints & Open AIS",
         cached=False,
-        notice="AIS live vessel stream unconfigured (set AISSTREAM_API_KEY); showing maritime corridors & ports"
-        if not ais_configured()
-        else None,
+        notice=notice,
     )
     return items
 
 
-PUBLIC_CCTV_FEEDS: List[Dict[str, Any]] = [
-    {"id": "nyc-times-sq", "name": "Times Square Live (NYC)", "city": "New York", "lat": 40.758, "lon": -73.9855, "url": "https://www.earthcam.com/usa/newyork/timessquare/", "source": "public-directory"},
-    {"id": "london-abbey", "name": "Abbey Road Crossing (London)", "city": "London", "lat": 51.532, "lon": -0.1773, "url": "https://www.earthcam.com/world/england/london/abbeyroad/", "source": "public-directory"},
-    {"id": "tokyo-shibuya", "name": "Shibuya Crossing (Tokyo)", "city": "Tokyo", "lat": 35.6595, "lon": 139.7005, "url": "https://www.skylinewebcams.com/en/webcam/japan/kanto/tokyo/shibuya-crossing.html", "source": "public-directory"},
-    {"id": "paris-eiffel", "name": "Eiffel Tower Cam (Paris)", "city": "Paris", "lat": 48.8584, "lon": 2.2945, "url": "https://www.earthcam.com/world/france/paris/", "source": "public-directory"},
-    {"id": "dubai-marina", "name": "Dubai Marina Live", "city": "Dubai", "lat": 25.0805, "lon": 55.1403, "url": "https://www.skylinewebcams.com/en/webcam/united-arab-emirates/dubai/dubai/dubai-marina.html", "source": "public-directory"},
-    {"id": "venice-canal", "name": "Grand Canal (Venice)", "city": "Venice", "lat": 45.438, "lon": 12.3359, "url": "https://www.skylinewebcams.com/en/webcam/italia/veneto/venezia/canal-grande.html", "source": "public-directory"},
-    {"id": "singapore-bay", "name": "Marina Bay (Singapore)", "city": "Singapore", "lat": 1.2834, "lon": 103.8607, "url": "https://www.earthcam.com/world/singapore/", "source": "public-directory"},
-    {"id": "sydney-harbour", "name": "Sydney Harbour Live", "city": "Sydney", "lat": -33.8568, "lon": 151.2153, "url": "https://www.earthcam.com/world/australia/sydney/", "source": "public-directory"},
-]
-
-
-def get_cctv_feeds() -> List[Dict[str, Any]]:
-    """Return curated public live webcam directory links with GPS coordinates."""
+def get_cctv_feeds(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    radius_km: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """Return SQLite-backed public live webcam directory with optional spatial filtering."""
+    items = query_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km, limit=150)
     record_layer_meta(
         "cctv",
-        source="public-directory",
+        source="sqlite-public-directory",
         status="live",
         attribution="Public Webcam Directory",
-        cached=True,
+        cached=False,
     )
-    return PUBLIC_CCTV_FEEDS
+    return items
 
 
 _WEATHER_STATIONS = [
     {"city": "New Delhi", "lat": 28.61, "lon": 77.21},
     {"city": "Mumbai", "lat": 19.08, "lon": 72.88},
+    {"city": "Bengaluru", "lat": 12.97, "lon": 77.59},
     {"city": "London", "lat": 51.51, "lon": -0.13},
     {"city": "Paris", "lat": 48.86, "lon": 2.35},
     {"city": "New York", "lat": 40.71, "lon": -74.01},
@@ -390,18 +592,58 @@ _WEATHER_STATIONS = [
     {"city": "Cairo", "lat": 30.04, "lon": 31.24},
     {"city": "Johannesburg", "lat": -26.20, "lon": 28.04},
     {"city": "São Paulo", "lat": -23.55, "lon": -46.63},
+    {"city": "Dubai", "lat": 25.20, "lon": 55.27},
+    {"city": "Toronto", "lat": 43.65, "lon": -79.38},
+    {"city": "Nairobi", "lat": -1.29, "lon": 36.82},
 ]
+
+
+def _get_weather_sample_stations(limit: int = 24) -> List[Dict[str, Any]]:
+    """Select geographically spread stations from GeoNames SQLite (with curated fallback)."""
+    try:
+        cities = query_cities(limit=120, min_pop=1000000)
+        if cities:
+            selected: List[Dict[str, Any]] = []
+            seen_cells = set()
+            for c in cities:
+                cell = (round(float(c["lat"]) / 10.0), round(float(c["lon"]) / 10.0))
+                if cell in seen_cells:
+                    continue
+                seen_cells.add(cell)
+                selected.append(
+                    {
+                        "city": c["name"],
+                        "lat": round(float(c["lat"]), 2),
+                        "lon": round(float(c["lon"]), 2),
+                    }
+                )
+                if len(selected) >= limit:
+                    break
+            if len(selected) >= 8:
+                return selected
+    except Exception:
+        pass
+    return _WEATHER_STATIONS[:limit]
+
 
 _WEATHER_GRID_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
 
 
 def get_weather_grid() -> List[Dict[str, Any]]:
-    """Fetch live temperature, wind speed/direction & rain across 12 global hubs (Open-Meteo batch, cached 300s)."""
+    """Fetch live temperature, wind speed/direction & rain across global hubs (Open-Meteo batch, cached 300s)."""
     if time.time() < _WEATHER_GRID_CACHE["expires"] and _WEATHER_GRID_CACHE["items"]:
+        record_layer_meta(
+            "weather_grid",
+            source="open-meteo",
+            status="cached",
+            attribution="Open-Meteo Live Weather",
+            cached=True,
+        )
         return _WEATHER_GRID_CACHE["items"]
 
-    lats = ",".join(str(s["lat"]) for s in _WEATHER_STATIONS)
-    lons = ",".join(str(s["lon"]) for s in _WEATHER_STATIONS)
+    stations = _get_weather_sample_stations(limit=24)
+    lats = ",".join(str(s["lat"]) for s in stations)
+    lons = ",".join(str(s["lon"]) for s in stations)
     url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(
         {
             "latitude": lats,
@@ -415,7 +657,7 @@ def get_weather_grid() -> List[Dict[str, Any]]:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw if isinstance(raw, list) else [raw]
         items: List[Dict[str, Any]] = []
-        for st, payload in zip(_WEATHER_STATIONS, rows):
+        for st, payload in zip(stations, rows):
             cur = payload.get("current") or {}
             items.append(
                 {
@@ -454,6 +696,7 @@ def get_weather_grid() -> List[Dict[str, Any]]:
 _AIR_QUALITY_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
 _OUTAGES_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
 _DISASTERS_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
+_CYCLONES_CACHE: Dict[str, Any] = {"expires": 0.0, "items": []}
 
 
 def get_air_quality_grid() -> List[Dict[str, Any]]:
@@ -468,8 +711,9 @@ def get_air_quality_grid() -> List[Dict[str, Any]]:
         )
         return _AIR_QUALITY_CACHE["items"]
 
-    lats = ",".join(str(s["lat"]) for s in _WEATHER_STATIONS)
-    lons = ",".join(str(s["lon"]) for s in _WEATHER_STATIONS)
+    stations = _get_weather_sample_stations(limit=24)
+    lats = ",".join(str(s["lat"]) for s in stations)
+    lons = ",".join(str(s["lon"]) for s in stations)
     url = "https://air-quality-api.open-meteo.com/v1/air-quality?" + urllib.parse.urlencode(
         {
             "latitude": lats,
@@ -483,7 +727,7 @@ def get_air_quality_grid() -> List[Dict[str, Any]]:
             raw = json.loads(resp.read().decode("utf-8"))
         rows = raw if isinstance(raw, list) else [raw]
         items: List[Dict[str, Any]] = []
-        for st, payload in zip(_WEATHER_STATIONS, rows):
+        for st, payload in zip(stations, rows):
             cur = payload.get("current") or {}
             items.append(
                 {
@@ -762,9 +1006,84 @@ def get_disasters(limit: int = 35) -> List[Dict[str, Any]]:
     return _DISASTERS_CACHE["items"]
 
 
+def get_cyclones(limit: int = 20) -> List[Dict[str, Any]]:
+    """Fetch active tropical cyclones from NOAA NHC + UN GDACS tropical cyclone alerts (cached 300s)."""
+    if time.time() < _CYCLONES_CACHE["expires"] and _CYCLONES_CACHE["items"]:
+        record_layer_meta(
+            "cyclones",
+            source="nhc+gdacs",
+            status="cached",
+            attribution="NOAA National Hurricane Center + UN GDACS",
+            cached=True,
+        )
+        return _CYCLONES_CACHE["items"][:limit]
+
+    items: List[Dict[str, Any]] = []
+    seen = set()
+    try:
+        req = urllib.request.Request(
+            "https://www.nhc.noaa.gov/CurrentStorms.json",
+            headers={"User-Agent": "LocationDetectorHUD/2.1"},
+        )
+        with urllib.request.urlopen(req, timeout=7, context=get_ssl_context()) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        for storm in raw.get("activeStorms") or []:
+            lat = storm.get("latitudeNumeric")
+            lon = storm.get("longitudeNumeric")
+            if lat is None or lon is None:
+                continue
+            sid = str(storm.get("id") or storm.get("binNumber") or len(items))
+            seen.add(sid)
+            items.append(
+                {
+                    "id": f"nhc-{sid}",
+                    "name": storm.get("name") or "Active Storm",
+                    "classification": storm.get("classification") or "Tropical Cyclone",
+                    "intensity_kt": storm.get("intensity"),
+                    "pressure_mb": storm.get("pressure"),
+                    "movement": storm.get("movementDir"),
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "source": "noaa-nhc",
+                }
+            )
+    except Exception:
+        pass
+
+    try:
+        for d in get_disasters(limit=35):
+            if str(d.get("event_type") or "").upper() == "TC" and d.get("id") not in seen:
+                items.append(
+                    {
+                        "id": d["id"],
+                        "name": d.get("title") or "Tropical Cyclone",
+                        "classification": "TC",
+                        "alert_level": d.get("alert_level"),
+                        "country": d.get("country"),
+                        "lat": float(d["lat"]),
+                        "lon": float(d["lon"]),
+                        "source": d.get("source") or "gdacs",
+                    }
+                )
+    except Exception:
+        pass
+
+    _CYCLONES_CACHE["items"] = items[:limit]
+    _CYCLONES_CACHE["expires"] = time.time() + 300
+    record_layer_meta(
+        "cyclones",
+        source="nhc+gdacs",
+        status="live",
+        attribution="NOAA National Hurricane Center + UN GDACS",
+        cached=False,
+    )
+    return _CYCLONES_CACHE["items"]
+
+
 def refresh_all_snapshots() -> Dict[str, int]:
     """Fetch all backend OSINT feeds and persist latest snapshots to SQLite."""
     init_db()
+    sync_countries(force=False)
     feeds = {
         "earthquakes": get_earthquakes,
         "satellites": get_satellites,
@@ -773,6 +1092,7 @@ def refresh_all_snapshots() -> Dict[str, int]:
         "metar": get_metar_reports,
         "wildfires": get_eonet_events,
         "disasters": get_disasters,
+        "cyclones": get_cyclones,
         "news": get_gdelt_incidents,
         "live_news": get_live_news,
         "cables": get_submarine_cables,
@@ -860,6 +1180,14 @@ _PLACE_LOOKUP: Dict[str, Tuple[str, float, float]] = {
     "india": ("India", 28.61, 77.21),
     "new delhi": ("New Delhi", 28.61, 77.21),
     "mumbai": ("Mumbai", 19.08, 72.88),
+    "bengaluru": ("Bengaluru", 12.97, 77.59),
+    "bangalore": ("Bengaluru", 12.97, 77.59),
+    "chennai": ("Chennai", 13.08, 80.27),
+    "kolkata": ("Kolkata", 22.57, 88.36),
+    "hyderabad": ("Hyderabad", 17.39, 78.49),
+    "pune": ("Pune", 18.52, 73.86),
+    "ahmedabad": ("Ahmedabad", 23.02, 72.57),
+    "kashmir": ("Jammu & Kashmir", 34.08, 74.80),
     "pakistan": ("Pakistan", 33.68, 73.05),
     "afghanistan": ("Afghanistan", 34.56, 69.21),
     "bangladesh": ("Bangladesh", 23.81, 90.41),
@@ -961,20 +1289,30 @@ def _parse_rss_items(xml_bytes: bytes, source_label: str, limit: int = 12) -> Li
     return items
 
 
-def get_live_news(limit: int = 24) -> List[Dict[str, Any]]:
-    """Fetch live global news headlines via free BBC World & Al Jazeera RSS feeds (cached 180s).
+def get_live_news(limit: int = 30) -> List[Dict[str, Any]]:
+    """Fetch live global news headlines via SQLite-configured RSS feeds (cached 180s).
 
-    Falls back to USGS Significant Events if both RSS feeds are unreachable.
+    Falls back to USGS Significant Events if all RSS feeds are unreachable.
     """
     if time.time() < _LIVE_NEWS_CACHE["expires"] and _LIVE_NEWS_CACHE["items"]:
         return _LIVE_NEWS_CACHE["items"][:limit]
 
+    try:
+        db_feeds = [
+            (s["name"], s["url"])
+            for s in query_news_sources(enabled_only=True)
+            if s.get("url")
+        ]
+    except Exception:
+        db_feeds = []
+    feed_list = db_feeds or _NEWS_RSS_FEEDS
+
     collected: List[Dict[str, Any]] = []
-    for source_label, feed_url in _NEWS_RSS_FEEDS:
+    for source_label, feed_url in feed_list:
         try:
             req = urllib.request.Request(feed_url, headers={"User-Agent": "LocationDetectorHUD/2.0"})
             with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
-                collected.extend(_parse_rss_items(resp.read(), source_label, limit=12))
+                collected.extend(_parse_rss_items(resp.read(), source_label, limit=8))
         except Exception:
             continue
 
@@ -1012,6 +1350,80 @@ _COUNTRIES_JSON_URL = "https://raw.githubusercontent.com/mledoze/countries/maste
 _WB_BULK_POP_URL = "https://api.worldbank.org/v2/country/all/indicator/SP.POP.TOTL?format=json&mrnev=1&per_page=350"
 _COUNTRIES_TTL_S = 86400  # 24h
 _INDICATORS_TTL_S = 7 * 86400  # 7 days
+
+
+def _fetch_wb_bulk_indicator(indicator: str) -> Dict[str, Tuple[float, str]]:
+    """Fetch latest value + year per ISO3 code for one World Bank indicator in a single request."""
+    url = (
+        f"https://api.worldbank.org/v2/country/all/indicator/{indicator}"
+        "?format=json&mrnev=1&per_page=350"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
+        with urllib.request.urlopen(req, timeout=12, context=get_ssl_context()) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
+        out: Dict[str, Tuple[float, str]] = {}
+        for row in rows or []:
+            iso3 = str(row.get("countryiso3code") or "").upper()
+            val = row.get("value")
+            if iso3 and isinstance(val, (int, float)):
+                out[iso3] = (float(val), str(row.get("date") or ""))
+        return out
+    except Exception:
+        return {}
+
+
+def sync_country_indicators_bulk(force: bool = False) -> int:
+    """Bulk-populate World Bank GDP, internet %, and population density for all countries in 3 API calls."""
+    init_db()
+    with _DB_LOCK:
+        with closing(_connect()) as conn:
+            row = conn.execute("SELECT COUNT(*), MAX(fetched_at) FROM country_indicators").fetchone()
+    count, last_fetched = int(row[0] or 0), row[1]
+    if not force and count >= 150 and last_fetched:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(last_fetched)).total_seconds()
+            if age < _INDICATORS_TTL_S:
+                return count
+        except ValueError:
+            pass
+
+    gdp_map = _fetch_wb_bulk_indicator("NY.GDP.MKTP.CD")
+    net_map = _fetch_wb_bulk_indicator("IT.NET.USER.ZS")
+    den_map = _fetch_wb_bulk_indicator("EN.POP.DNST")
+    all_iso3 = set(gdp_map) | set(net_map) | set(den_map)
+    if not all_iso3:
+        return count
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = []
+    for code in sorted(all_iso3):
+        gdp_v, gdp_y = gdp_map.get(code, (None, None))
+        net_v, net_y = net_map.get(code, (None, None))
+        den_v, den_y = den_map.get(code, (None, None))
+        rows.append((code, gdp_v, gdp_y, net_v, net_y, den_v, den_y, now_iso))
+
+    with _DB_LOCK:
+        with closing(_connect()) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO country_indicators (
+                    iso3, gdp_usd, gdp_year, internet_pct, internet_year,
+                    pop_density, density_year, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(iso3) DO UPDATE SET
+                    gdp_usd=COALESCE(excluded.gdp_usd, country_indicators.gdp_usd),
+                    gdp_year=COALESCE(excluded.gdp_year, country_indicators.gdp_year),
+                    internet_pct=COALESCE(excluded.internet_pct, country_indicators.internet_pct),
+                    internet_year=COALESCE(excluded.internet_year, country_indicators.internet_year),
+                    pop_density=COALESCE(excluded.pop_density, country_indicators.pop_density),
+                    density_year=COALESCE(excluded.density_year, country_indicators.density_year),
+                    fetched_at=excluded.fetched_at
+                """,
+                rows,
+            )
+    return len(rows)
 
 
 def _fetch_wb_bulk_population() -> Dict[str, int]:
@@ -1149,6 +1561,7 @@ def sync_countries(force: bool = False) -> int:
                 """,
                 to_insert,
             )
+    sync_country_indicators_bulk(force=force)
     return len(to_insert)
 
 
@@ -1286,3 +1699,80 @@ def get_country_detail(code_or_name: str, include_indicators: bool = True) -> Op
     if include_indicators:
         detail["indicators"] = get_country_indicators(row["iso3"])
     return detail
+
+
+_GEOIP_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def lookup_host_geoip(target: str) -> Dict[str, Any]:
+    """Resolve a public IP address or hostname/URL to GeoIP & ASN metadata (SSRF-guarded)."""
+    raw = (target or "").strip()
+    if not raw:
+        raise ValueError("target host or IP is required")
+    if "://" in raw:
+        host = urllib.parse.urlparse(raw).hostname or ""
+    else:
+        host = raw.split("/")[0].split(":")[0].strip()
+    if not host or host.lower() in ("localhost", "0.0.0.0"):
+        raise ValueError("Localhost targets are not allowed")
+
+    try:
+        addr_infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve host: {host}") from exc
+
+    resolved_ip = None
+    for info in addr_infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise ValueError("Private or loopback IP addresses are blocked")
+        if resolved_ip is None:
+            resolved_ip = ip_str
+
+    if not resolved_ip:
+        raise ValueError(f"No valid public IP resolved for {host}")
+
+    now = time.time()
+    cached = _GEOIP_CACHE.get(resolved_ip)
+    if cached and now < cached[0]:
+        return {**cached[1], "host": host, "cached": True}
+
+    url = f"https://ipwho.is/{urllib.parse.quote(resolved_ip)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "LocationDetectorHUD/2.1"})
+    with urllib.request.urlopen(req, timeout=6, context=get_ssl_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("success", True):
+        raise ValueError(data.get("message") or "GeoIP lookup failed")
+
+    conn_info = data.get("connection") or {}
+    res = {
+        "host": host,
+        "ip": resolved_ip,
+        "country": data.get("country"),
+        "country_code": data.get("country_code"),
+        "region": data.get("region"),
+        "city": data.get("city"),
+        "lat": data.get("latitude"),
+        "lon": data.get("longitude"),
+        "asn": conn_info.get("asn"),
+        "org": conn_info.get("org") or conn_info.get("isp"),
+        "timezone": (data.get("timezone") or {}).get("id"),
+        "source": "ipwho.is",
+        "cached": False,
+    }
+    _GEOIP_CACHE[resolved_ip] = (now + 3600, res)
+    if len(_GEOIP_CACHE) > 256:
+        oldest_key = min(_GEOIP_CACHE.items(), key=lambda kv: kv[1][0])[0]
+        _GEOIP_CACHE.pop(oldest_key, None)
+    return res

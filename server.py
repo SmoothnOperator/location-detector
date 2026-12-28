@@ -13,6 +13,7 @@ Features:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import ipaddress
@@ -24,6 +25,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,6 +42,7 @@ from backend_data import (
     get_cctv_feeds,
     get_countries,
     get_country_detail,
+    get_cyclones,
     get_data_summary,
     get_disasters,
     get_internet_outages,
@@ -47,6 +50,7 @@ from backend_data import (
     get_maritime,
     get_weather_grid,
     list_scans,
+    lookup_host_geoip,
     record_scan,
     refresh_all_snapshots,
     reliefweb_configured,
@@ -61,6 +65,7 @@ from datasets_store import (
 from geo_utils import (
     INDIA_CENTER,
     compute_metrics,
+    evaluate_solar_consistency,
     extract_exif_gps,
     format_dms,
     get_ssl_context,
@@ -91,7 +96,7 @@ from layers import (
     get_submarine_cables,
     get_weather_at,
 )
-from ocr_utils import extract_ocr_clues, is_ocr_available
+from ocr_utils import extract_ocr_clues, get_ocr_languages, is_ocr_available
 from predictor import LocationPredictor
 
 # ---------------------------------------------------------------------------
@@ -109,6 +114,14 @@ _INFERENCE_COUNT = 0
 _INFERENCE_TOTAL_MS = 0.0
 _RATE_BUCKETS: Dict[str, List[float]] = {}
 _STOP_EVENT = threading.Event()
+_SYNC_LOCK = threading.Lock()
+_SYNC_STATE: Dict[str, Any] = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "last_counts": None,
+    "last_error": None,
+}
 
 
 def _bg_refresh_loop(interval_s: int) -> None:
@@ -186,8 +199,21 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 
 
+def _extract_client_ip(request: Request) -> str:
+    """Resolve caller IP safely across direct connections and reverse proxies."""
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    xri = request.headers.get("x-real-ip", "").strip()
+    if xri:
+        return xri
+    return request.client.host if request.client else "unknown"
+
+
 def check_rate_limit(client_ip: str) -> None:
-    """In-memory per-IP sliding-window rate limit."""
+    """In-memory per-IP sliding-window rate limit with stale-bucket pruning."""
     now = time.time()
     cutoff = now - RATE_LIMIT_WINDOW_S
     with _METRICS_LOCK:
@@ -199,6 +225,13 @@ def check_rate_limit(client_ip: str) -> None:
             )
         hits.append(now)
         _RATE_BUCKETS[client_ip] = hits
+        if len(_RATE_BUCKETS) > 1000:
+            stale_ips = [
+                ip for ip, ts in _RATE_BUCKETS.items()
+                if not ts or ts[-1] <= cutoff
+            ]
+            for ip in stale_ips:
+                _RATE_BUCKETS.pop(ip, None)
 
 
 def validate_public_image_url(raw_url: str) -> str:
@@ -460,6 +493,7 @@ def health():
         "vram_gb": vram_gb,
         "cuda_version": cuda_ver,
         "ocr_available": is_ocr_available(),
+        "ocr_languages": get_ocr_languages(),
         "ais_configured": ais_configured(),
         "firms_configured": bool(os.getenv("FIRMS_MAP_KEY", "").strip()),
         "reliefweb_configured": reliefweb_configured(),
@@ -472,6 +506,7 @@ def health():
         "uptime_s": round(time.time() - _START_TIME, 1),
         "total_inferences": total,
         "avg_inference_ms": avg_ms,
+        "datasets_sync_running": bool(_SYNC_STATE["running"]),
         "india_center": INDIA_CENTER,
         "geo_datasets": get_geo_dataset_stats()["counts"],
     }
@@ -507,6 +542,7 @@ def get_layer(
     layer_name: str,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
+    radius_km: Optional[float] = None,
     lamin: Optional[float] = None,
     lomin: Optional[float] = None,
     lamax: Optional[float] = None,
@@ -523,18 +559,31 @@ def get_layer(
             else None
         )
         items = get_flights(bbox=bbox)
-        save_layer_snapshot(name, items)
-        return {"layer": name, "count": len(items), "items": items, **get_layer_meta(name)}
+        meta = get_layer_meta(name)
+        if not meta.get("cached"):
+            save_layer_snapshot(name, items)
+        return {"layer": name, "count": len(items), "items": items, **meta}
 
     if name == "news":
         items = get_gdelt_incidents(theme=theme or "all", query=query, min_count=min_count)
-        save_layer_snapshot(name, items)
-        return {"layer": name, "count": len(items), "items": items, **get_layer_meta(name)}
+        meta = get_layer_meta(name)
+        if not meta.get("cached"):
+            save_layer_snapshot(name, items)
+        return {"layer": name, "count": len(items), "items": items, **meta}
 
     if name == "metar":
         items = get_metar_reports(lat=lat, lon=lon)
-        save_layer_snapshot(name, items)
-        return {"layer": name, "count": len(items), "items": items, **get_layer_meta(name)}
+        meta = get_layer_meta(name)
+        if not meta.get("cached"):
+            save_layer_snapshot(name, items)
+        return {"layer": name, "count": len(items), "items": items, **meta}
+
+    if name == "cctv":
+        items = get_cctv_feeds(lat=lat, lon=lon, radius_km=radius_km)
+        meta = get_layer_meta(name)
+        if lat is None and lon is None and not meta.get("cached"):
+            save_layer_snapshot(name, items)
+        return {"layer": name, "count": len(items), "items": items, **meta}
 
     handlers = {
         "earthquakes": get_earthquakes,
@@ -542,13 +591,13 @@ def get_layer(
         "mil_flights": get_mil_flights,
         "wildfires": get_eonet_events,
         "disasters": get_disasters,
+        "cyclones": get_cyclones,
         "cables": get_submarine_cables,
         "landing_points": get_cable_landing_points,
         "hubs": get_hubs,
         "capitals": get_capitals,
         "cities": get_cities,
         "maritime": get_maritime,
-        "cctv": get_cctv_feeds,
         "weather_grid": get_weather_grid,
         "air_quality": get_air_quality_grid,
         "space_weather": get_space_weather,
@@ -560,8 +609,10 @@ def get_layer(
     }
     if name in handlers:
         items = handlers[name]()
-        save_layer_snapshot(name, items)
-        payload = {"layer": name, "count": len(items), "items": items, **get_layer_meta(name)}
+        meta = get_layer_meta(name)
+        if not meta.get("cached"):
+            save_layer_snapshot(name, items)
+        payload = {"layer": name, "count": len(items), "items": items, **meta}
         if name == "maritime":
             payload["ais_configured"] = ais_configured()
         return payload
@@ -584,11 +635,50 @@ def datasets_catalog():
     return list_datasets_status()
 
 
+def _run_geo_sync_job(include_india_full: bool) -> Dict[str, Any]:
+    with _SYNC_LOCK:
+        _SYNC_STATE["running"] = True
+        _SYNC_STATE["started_at"] = time.time()
+        _SYNC_STATE["last_error"] = None
+    try:
+        counts = sync_all_geo_datasets(include_india_full=include_india_full)
+        with _SYNC_LOCK:
+            _SYNC_STATE["last_counts"] = counts
+            _SYNC_STATE["finished_at"] = time.time()
+        return counts
+    except Exception as exc:
+        with _SYNC_LOCK:
+            _SYNC_STATE["last_error"] = str(exc)
+            _SYNC_STATE["finished_at"] = time.time()
+        raise
+    finally:
+        with _SYNC_LOCK:
+            _SYNC_STATE["running"] = False
+
+
 @app.post("/api/datasets/sync")
-def datasets_sync(include_india_full: bool = False):
-    """Download & index GeoNames, OurAirports, UN/LOCODE, Power Plants & India PIN/RTO into SQLite."""
-    counts = sync_all_geo_datasets(include_india_full=include_india_full)
+def datasets_sync(include_india_full: bool = False, background: bool = False):
+    """Download & index GeoNames, OurAirports, UN/LOCODE, Power Plants & India PIN/RTO/Rail into SQLite."""
+    if background:
+        with _SYNC_LOCK:
+            if _SYNC_STATE["running"]:
+                return {"status": "already_running", **_SYNC_STATE}
+        t = threading.Thread(
+            target=_run_geo_sync_job, args=(include_india_full,), daemon=True
+        )
+        t.start()
+        return {"status": "started", "running": True}
+
+    counts = _run_geo_sync_job(include_india_full=include_india_full)
     return {"status": "ok", "counts": counts, "geo_stats": get_geo_dataset_stats()}
+
+
+@app.get("/api/datasets/sync/status")
+def datasets_sync_status():
+    """Return status of background or recent geospatial dataset sync job."""
+    with _SYNC_LOCK:
+        state = dict(_SYNC_STATE)
+    return {**state, "geo_stats": get_geo_dataset_stats()}
 
 
 @app.post("/api/datasets/fetch")
@@ -638,20 +728,51 @@ def delete_scans():
     return {"status": "ok", "deleted": deleted}
 
 
-@app.get("/api/point-intel")
-def point_intel(lat: float, lon: float):
-    """Return exact timezone, weather, air quality, landmarks, Panoramax street imagery & place name."""
+@app.get("/api/osint/geoip")
+def osint_geoip(target: str):
+    """Resolve a public domain, URL, or IP address to GeoIP & ASN metadata (SSRF-guarded)."""
+    try:
+        return lookup_host_geoip(target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"GeoIP lookup failed: {exc}") from exc
+
+
+@app.get("/api/osint/solar")
+def osint_solar(lat: float, lon: float, datetime: Optional[str] = None):
+    """Compute solar elevation, azimuth, shadow direction, and daylight phase at (lat, lon)."""
     return {
         "lat": round(lat, 5),
         "lon": round(lon, 5),
-        "dms": format_dms(lat, lon),
-        "capital": get_nearest_capital(lat, lon),
-        "weather": get_weather_at(lat, lon),
-        "air_quality": get_air_quality_at(lat, lon),
-        "nearby_landmarks": get_nearby_landmarks(lat, lon)[:6],
-        "street_imagery": get_street_imagery_near(lat, lon)[:3],
-        "place_name": _reverse_geocode(lat, lon),
+        **evaluate_solar_consistency(lat, lon, exif_datetime=datetime),
     }
+
+
+@app.get("/api/point-intel")
+def point_intel(lat: float, lon: float):
+    """Return timezone, solar geometry, weather, AQI, landmarks, street imagery & place name concurrently."""
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_cap = pool.submit(get_nearest_capital, lat, lon)
+        f_weather = pool.submit(get_weather_at, lat, lon)
+        f_aq = pool.submit(get_air_quality_at, lat, lon)
+        f_landmarks = pool.submit(get_nearby_landmarks, lat, lon)
+        f_street = pool.submit(get_street_imagery_near, lat, lon)
+        f_place = pool.submit(_reverse_geocode, lat, lon)
+        f_solar = pool.submit(evaluate_solar_consistency, lat, lon, None)
+
+        return {
+            "lat": round(lat, 5),
+            "lon": round(lon, 5),
+            "dms": format_dms(lat, lon),
+            "capital": f_cap.result(),
+            "weather": f_weather.result(),
+            "air_quality": f_aq.result(),
+            "solar": f_solar.result(),
+            "nearby_landmarks": (f_landmarks.result() or [])[:6],
+            "street_imagery": (f_street.result() or [])[:3],
+            "place_name": f_place.result(),
+        }
 
 
 @app.get("/api/country/{code}")
@@ -677,45 +798,83 @@ def country_intel(code: str):
         out.sort(key=lambda x: x["distance_km"])
         return out
 
-    news_hits = []
-    try:
-        for n in get_live_news(limit=24):
-            loc = (n.get("location") or "").lower()
-            title = (n.get("title") or "").lower()
-            if (cname and (cname in loc or cname in title)) or (ccap and (ccap in loc or ccap in title)):
-                news_hits.append(n)
-    except Exception:
-        pass
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        f_weather = pool.submit(get_weather_at, clat, clon)
+        f_aq = pool.submit(get_air_quality_at, clat, clon)
+        f_news = pool.submit(get_live_news, 24)
+        f_hubs = pool.submit(get_hubs)
+        f_cctv = pool.submit(get_cctv_feeds)
+        f_quakes = pool.submit(get_earthquakes)
+        f_fires = pool.submit(get_eonet_events)
+        f_flights = pool.submit(get_flights)
 
-    hubs_near = _within(get_hubs(), 1500)
-    cctv_near = _within(get_cctv_feeds(), 2200)
-    quakes_near = _within(get_earthquakes(), 1800)
-    fires_near = _within(get_eonet_events(), 1800)
-    flights_near = _within(get_flights(), 1200)
+        news_hits = []
+        try:
+            for n in f_news.result():
+                loc = (n.get("location") or "").lower()
+                title = (n.get("title") or "").lower()
+                if (cname and (cname in loc or cname in title)) or (ccap and (ccap in loc or ccap in title)):
+                    news_hits.append(n)
+        except Exception:
+            pass
 
-    return {
-        **detail,
-        "weather": get_weather_at(clat, clon),
-        "air_quality": get_air_quality_at(clat, clon),
-        "activity": {
-            "news": news_hits[:5],
-            "news_count": len(news_hits),
-            "earthquakes": quakes_near[:5],
-            "earthquakes_count": len(quakes_near),
-            "wildfires": fires_near[:5],
-            "wildfires_count": len(fires_near),
-            "flights_count": len(flights_near),
-            "hubs": hubs_near[:5],
-            "hubs_count": len(hubs_near),
-            "cctv": cctv_near[:3],
-            "cctv_count": len(cctv_near),
-        },
-    }
+        hubs_near = _within(f_hubs.result(), 1500)
+        cctv_near = _within(f_cctv.result(), 2200)
+        quakes_near = _within(f_quakes.result(), 1800)
+        fires_near = _within(f_fires.result(), 1800)
+        flights_near = _within(f_flights.result(), 1200)
+
+        return {
+            **detail,
+            "weather": f_weather.result(),
+            "air_quality": f_aq.result(),
+            "activity": {
+                "news": news_hits[:5],
+                "news_count": len(news_hits),
+                "earthquakes": quakes_near[:5],
+                "earthquakes_count": len(quakes_near),
+                "wildfires": fires_near[:5],
+                "wildfires_count": len(fires_near),
+                "flights_count": len(flights_near),
+                "hubs": hubs_near[:5],
+                "hubs_count": len(hubs_near),
+                "cctv": cctv_near[:3],
+                "cctv_count": len(cctv_near),
+            },
+        }
 
 
 # ---------------------------------------------------------------------------
 # Prediction & Batch Evaluation Endpoints
 # ---------------------------------------------------------------------------
+
+
+def _fetch_remote_image_bytes(safe_url: str) -> bytes:
+    req = urllib.request.Request(
+        safe_url,
+        headers={"User-Agent": "LocationDetectorHUD/2.0"},
+    )
+    with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
+        return resp.read(MAX_UPLOAD_BYTES + 1)
+
+
+def _enrich_prediction_context(
+    raw_preds: List[Tuple[float, float, float]],
+    exif_datetime: Optional[str],
+) -> Tuple[List[Optional[str]], List[Dict[str, Any]], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Run reverse-geocoding, landmarks, Panoramax street imagery, and solar geometry in parallel."""
+    top_lat, top_lon = raw_preds[0][0], raw_preds[0][1]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        geo_futures = [
+            pool.submit(_reverse_geocode, lat, lon) if rank <= 3 else None
+            for rank, (lat, lon, _prob) in enumerate(raw_preds, start=1)
+        ]
+        f_landmarks = pool.submit(get_nearby_landmarks, top_lat, top_lon)
+        f_street = pool.submit(get_street_imagery_near, top_lat, top_lon)
+        f_solar = pool.submit(evaluate_solar_consistency, top_lat, top_lon, exif_datetime)
+
+        place_names = [f.result() if f is not None else None for f in geo_futures]
+        return place_names, f_landmarks.result(), f_street.result(), f_solar.result()
 
 
 @app.post("/api/predict")
@@ -730,7 +889,7 @@ async def predict_location(
 ):
     global _INFERENCE_COUNT, _INFERENCE_TOTAL_MS
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _extract_client_ip(request)
     check_rate_limit(client_ip)
 
     if top_k < 1 or top_k > 10:
@@ -753,14 +912,9 @@ async def predict_location(
         else:
             if not image_url:
                 raise HTTPException(status_code=400, detail="Provide an image file or image_url")
-            safe_url = validate_public_image_url(image_url)
+            safe_url = await asyncio.to_thread(validate_public_image_url, image_url)
             suffix = ".jpg"
-            req = urllib.request.Request(
-                safe_url,
-                headers={"User-Agent": "LocationDetectorHUD/2.0"},
-            )
-            with urllib.request.urlopen(req, timeout=10, context=get_ssl_context()) as resp:
-                content = resp.read(MAX_UPLOAD_BYTES + 1)
+            content = await asyncio.to_thread(_fetch_remote_image_bytes, safe_url)
             if not content:
                 raise HTTPException(status_code=400, detail="Downloaded image is empty")
             if len(content) > MAX_UPLOAD_BYTES:
@@ -772,31 +926,36 @@ async def predict_location(
             tmp.write(content)
             tmp_path = Path(tmp.name)
 
-        validate_image_file(tmp_path)
+        await asyncio.to_thread(validate_image_file, tmp_path)
 
-        t0 = time.perf_counter()
-        predictor = get_predictor(region)
-        raw_preds = predictor.predict(tmp_path, top_k=top_k)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        def _run_model_and_ocr():
+            t0 = time.perf_counter()
+            predictor = get_predictor(region)
+            preds = predictor.predict(tmp_path, top_k=top_k)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            ocr = extract_ocr_clues(tmp_path)
+            matches = match_ocr_to_locations(ocr)
+            gps = extract_exif_gps(tmp_path)
+            ex_info = _extract_exif_info(tmp_path)
+            return predictor.device, preds, elapsed, ocr, matches, gps, ex_info
+
+        device_name, raw_preds, elapsed_ms, ocr_text, ocr_matches, exif_gps, exif_info = (
+            await asyncio.to_thread(_run_model_and_ocr)
+        )
         with _METRICS_LOCK:
             _INFERENCE_COUNT += 1
             _INFERENCE_TOTAL_MS += elapsed_ms
 
-        ocr_text = extract_ocr_clues(tmp_path)
-        ocr_matches = match_ocr_to_locations(ocr_text)
         raw_preds, reranked_by_ocr = _apply_ocr_rerank(raw_preds, ocr_matches, top_k)
 
-        place_names: List[Optional[str]] = [
-            _reverse_geocode(lat, lon) if rank <= 3 else None
-            for rank, (lat, lon, _prob) in enumerate(raw_preds, start=1)
-        ]
+        if raw_preds:
+            place_names, landmarks, street_imagery, solar_context = await asyncio.to_thread(
+                _enrich_prediction_context, raw_preds, exif_info.get("datetime")
+            )
+        else:
+            place_names, landmarks, street_imagery, solar_context = [], [], [], None
+
         top_place = place_names[0] if place_names else None
-        landmarks = (
-            get_nearby_landmarks(raw_preds[0][0], raw_preds[0][1]) if raw_preds else []
-        )
-        street_imagery = (
-            get_street_imagery_near(raw_preds[0][0], raw_preds[0][1]) if raw_preds else []
-        )
 
         predictions: List[dict] = [
             {
@@ -812,8 +971,6 @@ async def predict_location(
             for rank, (lat, lon, prob) in enumerate(raw_preds, start=1)
         ]
 
-        exif_gps = extract_exif_gps(tmp_path)
-        exif_info = _extract_exif_info(tmp_path)
         actual: Optional[dict] = None
         if true_lat is not None and true_lon is not None:
             actual = {"lat": true_lat, "lon": true_lon, "source": "manual"}
@@ -837,7 +994,7 @@ async def predict_location(
         scan_id = record_scan(
             source_name=(file.filename if file is not None else image_url) or "upload",
             region=region.lower(),
-            device=predictor.device,
+            device=device_name,
             place_name=top_place,
             predictions=predictions,
             error_km=error_km,
@@ -848,11 +1005,12 @@ async def predict_location(
         return {
             "scan_id": scan_id,
             "region": region.lower(),
-            "device": predictor.device,
+            "device": device_name,
             "inference_ms": round(elapsed_ms, 1),
             "place_name": top_place,
             "nearby_landmarks": landmarks,
             "street_imagery": street_imagery,
+            "solar_context": solar_context,
             "predictions": predictions,
             "exif_gps": (
                 {"lat": round(exif_gps[0], 6), "lon": round(exif_gps[1], 6)}

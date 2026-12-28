@@ -19,6 +19,7 @@ import {
   Play,
   RefreshCw,
   Ruler,
+  Satellite,
   Search,
   Settings,
   Share2,
@@ -200,13 +201,10 @@ export default function App() {
 
   const [showIntro, setShowIntro] = useState(false);
   const [activeTab, setActiveTab] = useState("locate");
-  const [drawerOpen, setDrawerOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
-  );
-  const [showRightDeck, setShowRightDeck] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1180 : true
-  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showRightDeck, setShowRightDeck] = useState(true);
   const [globeSkin, setGlobeSkin] = useState("hybrid");
+  const [autoRotate, setAutoRotate] = useState(false);
   const [clock, setClock] = useState(() => formatUtc(new Date()));
 
   const [file, setFile] = useState(null);
@@ -406,6 +404,10 @@ export default function App() {
     const lng = Number(params.get("lng"));
     const z = Number(params.get("z"));
     const layersParam = params.get("layers");
+    const skinParam = params.get("skin");
+    if (["hybrid", "satellite", "streets", "day", "night"].includes(skinParam)) {
+      setGlobeSkin(skinParam);
+    }
 
     if (
       params.has("lat") &&
@@ -730,7 +732,9 @@ export default function App() {
   };
 
   const jumpToPlace = (place) => {
-    setFlyTarget({ lat: place.lat, lng: place.lon, altitude: 0.42, ts: Date.now() });
+    const segs = String(place.label || "").split(",").length;
+    const alt = segs >= 3 ? 0.0035 : 0.015;
+    setFlyTarget({ lat: place.lat, lng: place.lon, altitude: alt, ts: Date.now() });
     setActual({ lat: place.lat, lon: place.lon, source: "search" });
     setSearchOpen(false);
     pushLog(`Flew to: ${place.label.split(",")[0]}`);
@@ -757,6 +761,8 @@ export default function App() {
     const activeDataIds = DATA_LAYER_IDS.filter((id) => activeLayers[id]);
     if (activeDataIds.length > 0) url.searchParams.set("layers", activeDataIds.join(","));
     else url.searchParams.delete("layers");
+    if (globeSkin && globeSkin !== "hybrid") url.searchParams.set("skin", globeSkin);
+    else url.searchParams.delete("skin");
     if (actual) {
       url.searchParams.set("lat", actual.lat.toFixed(5));
       url.searchParams.set("lng", actual.lon.toFixed(5));
@@ -1188,11 +1194,7 @@ export default function App() {
   };
 
   const toggleRightDeck = () => {
-    setShowRightDeck((v) => {
-      const next = !v;
-      if (next && isCompact) setDrawerOpen(false);
-      return next;
-    });
+    setShowRightDeck((v) => !v);
   };
 
   const railTabs = [
@@ -1226,8 +1228,8 @@ export default function App() {
       ? rainFrames[Math.min(rainIndex, rainFrames.length - 1)]
       : null;
 
-  const dockLeft = isCompact ? 52 : drawerOpen ? 392 : 52;
-  const dockRight = isCompact ? 0 : showRightDeck ? 292 : 0;
+  const dockLeft = isCompact ? 56 : drawerOpen ? 410 : 60;
+  const dockRight = isCompact ? 0 : showRightDeck ? 60 : 0;
 
   const cycleQuality = () => {
     setQualityMode((prev) =>
@@ -1315,6 +1317,8 @@ export default function App() {
             rainPlaying={rainPlaying}
             showSolarTerminator={activeLayers.solarTerminator}
             showConfidenceArcs={activeLayers.confidenceArcs}
+            autoRotate={autoRotate}
+            onToggleAutoRotate={() => setAutoRotate((v) => !v)}
           />
         ) : (
           <Map2DView {...sharedMapProps} />
@@ -1470,40 +1474,41 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Right-Side Flattened OSINT Layers Drawer */}
-      <AnimatePresence>
-        {showRightDeck && (
-          <RightLayersDeck
-            activeLayers={activeLayers}
-            layerData={layerData}
-            layerMeta={layerMeta}
-            layerLoading={layerLoading}
-            layerOpacities={layerOpacities}
-            onChangeOpacity={(id, val) =>
-              setLayerOpacities((prev) => ({ ...prev, [id]: val }))
-            }
-            onToggleLayer={handleToggleLayer}
-            onApplyPreset={handleApplyPreset}
-            aisConfigured={aisConfigured}
-            heatmapCount={heatmapPoints.length}
-            confidenceArcCount={Math.max(0, predictions.length - 1)}
-            globeSkin={globeSkin}
-            onChangeGlobeSkin={setGlobeSkin}
-            rainFrameCount={rainFrames.length}
-            gibsProduct={gibsProduct}
-            gibsDate={gibsDate}
-            onChangeGibsProduct={setGibsProduct}
-            onChangeGibsDate={setGibsDate}
-            gdeltTheme={gdeltFilter.theme}
-            gdeltMinCount={gdeltFilter.minCount}
-            onChangeGdeltFilter={(next) => {
-              setGdeltFilter(next);
-              if (activeLayers.news) void loadSpecificLayer("news", next);
-            }}
-            onClose={() => setShowRightDeck(false)}
-          />
-        )}
-      </AnimatePresence>
+      {/* Right-Side OSIRIS Icon Pill Rail + Flyouts */}
+      {showRightDeck && (
+        <RightLayersDeck
+          activeLayers={activeLayers}
+          layerData={layerData}
+          layerMeta={layerMeta}
+          layerLoading={layerLoading}
+          layerOpacities={layerOpacities}
+          onChangeOpacity={(id, val) =>
+            setLayerOpacities((prev) => ({ ...prev, [id]: val }))
+          }
+          onToggleLayer={handleToggleLayer}
+          onApplyPreset={handleApplyPreset}
+          aisConfigured={aisConfigured}
+          heatmapCount={heatmapPoints.length}
+          confidenceArcCount={Math.max(0, predictions.length - 1)}
+          globeSkin={globeSkin}
+          onChangeGlobeSkin={setGlobeSkin}
+          mapMode={viewMode}
+          onChangeMapMode={setViewMode}
+          onCopyShareUrl={copyShareWorkspaceUrl}
+          shareCopied={shareCopied}
+          rainFrameCount={rainFrames.length}
+          gibsProduct={gibsProduct}
+          gibsDate={gibsDate}
+          onChangeGibsProduct={setGibsProduct}
+          onChangeGibsDate={setGibsDate}
+          gdeltTheme={gdeltFilter.theme}
+          gdeltMinCount={gdeltFilter.minCount}
+          onChangeGdeltFilter={(next) => {
+            setGdeltFilter(next);
+            if (activeLayers.news) void loadSpecificLayer("news", next);
+          }}
+        />
+      )}
 
       {/* CCTV Modal */}
       <AnimatePresence>
@@ -1581,90 +1586,104 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Left Slim Icon Rail with Hover Tooltips */}
+      {/* Left Floating OSIRIS-style Icon Pill Rail anchored at top-[58px] */}
       <nav
         aria-label="Workspace navigation"
-        className="slate-glass-panel fixed left-0 top-0 bottom-0 z-[1020] flex w-[52px] flex-col items-center justify-between border-r border-white/10 py-3"
+        className="fixed left-2.5 top-[58px] z-[1020] flex flex-col items-center gap-1 overflow-visible rounded-full border border-white/10 bg-[#0b0f17]/85 p-1 shadow-2xl backdrop-blur-md"
       >
-        <div className="flex flex-col items-center gap-2">
+        <div className="group relative">
           <div
-            className="mb-2 flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/[0.05] text-sky-400"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-sky-400"
             title="GeoDetector OSINT Workspace"
           >
             <Compass className="h-4 w-4" />
           </div>
-
-          {railTabs.map((t) => {
-            const Icon = t.icon;
-            const isActive = drawerOpen && activeTab === t.id;
-            return (
-              <div key={t.id} className="group relative flex items-center">
-                <button
-                  type="button"
-                  onClick={() => selectTab(t.id)}
-                  aria-label={t.label}
-                  className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
-                    isActive
-                      ? "bg-white/15 text-white ring-1 ring-white/20"
-                      : "text-slate-400 hover:bg-white/[0.07] hover:text-slate-100"
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  {t.badge !== null && t.badge !== undefined && (
-                    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-400 px-1 text-[9px] font-bold text-slate-950">
-                      {t.badge}
-                    </span>
-                  )}
-                </button>
-                <span className="pointer-events-none absolute left-12 z-[1200] hidden whitespace-nowrap rounded-md border border-white/15 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[10px] text-slate-100 shadow-lg group-hover:block">
-                  {t.label}
-                </span>
-              </div>
-            );
-          })}
+          <span className="pointer-events-none absolute left-11 top-1/2 z-[1200] flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100">
+            GeoDetector
+          </span>
         </div>
 
-        <div className="flex flex-col items-center gap-2">
-          <div className="group relative flex items-center">
-            <button
-              type="button"
-              onClick={() => setShowIntro(true)}
-              aria-label="Replay intro animation"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-emerald-300"
-            >
-              <Play className="h-4 w-4" />
-            </button>
-            <span className="pointer-events-none absolute left-12 z-[1200] hidden whitespace-nowrap rounded-md border border-white/15 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[10px] text-slate-100 shadow-lg group-hover:block">
-              Replay Intro
-            </span>
-          </div>
-          <div className="group relative flex items-center">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !drawerOpen;
-                setDrawerOpen(next);
-                if (next && isCompact) setShowRightDeck(false);
-              }}
-              aria-label={drawerOpen ? "Collapse left drawer" : "Expand left drawer"}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
-            >
-              {drawerOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
-            </button>
-            <span className="pointer-events-none absolute left-12 z-[1200] hidden whitespace-nowrap rounded-md border border-white/15 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[10px] text-slate-100 shadow-lg group-hover:block">
-              {drawerOpen ? "Collapse Drawer" : "Expand Drawer"}
-            </span>
-          </div>
+        <div className="my-0.5 h-px w-4 bg-white/10" aria-hidden="true" />
+
+        {railTabs.map((t) => {
+          const Icon = t.icon;
+          const isActive = drawerOpen && activeTab === t.id;
+          return (
+            <div key={t.id} className="group relative">
+              <button
+                type="button"
+                onClick={() => selectTab(t.id)}
+                aria-pressed={isActive}
+                aria-label={t.label}
+                title={t.label}
+                className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                  isActive
+                    ? "border-sky-400/50 bg-sky-500/20 text-sky-300"
+                    : "border-transparent text-slate-400 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {t.badge !== null && t.badge !== undefined && (
+                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-sky-400 px-0.5 font-mono text-[8px] font-bold leading-none text-slate-950 shadow">
+                    {t.badge}
+                  </span>
+                )}
+                {isActive && (
+                  <span className="absolute -left-[5px] top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-full bg-sky-400" />
+                )}
+              </button>
+              <span className="pointer-events-none absolute left-11 top-1/2 z-[1200] flex -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded border border-white/10 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+                <span>{t.label}</span>
+                {t.badge != null && <span className="text-sky-300">{t.badge}</span>}
+              </span>
+            </div>
+          );
+        })}
+
+        <div className="my-0.5 h-px w-4 bg-white/10" aria-hidden="true" />
+
+        <div className="group relative">
+          <button
+            type="button"
+            onClick={() => setShowIntro(true)}
+            aria-label="Replay intro animation"
+            title="Replay intro"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-slate-400 transition hover:bg-white/10 hover:text-emerald-300"
+          >
+            <Play className="h-4 w-4" />
+          </button>
+          <span className="pointer-events-none absolute left-11 top-1/2 z-[1200] flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+            Replay Intro
+          </span>
+        </div>
+
+        <div className="group relative">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((v) => !v)}
+            aria-label={drawerOpen ? "Collapse drawer" : "Expand drawer"}
+            title={drawerOpen ? "Collapse drawer" : "Expand drawer"}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            {drawerOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+          </button>
+          <span className="pointer-events-none absolute left-11 top-1/2 z-[1200] flex -translate-y-1/2 items-center whitespace-nowrap rounded border border-white/10 bg-[#0b0f17]/95 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
+            {drawerOpen ? "Hide Panel" : "Show Panel"}
+          </span>
         </div>
       </nav>
 
-      {/* Collapsible Left Drawer (smooth CSS width/transform) */}
-      <aside
-        aria-hidden={!drawerOpen}
-        className={`slate-glass-panel fixed left-[52px] top-0 bottom-0 z-[1010] flex w-[calc(100vw-52px)] flex-col overflow-hidden border-r border-white/10 transition-transform duration-250 ease-out sm:w-[340px] ${
-          drawerOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"
-        }`}
-      >
+      {/* Floating Glassmorphic Left Drawer (closed on initial load per 6975037) */}
+      <AnimatePresence initial={false}>
+        {drawerOpen && (
+          <motion.aside
+            key="side-drawer"
+            initial={{ x: -24, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: -24, opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="slate-glass-panel fixed left-[58px] top-[58px] bottom-4 z-[1010] flex w-[340px] max-w-[calc(100vw-72px)] flex-col overflow-hidden rounded-2xl"
+          >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4">
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold tracking-wide text-slate-100">
@@ -2010,12 +2029,13 @@ export default function App() {
             </div>
           )}
         </div>
-      </aside>
+      </motion.aside>
+        )}
+      </AnimatePresence>
 
-      {/* Top Floating Slate-Glass Status Bar with Share Button */}
+      {/* Top Floating Slate-Glass Status Bar (matching 6975037 left-2.5 right-2.5 top-3 positioning) */}
       <header
-        style={{ left: isCompact ? 60 : drawerOpen ? 404 : 64 }}
-        className="pointer-events-none fixed top-3 right-2 z-[1000] flex items-center gap-1.5 transition-[left] duration-250 ease-out sm:right-3 sm:gap-2"
+        className="pointer-events-none fixed left-2.5 right-2.5 top-3 z-[1000] flex items-center gap-1.5 sm:gap-2"
       >
         <div className="slate-glass-panel pointer-events-auto flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs sm:gap-2 sm:px-3">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -2078,9 +2098,10 @@ export default function App() {
 
           <div className="slate-glass-panel pointer-events-auto hidden items-center rounded-xl p-0.5 lg:flex">
             {[
-              { id: "hybrid", label: "Earth", icon: Globe },
+              { id: "hybrid", label: "Hybrid", icon: Globe },
+              { id: "satellite", label: "Sat", icon: Satellite },
+              { id: "streets", label: "Streets", icon: MapIcon },
               { id: "day", label: "Relief", icon: Sun },
-              { id: "streets", label: "Map", icon: MapIcon },
               { id: "night", label: "Night", icon: Moon },
             ].map((s) => {
               const Icon = s.icon;
@@ -2105,7 +2126,7 @@ export default function App() {
           <button
             type="button"
             onClick={toggleRightDeck}
-            title="Toggle OSINT layers drawer"
+            title="Toggle OSINT layers rail"
             className={`slate-glass-panel pointer-events-auto flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition ${
               showRightDeck
                 ? "border-sky-400/45 text-sky-200"
@@ -2129,7 +2150,7 @@ export default function App() {
 
       {/* Accessible Bottom-Left Hint */}
       <div
-        style={{ left: drawerOpen ? 408 : 68 }}
+        style={{ left: drawerOpen ? 410 : 60 }}
         className="slate-glass-panel pointer-events-none fixed bottom-4 z-[1000] hidden whitespace-nowrap rounded-lg px-2.5 py-1 font-mono text-[10px] text-slate-300 transition-[left] duration-250 2xl:block"
       >
         Click map to pin target · Ctrl+V to paste photo · Ctrl+K to search

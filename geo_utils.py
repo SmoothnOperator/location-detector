@@ -261,3 +261,143 @@ def compute_metrics(
         metrics[f"acc_{name}_pct"] = round(hit_rate * 100.0, 2)
 
     return metrics
+
+
+# ---------------------------------------------------------------------------
+# Solar Position & EXIF Daylight/Shadow Verification (pure math, zero-API)
+# ---------------------------------------------------------------------------
+
+
+def parse_exif_datetime(
+    raw_dt: Optional[str],
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+) -> Optional[datetime]:
+    """Parse EXIF/ISO timestamp and convert to UTC using local timezone at (lat, lon) if known."""
+    text = str(raw_dt or "").strip()
+    if not text:
+        return None
+    dt: Optional[datetime] = None
+    for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt = datetime.strptime(text[:19], fmt)
+            break
+        except ValueError:
+            continue
+    if dt is None:
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc)
+
+    if lat is not None and lon is not None:
+        tz_info = get_timezone_info(float(lat), float(lon))
+        tz_name = tz_info.get("timezone")
+        if tz_name:
+            try:
+                from zoneinfo import ZoneInfo
+
+                return dt.replace(tzinfo=ZoneInfo(tz_name)).astimezone(timezone.utc)
+            except Exception:
+                pass
+        offset_h = float(tz_info.get("utc_offset_hours") or 0.0)
+        return (dt - timedelta(hours=offset_h)).replace(tzinfo=timezone.utc)
+
+    return dt.replace(tzinfo=timezone.utc)
+
+
+def compute_solar_position(
+    lat: float,
+    lon: float,
+    dt_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Compute solar elevation, azimuth, shadow direction, and daylight phase via NOAA equations."""
+    when = (dt_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    day_of_year = when.timetuple().tm_yday
+    hour_utc = when.hour + when.minute / 60.0 + when.second / 3600.0
+
+    gamma = 2.0 * math.pi / 365.0 * (day_of_year - 1 + (hour_utc - 12.0) / 24.0)
+    eq_time_min = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    decl_rad = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.00148 * math.sin(3.0 * gamma)
+    )
+
+    true_solar_min = (hour_utc * 60.0 + eq_time_min + 4.0 * float(lon)) % 1440.0
+    hour_angle_deg = true_solar_min / 4.0 - 180.0
+    if hour_angle_deg < -180.0:
+        hour_angle_deg += 360.0
+    ha_rad = math.radians(hour_angle_deg)
+    lat_rad = math.radians(float(lat))
+
+    cos_zenith = (
+        math.sin(lat_rad) * math.sin(decl_rad)
+        + math.cos(lat_rad) * math.cos(decl_rad) * math.cos(ha_rad)
+    )
+    cos_zenith = max(-1.0, min(1.0, cos_zenith))
+    zenith_rad = math.acos(cos_zenith)
+    elevation_deg = 90.0 - math.degrees(zenith_rad)
+
+    sin_zenith = math.sin(zenith_rad)
+    if sin_zenith > 1e-6:
+        cos_az = (
+            math.sin(lat_rad) * cos_zenith - math.sin(decl_rad)
+        ) / (math.cos(lat_rad) * sin_zenith)
+        cos_az = max(-1.0, min(1.0, cos_az))
+        az_deg = math.degrees(math.acos(cos_az))
+        azimuth_deg = (180.0 + az_deg) % 360.0 if hour_angle_deg > 0 else (540.0 - az_deg) % 360.0
+    else:
+        azimuth_deg = 180.0
+
+    shadow_azimuth_deg = (azimuth_deg + 180.0) % 360.0
+    shadow_ratio = (
+        round(1.0 / math.tan(math.radians(elevation_deg)), 2)
+        if elevation_deg > 1.0
+        else None
+    )
+
+    if elevation_deg >= 12.0:
+        phase = "daylight"
+    elif elevation_deg >= 0.0:
+        phase = "golden_hour"
+    elif elevation_deg >= -6.0:
+        phase = "civil_twilight"
+    elif elevation_deg >= -18.0:
+        phase = "twilight"
+    else:
+        phase = "night"
+
+    return {
+        "timestamp_utc": when.isoformat(),
+        "solar_elevation_deg": round(elevation_deg, 2),
+        "solar_azimuth_deg": round(azimuth_deg, 2),
+        "shadow_azimuth_deg": round(shadow_azimuth_deg, 2),
+        "shadow_length_ratio": shadow_ratio,
+        "daylight_phase": phase,
+    }
+
+
+def evaluate_solar_consistency(
+    lat: float,
+    lon: float,
+    exif_datetime: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Evaluate solar geometry at capture time (if EXIF timestamp present) or current UTC."""
+    parsed = parse_exif_datetime(exif_datetime, lat=lat, lon=lon) if exif_datetime else None
+    solar = compute_solar_position(lat, lon, dt_utc=parsed)
+    solar["from_exif_timestamp"] = parsed is not None
+    return solar

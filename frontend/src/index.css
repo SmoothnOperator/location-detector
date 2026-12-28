@@ -145,6 +145,9 @@
 }
 
 /* Slim dark scrollbar */
+.slim-scroll {
+  overscroll-behavior: contain;
+}
 .slim-scroll::-webkit-scrollbar {
   width: 5px;
 }
