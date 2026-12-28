@@ -834,16 +834,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   }, [activeLayers, mapMode, theme, urlHydrated]);
 
   useEffect(() => {
-    const country = pointIntel?.capital?.country;
-    if (!country) return;
-    fetchCountryBorder(country)
-      .then((feat) => {
-        if (feat) setHighlightCountry(feat);
-      })
-      .catch(() => {});
-  }, [pointIntel?.capital?.country]);
-
-  useEffect(() => {
     const base = getApiBase();
     const isStaticPages =
       typeof window !== "undefined" &&
@@ -3263,7 +3253,10 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
                                   </div>
                                   <button
                                     type="button"
-                                    onClick={() => setCountryIntel(null)}
+                                    onClick={() => {
+                                      setCountryIntel(null);
+                                      setHighlightCountry(null);
+                                    }}
                                     className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
                                   >
                                     <X className="h-3.5 w-3.5" />

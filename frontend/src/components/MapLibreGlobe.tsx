@@ -1164,6 +1164,44 @@ function MapLibreGlobe({
 
     let aborted = false;
 
+    // Guard against accidental clicks firing when rotating, panning, or zooming the globe
+    let downPt: { x: number; y: number } | null = null;
+    let dragMoved = false;
+    let lastGestureEndTs = 0;
+
+    const canvasEl = map.getCanvas();
+    const onPointerDownGuard = (ev: PointerEvent) => {
+      downPt = { x: ev.clientX, y: ev.clientY };
+      dragMoved = false;
+    };
+    const onPointerMoveGuard = (ev: PointerEvent) => {
+      if (!downPt || dragMoved) return;
+      if (Math.hypot(ev.clientX - downPt.x, ev.clientY - downPt.y) > 5) {
+        dragMoved = true;
+      }
+    };
+    const onPointerUpGuard = () => {
+      downPt = null;
+    };
+    const onGestureStart = () => {
+      dragMoved = true;
+    };
+    const onGestureEnd = () => {
+      lastGestureEndTs = performance.now();
+    };
+    const shouldIgnoreClick = () =>
+      dragMoved || performance.now() - lastGestureEndTs < 180;
+
+    canvasEl.addEventListener("pointerdown", onPointerDownGuard, { passive: true });
+    canvasEl.addEventListener("pointermove", onPointerMoveGuard, { passive: true });
+    window.addEventListener("pointerup", onPointerUpGuard, { passive: true });
+    map.on("dragstart", onGestureStart);
+    map.on("dragend", onGestureEnd);
+    map.on("rotatestart", onGestureStart);
+    map.on("rotateend", onGestureEnd);
+    map.on("zoomstart", onGestureStart);
+    map.on("zoomend", onGestureEnd);
+
     map.on("load", () => {
       readyRef.current = true;
       registerAircraftIcons(map);
@@ -1298,6 +1336,7 @@ function MapLibreGlobe({
       }
 
       map.on("click", "countries-layer", (e) => {
+        if (shouldIgnoreClick()) return;
         const iso2 = e.features?.[0]?.properties?.iso2;
         if (iso2) {
           e.preventDefault();
@@ -1306,6 +1345,7 @@ function MapLibreGlobe({
       });
 
       map.on("click", "cctv-clusters", async (e) => {
+        if (shouldIgnoreClick()) return;
         const feat = e.features?.[0];
         const clusterId = feat?.properties?.cluster_id;
         if (clusterId == null || !feat?.geometry || feat.geometry.type !== "Point") return;
@@ -1321,6 +1361,7 @@ function MapLibreGlobe({
       });
 
       map.on("click", "flights-layer", (e) => {
+        if (shouldIgnoreClick()) return;
         const fid = e.features?.[0]?.properties?.id;
         if (fid) {
           e.preventDefault();
@@ -1330,6 +1371,7 @@ function MapLibreGlobe({
       });
 
       map.on("click", "cctv-layer", (e) => {
+        if (shouldIgnoreClick()) return;
         const cid = e.features?.[0]?.properties?.id;
         if (cid) {
           e.preventDefault();
@@ -1339,6 +1381,7 @@ function MapLibreGlobe({
       });
 
       map.on("click", (e) => {
+        if (shouldIgnoreClick()) return;
         const hits = map.queryRenderedFeatures(e.point, {
           layers: ["countries-layer", "cctv-clusters", "cctv-layer", "flights-layer"],
         });
@@ -1435,6 +1478,15 @@ function MapLibreGlobe({
       if (hudRaf) cancelAnimationFrame(hudRaf);
       map.off("moveend", emitViewport);
       map.off("moveend", onFlightViewportMove);
+      map.off("dragstart", onGestureStart);
+      map.off("dragend", onGestureEnd);
+      map.off("rotatestart", onGestureStart);
+      map.off("rotateend", onGestureEnd);
+      map.off("zoomstart", onGestureStart);
+      map.off("zoomend", onGestureEnd);
+      canvasEl.removeEventListener("pointerdown", onPointerDownGuard);
+      canvasEl.removeEventListener("pointermove", onPointerMoveGuard);
+      window.removeEventListener("pointerup", onPointerUpGuard);
       map.off("mousemove", onHudMove);
       map.off("moveend", onHudCenterSync);
       map.off("zoom", writeHud);
