@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   MapPin,
@@ -58,30 +57,6 @@ import AircraftIntelModal from "@/components/AircraftIntelModal";
 import IntroSplash from "@/components/IntroSplash";
 import RightLayersDeck from "@/components/RightLayersDeck";
 import SpaceBackdrop from "@/components/SpaceBackdrop";
-
-const Traveller3D = dynamic(() => import("@/components/Traveller3D"), {
-  ssr: false,
-});
-
-const TRAVELLER_MENU_CITIES: {
-  code: string;
-  city: string;
-  country: string;
-  spot: string;
-  lat: number;
-  lon: number;
-}[] = [
-  { code: "IN", city: "New Delhi", country: "India", spot: "Connaught Place", lat: 28.6315, lon: 77.2167 },
-  { code: "JP", city: "Tokyo", country: "Japan", spot: "Shibuya · 10 Districts · Live 3D", lat: 35.6595, lon: 139.7006 },
-  { code: "US", city: "New York", country: "United States", spot: "Times Square", lat: 40.758, lon: -73.9855 },
-  { code: "GB", city: "London", country: "United Kingdom", spot: "Waterloo & Thames", lat: 51.5033, lon: -0.1195 },
-  { code: "FR", city: "Paris", country: "France", spot: "Chatelet & Seine", lat: 48.8584, lon: 2.3469 },
-  { code: "DE", city: "Berlin", country: "Germany", spot: "Alexanderplatz", lat: 52.5219, lon: 13.4132 },
-  { code: "NL", city: "Amsterdam", country: "Netherlands", spot: "Dam Square", lat: 52.3731, lon: 4.8926 },
-  { code: "SG", city: "Singapore", country: "Singapore", spot: "Marina Bay", lat: 1.2839, lon: 103.8515 },
-  { code: "AU", city: "Sydney", country: "Australia", spot: "Circular Quay", lat: -33.8615, lon: 151.2108 },
-  { code: "AE", city: "Dubai", country: "UAE", spot: "Downtown Dubai", lat: 25.1972, lon: 55.2744 },
-];
 import type { ThermalSource } from "@/lib/thermalLayer";
 import {
   fetchAssistantCommand,
@@ -479,15 +454,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
   const [verifyMode, setVerifyMode] = useState<"satellite" | "mapillary">("satellite");
   const [verifyIdx, setVerifyIdx] = useState(0);
   const [flyTarget, setFlyTarget] = useState<FlyTarget | null>(null);
-  const [travellerOpen, setTravellerOpen] = useState(false);
-  const [travellerMenuOpen, setTravellerMenuOpen] = useState(false);
-  const travellerMenuRef = useRef<HTMLDivElement | null>(null);
-  const travellerPopoverRef = useRef<HTMLDivElement | null>(null);
-  const [travellerOrigin, setTravellerOrigin] = useState<{
-    lat: number;
-    lon: number;
-    label: string;
-  }>({ lat: 35.6595, lon: 139.7006, label: "Shibuya Scramble" });
   const lastViewportCenterRef = useRef<{ lat: number; lon: number; zoomedIn: boolean }>({
     lat: 35.6595,
     lon: 139.7006,
@@ -498,27 +464,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
 
   const [rulerMode, setRulerMode] = useState(false);
   const [rulerPoints, setRulerPoints] = useState<{ lat: number; lon: number }[]>([]);
-
-  useEffect(() => {
-    if (!travellerMenuOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTravellerMenuOpen(false);
-    };
-    const onClickOutside = (e: MouseEvent) => {
-      if (!(e.target instanceof Node)) return;
-      const inBtn = travellerMenuRef.current?.contains(e.target) ?? false;
-      const inPop = travellerPopoverRef.current?.contains(e.target) ?? false;
-      if (!inBtn && !inPop) {
-        setTravellerMenuOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("mousedown", onClickOutside);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onClickOutside);
-    };
-  }, [travellerMenuOpen]);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -616,7 +561,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
     const vibe = getAmbientVibe(ambientPrefs.vibe);
     setDrawerOpen(false);
     setShowRightDeck(false);
-    setTravellerMenuOpen(false);
     setSearchOpen(false);
     if (mapMode !== "3d") setMapMode("3d");
     setTheme(vibe.theme);
@@ -2536,32 +2480,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               onChangeMapMode={setMapMode}
               rainFrameCount={rainFrames.length}
               lowPower={isLite}
-              onOpenTraveller={() => {
-                const activePred =
-                  selectedRank !== null
-                    ? predictions.find((p) => p.rank === selectedRank)
-                    : predictions[0];
-                if (activePred && Number.isFinite(activePred.lat) && Number.isFinite(activePred.lon)) {
-                  setTravellerOrigin({
-                    lat: activePred.lat,
-                    lon: activePred.lon,
-                    label: activePred.place_name || `Prediction #${activePred.rank}`,
-                  });
-                } else if (lastViewportCenterRef.current.zoomedIn) {
-                  setTravellerOrigin({
-                    lat: lastViewportCenterRef.current.lat,
-                    lon: lastViewportCenterRef.current.lon,
-                    label: "Current Map Sector",
-                  });
-                } else {
-                  setTravellerOrigin({
-                    lat: 35.6595,
-                    lon: 139.7006,
-                    label: "Shibuya Scramble",
-                  });
-                }
-                setTravellerOpen(true);
-              }}
             />
           )}
         </AnimatePresence>
@@ -2646,96 +2564,8 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
               {drawerOpen ? "Hide Panel" : "Show Panel"}
             </span>
           </div>
-
-          <div className="my-0.5 h-px w-4 bg-white/10" aria-hidden="true" />
-
-          <div ref={travellerMenuRef} className="group relative">
-            <button
-              type="button"
-              onClick={() => setTravellerMenuOpen((v) => !v)}
-              aria-expanded={travellerMenuOpen}
-              aria-label="3D Traveller — 10 Cities"
-              title="3D Traveller — Explore 10 cities in 3D"
-              className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition ${
-                travellerMenuOpen
-                  ? "border-cyan-300 bg-cyan-500/30 text-cyan-100 shadow-[0_0_14px_rgba(34,211,238,0.4)]"
-                  : "border-cyan-400/45 bg-cyan-500/15 text-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.2)] hover:border-cyan-300 hover:bg-cyan-500/30 hover:text-cyan-100"
-              }`}
-            >
-              <Globe className="h-4 w-4" />
-              <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-cyan-400 px-1 py-[1px] font-mono text-[6px] font-bold leading-none text-zinc-950 shadow">
-                3D
-              </span>
-            </button>
-            {!travellerMenuOpen && (
-              <span className="pointer-events-none absolute left-11 top-1/2 flex -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded border border-white/10 bg-zinc-950/90 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-zinc-100 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-                <span>3D Traveller</span>
-                <span className="text-cyan-300">10 CITIES</span>
-              </span>
-            )}
-          </div>
         </motion.nav>
         )}
-
-        <AnimatePresence>
-          {travellerMenuOpen && (
-            <motion.div
-              ref={travellerPopoverRef}
-              key="traveller-cities-menu"
-              role="menu"
-              aria-label="3D Traveller 10 Cities"
-              initial={{ opacity: 0, x: -8, scale: 0.97 }}
-              animate={{ opacity: 1, x: 0, scale: 1 }}
-              exit={{ opacity: 0, x: -8, scale: 0.97 }}
-              transition={{ duration: 0.14 }}
-              className="slim-scroll fixed left-[58px] top-[58px] z-[1030] max-h-[calc(100vh-88px)] w-64 overflow-y-auto rounded-2xl border border-cyan-400/25 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-md"
-            >
-              <div className="mb-1.5 flex items-center justify-between border-b border-white/10 px-2 pb-1.5">
-                <span className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-cyan-300">
-                  <MapPin className="h-3 w-3" />
-                  3D Traveller · 10 Cities
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTravellerMenuOpen(false)}
-                  aria-label="Close 3D Traveller menu"
-                  className="rounded-md p-0.5 text-zinc-400 transition hover:bg-white/10 hover:text-zinc-100"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="space-y-0.5">
-                {TRAVELLER_MENU_CITIES.map((c) => (
-                  <button
-                    key={c.code}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setTravellerOrigin({
-                        lat: c.lat,
-                        lon: c.lon,
-                        label: `${c.city}, ${c.country} · ${c.spot}`,
-                      });
-                      setTravellerMenuOpen(false);
-                      setTravellerOpen(true);
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg border border-transparent px-2.5 py-1.5 text-left transition hover:border-cyan-400/35 hover:bg-cyan-500/15"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-zinc-100">
-                        {c.city}, <span className="text-zinc-300">{c.country}</span>
-                      </div>
-                      <div className="truncate text-[10px] text-zinc-400">{c.spot}</div>
-                    </div>
-                    <span className="ml-2 shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-cyan-300">
-                      {c.code}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
 
         {/* Floating Glassmorphic Side Drawer */}
         <AnimatePresence initial={false}>
@@ -4449,19 +4279,6 @@ export default function OsirisWorkspace({ skipIntro = false }: OsirisWorkspacePr
         >
           Click globe to drop actual pin · Ctrl+V to paste image
         </motion.div>
-        )}
-
-        {travellerOpen && (
-          <Traveller3D
-            open={travellerOpen}
-            initialLat={travellerOrigin.lat}
-            initialLon={travellerOrigin.lon}
-            initialLabel={travellerOrigin.label}
-            onClose={() => setTravellerOpen(false)}
-            onSyncGlobe={(lat, lon) =>
-              setFlyTarget({ lat, lng: lon, zoom: 14, ts: Date.now() })
-            }
-          />
         )}
       </div>
     </ClickSpark>

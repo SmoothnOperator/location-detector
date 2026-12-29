@@ -111,7 +111,6 @@ interface RightLayersDeckProps {
   mapMode: "3d" | "2d";
   onChangeMapMode: (mode: "3d" | "2d") => void;
   rainFrameCount?: number;
-  onOpenTraveller?: () => void;
   lowPower?: boolean;
 }
 
