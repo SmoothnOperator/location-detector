@@ -166,6 +166,8 @@ HTTP_CONTENT_SECURITY_POLICY: str = "; ".join(
         "https://overpass.private.coffee "
         "https://s3.amazonaws.com "
         "https://assets.cms.plateau.re.mlit.go.jp "
+        "https://api.plateauview.mlit.go.jp "
+        "https://assets.cms.plateau.re.jp "
         "https://tile.googleapis.com "
         "https://api.panoramax.xyz "
         "https://panoramax.openstreetmap.fr "

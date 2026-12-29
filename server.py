@@ -2610,6 +2610,12 @@ def create_app(security_config: Optional[SecurityConfig] = None) -> FastAPI:
     application.add_exception_handler(HTTPException, _http_exception_audit_handler)
 
     application.include_router(api_router)
+    try:
+        from tokyo_live import router as tokyo_live_router
+
+        application.include_router(tokyo_live_router)
+    except Exception as _tokyo_err:  # pragma: no cover
+        logger.warning("Could not mount /api/tokyo router: %s", _tokyo_err)
     if _DIST_DIR.exists():
         class _FreshHtmlStaticFiles(StaticFiles):
             def file_response(self, full_path, stat_result, scope, status_code=200):

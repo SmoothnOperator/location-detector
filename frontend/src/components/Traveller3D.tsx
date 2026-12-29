@@ -14,7 +14,12 @@ import {
   MousePointerClick,
   Layers,
   Wifi,
+  Sun,
+  Moon,
+  Sunset,
+  Clock,
 } from "lucide-react";
+import { usePerfMode } from "@/lib/perfMode";
 import { TravellerController } from "@/lib/traveller/controller";
 import {
   BandwidthTracker,
@@ -23,6 +28,7 @@ import {
   enuToLatLon,
   formatClockForTimezone,
   formatCoord,
+  isTokyoBbox,
 } from "@/lib/traveller/geo";
 import {
   generateProceduralDistrict,
@@ -33,13 +39,22 @@ import { buildDistrictScene, type BuiltDistrictScene } from "@/lib/traveller/sce
 import { createLiveTrafficSystem, type LiveTrafficSystem } from "@/lib/traveller/liveTraffic";
 import { ProgressiveTiles3DLayer, getEnvGoogle3DTilesUrl } from "@/lib/traveller/tiles3dLoader";
 import { TerrainSampler } from "@/lib/traveller/terrain";
+import {
+  applyEnvironmentToScene,
+  computeEnvironmentState,
+  resolveHourJst,
+  type TimeOfDayMode,
+} from "@/lib/traveller/tokyoEnvironment";
+import { fetchTokyoLiveSnapshot } from "@/lib/traveller/tokyoLiveData";
 import TravellerHudOverlay from "@/components/TravellerHudOverlay";
 import TravellerStreetView from "@/components/TravellerStreetView";
 import {
+  TOKYO_DISTRICTS,
   TRAVELLER_DESTINATIONS,
   type BandwidthProfile,
   type DistrictChunkData,
   type GeoPoint,
+  type TokyoTrafficSource,
   type TravellerDestination,
   type TravellerMode,
   type TravellerPresetCandidate,
@@ -76,7 +91,6 @@ function applyVisualStyleToScene(
   style: TravellerVisualStyle,
   scene: THREE.Scene
 ): void {
-  const bMat = built.buildingMesh.material as THREE.MeshStandardMaterial;
   const eMat = built.buildingEdges.material as THREE.LineBasicMaterial;
   const pMat = built.buildingPointCloud.material as THREE.PointsMaterial;
   const rMat = built.roadMesh.material as THREE.MeshStandardMaterial;
@@ -88,12 +102,15 @@ function applyVisualStyleToScene(
   if (style === "scan") {
     scene.background = new THREE.Color(0x04070d);
     if (scene.fog instanceof THREE.FogExp2) scene.fog.color.setHex(0x04070d);
-    bMat.vertexColors = false;
-    bMat.color.setHex(0x0b1624);
-    bMat.transparent = true;
-    bMat.opacity = 0.72;
-    bMat.wireframe = false;
-    bMat.needsUpdate = true;
+    for (const bMat of built.buildingMaterials) {
+      bMat.vertexColors = false;
+      bMat.color.setHex(0x0b1624);
+      bMat.transparent = true;
+      bMat.opacity = 0.72;
+      bMat.wireframe = false;
+      bMat.emissiveIntensity = 0.35;
+      bMat.needsUpdate = true;
+    }
     eMat.color.setHex(0x38bdf8);
     eMat.opacity = 0.85;
     built.buildingEdges.visible = true;
@@ -112,12 +129,15 @@ function applyVisualStyleToScene(
   } else if (style === "pointcloud") {
     scene.background = new THREE.Color(0x020408);
     if (scene.fog instanceof THREE.FogExp2) scene.fog.color.setHex(0x020408);
-    bMat.vertexColors = false;
-    bMat.color.setHex(0x050911);
-    bMat.transparent = true;
-    bMat.opacity = 0.22;
-    bMat.wireframe = false;
-    bMat.needsUpdate = true;
+    for (const bMat of built.buildingMaterials) {
+      bMat.vertexColors = false;
+      bMat.color.setHex(0x050911);
+      bMat.transparent = true;
+      bMat.opacity = 0.22;
+      bMat.wireframe = false;
+      bMat.emissiveIntensity = 0.1;
+      bMat.needsUpdate = true;
+    }
     eMat.color.setHex(0x22d3ee);
     eMat.opacity = 0.28;
     built.buildingEdges.visible = true;
@@ -136,11 +156,14 @@ function applyVisualStyleToScene(
   } else if (style === "thermal") {
     scene.background = new THREE.Color(0x0b0508);
     if (scene.fog instanceof THREE.FogExp2) scene.fog.color.setHex(0x0b0508);
-    bMat.vertexColors = false;
-    bMat.color.setHex(0x4a1d32);
-    bMat.transparent = true;
-    bMat.opacity = 0.86;
-    bMat.needsUpdate = true;
+    for (const bMat of built.buildingMaterials) {
+      bMat.vertexColors = false;
+      bMat.color.setHex(0x4a1d32);
+      bMat.transparent = true;
+      bMat.opacity = 0.86;
+      bMat.emissiveIntensity = 0.15;
+      bMat.needsUpdate = true;
+    }
     eMat.color.setHex(0xfb923c);
     eMat.opacity = 0.72;
     built.buildingEdges.visible = true;
@@ -157,23 +180,25 @@ function applyVisualStyleToScene(
   } else {
     scene.background = new THREE.Color(0x0d1522);
     if (scene.fog instanceof THREE.FogExp2) scene.fog.color.setHex(0x0d1522);
-    bMat.vertexColors = true;
-    bMat.color.setHex(0xffffff);
-    bMat.transparent = false;
-    bMat.opacity = 1;
-    bMat.needsUpdate = true;
+    for (const bMat of built.buildingMaterials) {
+      bMat.vertexColors = true;
+      bMat.color.setHex(0xffffff);
+      bMat.transparent = false;
+      bMat.opacity = 1;
+      bMat.needsUpdate = true;
+    }
     eMat.color.setHex(0x38bdf8);
-    eMat.opacity = 0.2;
+    eMat.opacity = 0.12;
     built.buildingEdges.visible = true;
     built.buildingPointCloud.visible = false;
     rMat.color.setHex(0xffffff);
     rMat.transparent = false;
     rMat.opacity = 1;
     mMat.color.setHex(0xfef08a);
-    mMat.opacity = 0.42;
+    mMat.opacity = 0.45;
     tSteelMat.color.setHex(0xe2e8f0);
     gMat.color.setHex(0x38bdf8);
-    gMat.opacity = 0.08;
+    gMat.opacity = 0.06;
     groundMat.color.setHex(0xffffff);
   }
 }
@@ -194,10 +219,15 @@ export default function Traveller3D({
   const [activeTimezone, setActiveTimezone] = useState<string>(
     approxTimezoneFromLon(initialLon)
   );
+  const { resolvedMode: effectiveTier } = usePerfMode();
   const [mode, setMode] = useState<TravellerMode>("drone");
   const [viewMode, setViewMode] = useState<TravellerViewMode>("3d");
   const [streetAnchor, setStreetAnchor] = useState<{ lat: number; lon: number; headingDeg: number } | null>(null);
-  const [visualStyle, setVisualStyle] = useState<TravellerVisualStyle>("scan");
+  const [visualStyle, setVisualStyle] = useState<TravellerVisualStyle>("real");
+  const [timeMode, setTimeMode] = useState<TimeOfDayMode>("dusk");
+  const [customHour, setCustomHour] = useState<number>(17.8);
+  const [trafficSource, setTrafficSource] = useState<TokyoTrafficSource>("jst-sim");
+  const [liveTrainCount, setLiveTrainCount] = useState<number>(0);
   const [bandwidthProfile, setBandwidthProfile] = useState<BandwidthProfile>("auto");
   const [showDestinations, setShowDestinations] = useState(false);
   const [showTilesPanel, setShowTilesPanel] = useState(false);
@@ -238,12 +268,34 @@ export default function Traveller3D({
     linkState: "SYNCING",
   });
 
+  const inTokyo = isTokyoBbox(origin.lat, origin.lon);
+  const activeTokyoPreset = useMemo(() => {
+    if (!inTokyo) return undefined;
+    let best = TOKYO_DISTRICTS[0];
+    let bestD = Infinity;
+    for (const d of TOKYO_DISTRICTS) {
+      const dist = Math.hypot(d.lat - origin.lat, d.lon - origin.lon);
+      if (dist < bestD) {
+        bestD = dist;
+        best = d;
+      }
+    }
+    return best;
+  }, [inTokyo, origin.lat, origin.lon]);
+
+  // Combine hardware tier (perfMode.ts) with network bandwidth profile so i3/UHD laptops stay buttery
   const resolvedProfile = useMemo<"low" | "balanced" | "high">(() => {
-    return bandwidthProfile === "auto" ? detectBandwidthProfile() : bandwidthProfile;
-  }, [bandwidthProfile]);
+    if (bandwidthProfile !== "auto") return bandwidthProfile;
+    const bw = detectBandwidthProfile();
+    if (effectiveTier === "lite" || bw === "low") return "low";
+    if (effectiveTier === "full" && bw === "high") return "high";
+    return "balanced";
+  }, [bandwidthProfile, effectiveTier]);
 
   const controllerRef = useRef<TravellerController | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
+  const hemiRef = useRef<THREE.HemisphereLight | null>(null);
+  const sunRef = useRef<THREE.DirectionalLight | null>(null);
   const builtRef = useRef<BuiltDistrictScene | null>(null);
   const trafficRef = useRef<LiveTrafficSystem | null>(null);
   const tiles3dRef = useRef<ProgressiveTiles3DLayer | null>(null);
@@ -251,11 +303,17 @@ export default function Traveller3D({
   const terrainRef = useRef<TerrainSampler | null>(null);
   const chunkRef = useRef<DistrictChunkData | null>(null);
   const styleRef = useRef<TravellerVisualStyle>(visualStyle);
+  const timeModeRef = useRef<TimeOfDayMode>(timeMode);
+  const customHourRef = useRef<number>(customHour);
+  const tzRef = useRef<string>(activeTimezone);
   const bandwidthRef = useRef<BandwidthTracker>(new BandwidthTracker());
   const viewModeRef = useRef<TravellerViewMode>(viewMode);
   const originRef = useRef<GeoPoint>(origin);
   originRef.current = origin;
   styleRef.current = visualStyle;
+  timeModeRef.current = timeMode;
+  customHourRef.current = customHour;
+  tzRef.current = activeTimezone;
   viewModeRef.current = viewMode;
 
   useEffect(() => {
@@ -292,12 +350,47 @@ export default function Traveller3D({
     return () => window.clearInterval(id);
   }, [open, activeTimezone]);
 
-  // Sync visual style changes instantly without rebuilding geometry
+  // Sync visual style & time-of-day changes instantly without rebuilding geometry
   useEffect(() => {
     if (!builtRef.current || !sceneRef.current) return;
     applyVisualStyleToScene(builtRef.current, visualStyle, sceneRef.current);
     trafficRef.current?.setVisualStyle(visualStyle);
-  }, [visualStyle]);
+    if (hemiRef.current && sunRef.current) {
+      const env = computeEnvironmentState(resolveHourJst(timeMode, customHour, activeTimezone));
+      applyEnvironmentToScene(env, visualStyle, sceneRef.current, hemiRef.current, sunRef.current, builtRef.current);
+      trafficRef.current?.setNightFactor(env.nightFactor);
+    }
+  }, [visualStyle, timeMode, customHour, activeTimezone]);
+
+  // Pre-fill PLATEAU LOD2 endpoint when entering a Tokyo ward (if user hasn't entered a custom URL)
+  useEffect(() => {
+    if (activeTokyoPreset?.plateauTilesetUrl && !tilesUrlInput.trim()) {
+      setTilesUrlInput(activeTokyoPreset.plateauTilesetUrl);
+    }
+  }, [activeTokyoPreset, tilesUrlInput]);
+
+  // Poll optional Tokyo live ODPT/JARTIC backend proxy (tier-paced, pauses when hidden)
+  useEffect(() => {
+    if (!open || !inTokyo) return;
+    let cancelled = false;
+    const abort = new AbortController();
+    const pollMs = resolvedProfile === "low" ? 45000 : resolvedProfile === "high" ? 15000 : 25000;
+    const run = async () => {
+      if (document.hidden || cancelled) return;
+      const snap = await fetchTokyoLiveSnapshot(abort.signal);
+      if (cancelled) return;
+      setTrafficSource(snap.source);
+      setLiveTrainCount(snap.trains.length);
+      trafficRef.current?.setDensityMultiplier(snap.trafficDensity);
+    };
+    void run();
+    const id = window.setInterval(() => void run(), pollMs);
+    return () => {
+      cancelled = true;
+      abort.abort();
+      window.clearInterval(id);
+    };
+  }, [open, inTokyo, resolvedProfile]);
 
   // Sync mode changes into controller
   useEffect(() => {
@@ -349,7 +442,11 @@ export default function Traveller3D({
     setLocationLabel(dest.label);
     setActiveTimezone(dest.timezone);
     setShowDestinations(false);
-    controllerRef.current?.setPose(0, dest.altitudeM, 118, dest.headingDeg, dest.pitchDeg);
+    // Pull back cleanly for giant vertical landmarks so the full tower frames nicely
+    const zDist = dest.id === "skytree" ? 390 : dest.id === "tokyo-tower" ? 280 : 128;
+    const pitch = dest.id === "skytree" ? 18 : dest.id === "tokyo-tower" ? 10 : dest.pitchDeg;
+    const hdg = dest.id === "skytree" || dest.id === "tokyo-tower" ? 0 : dest.headingDeg;
+    controllerRef.current?.setPose(0, dest.altitudeM, zDist, hdg, pitch);
   }, []);
 
   // Main Three.js renderer + streaming lifecycle
@@ -382,16 +479,25 @@ export default function Traveller3D({
     // Balanced lighting for fast single-pass shading (no heavy shadow maps!)
     const hemi = new THREE.HemisphereLight(0x93c5fd, 0x0f172a, 0.95);
     scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xe2e8f0, 1.05);
+    hemiRef.current = hemi;
+    const sun = new THREE.DirectionalLight(0xe2e8f0, 1.15);
     sun.position.set(160, 260, 140);
     scene.add(sun);
+    sunRef.current = sun;
 
     const terrain = new TerrainSampler(originRef.current, bandwidthRef.current);
     terrainRef.current = terrain;
 
     const controller = new TravellerController(terrain);
     controller.setMode(mode);
-    controller.setPose(0, 74.8, 128, 32, -32);
+    const matchingPreset = TRAVELLER_DESTINATIONS.find(
+      (d) => Math.hypot(d.lat - originRef.current.lat, d.lon - originRef.current.lon) < 0.0025
+    );
+    const initZ = matchingPreset?.id === "skytree" ? 390 : matchingPreset?.id === "tokyo-tower" ? 280 : 128;
+    const initAlt = matchingPreset?.altitudeM ?? 74.8;
+    const initHdg = matchingPreset?.id === "skytree" || matchingPreset?.id === "tokyo-tower" ? 0 : (matchingPreset?.headingDeg ?? 32);
+    const initPitch = matchingPreset?.id === "skytree" ? 18 : matchingPreset?.id === "tokyo-tower" ? 10 : (matchingPreset?.pitchDeg ?? -32);
+    controller.setPose(0, initAlt, initZ, initHdg, initPitch);
     controllerRef.current = controller;
     const detachControls = controller.attach(renderer.domElement);
 
@@ -409,15 +515,28 @@ export default function Traveller3D({
         trafficRef.current.dispose();
         trafficRef.current = null;
       }
-      const built = buildDistrictScene(chunk, terrain);
+      const built = buildDistrictScene(chunk, terrain, resolvedProfile);
       applyVisualStyleToScene(built, styleRef.current, scene);
+      const envNow = computeEnvironmentState(
+        resolveHourJst(timeModeRef.current, customHourRef.current, tzRef.current)
+      );
+      applyEnvironmentToScene(envNow, styleRef.current, scene, hemi, sun, built);
       scene.add(built.group);
       builtRef.current = built;
 
-      const maxVeh = resolvedProfile === "low" ? 60 : resolvedProfile === "high" ? 150 : 105;
-      const maxCrowd = resolvedProfile === "low" ? 120 : resolvedProfile === "high" ? 360 : 240;
-      const traffic = createLiveTrafficSystem(chunk, terrain, maxVeh, maxCrowd);
+      const maxVeh = resolvedProfile === "low" ? 45 : resolvedProfile === "high" ? 185 : 110;
+      const maxCrowd = resolvedProfile === "low" ? 100 : resolvedProfile === "high" ? 380 : 240;
+      const carsPerTrain = resolvedProfile === "low" ? 4 : resolvedProfile === "high" ? 8 : 6;
+      const traffic = createLiveTrafficSystem(
+        chunk,
+        terrain,
+        maxVeh,
+        maxCrowd,
+        built.signalLights,
+        carsPerTrain
+      );
       traffic.setVisualStyle(styleRef.current);
+      traffic.setNightFactor(envNow.nightFactor);
       scene.add(traffic.group);
       trafficRef.current = traffic;
 
@@ -508,6 +627,13 @@ export default function Traveller3D({
 
       controller.update(dt, camera);
       trafficRef.current?.update(dt, elapsedSec);
+      // Gently blink Tokyo Tower / Skytree / skyscraper aviation obstruction beacons
+      const bMats = builtRef.current?.beaconMaterials;
+      if (bMats && bMats.length > 0) {
+        const blinkOn = Math.sin(elapsedSec * 2.8) > 0.15;
+        const hex = blinkOn ? 0xff2a3c : 0x450a0a;
+        for (let b = 0; b < bMats.length; b++) bMats[b].color.setHex(hex);
+      }
       renderer.render(scene, camera);
 
       frames++;
@@ -591,6 +717,8 @@ export default function Traveller3D({
         container.removeChild(renderer.domElement);
       }
       sceneRef.current = null;
+      hemiRef.current = null;
+      sunRef.current = null;
       controllerRef.current = null;
     };
     // Re-initialize cleanly only when open, destination origin, or bandwidth profile changes
@@ -645,7 +773,7 @@ export default function Traveller3D({
       />
 
       {/* Top Bar Controls */}
-      <div className="pointer-events-none fixed inset-x-3 top-3 z-[2010] flex flex-wrap items-start justify-between gap-2">
+      <div className="pointer-events-none fixed inset-x-3 top-3 z-[2010] flex flex-wrap items-start justify-between gap-1.5 lg:flex-nowrap">
         {/* Top-Left: Location + Source Badge */}
         <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-cyan-400/25 bg-zinc-950/80 px-3 py-2 backdrop-blur-md">
           <Compass className="h-4 w-4 text-cyan-400" />
@@ -767,12 +895,35 @@ export default function Traveller3D({
 
       {/* Quick Destination Jump Popover */}
       {showDestinations && (
-        <div className="fixed left-3 top-[68px] z-[2020] w-72 rounded-xl border border-cyan-400/25 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-md">
-          <div className="mb-1.5 px-2 font-mono text-[9px] uppercase tracking-[0.2em] text-zinc-400">
-            Quick Teleport
+        <div className="fixed left-3 top-[68px] z-[2020] max-h-[75vh] w-76 overflow-y-auto rounded-xl border border-cyan-400/25 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-md">
+          <div className="mb-1 px-2 font-mono text-[9px] uppercase tracking-[0.2em] text-amber-300">
+            Tokyo · 8 Districts
           </div>
-          <div className="space-y-1">
-            {TRAVELLER_DESTINATIONS.map((dest) => (
+          <div className="mb-2 space-y-0.5">
+            {TOKYO_DISTRICTS.map((dest) => (
+              <button
+                key={dest.id}
+                type="button"
+                onClick={() => handleSelectDestination(dest)}
+                className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition ${
+                  activeTokyoPreset?.id === dest.id
+                    ? "border-amber-400/45 bg-amber-500/15"
+                    : "border-transparent hover:border-cyan-400/30 hover:bg-cyan-500/10"
+                }`}
+              >
+                <div>
+                  <div className="text-xs font-medium text-zinc-100">{dest.label}</div>
+                  <div className="text-[10px] text-zinc-400">{dest.subtitle}</div>
+                </div>
+                <span className="font-mono text-[9px] text-amber-300">{dest.code}</span>
+              </button>
+            ))}
+          </div>
+          <div className="mb-1 border-t border-white/10 px-2 pt-2 font-mono text-[9px] uppercase tracking-[0.2em] text-zinc-400">
+            World Cities
+          </div>
+          <div className="space-y-0.5">
+            {TRAVELLER_DESTINATIONS.filter((d) => d.cityGroup === "world").map((dest) => (
               <button
                 key={dest.id}
                 type="button"
@@ -805,8 +956,17 @@ export default function Traveller3D({
             </button>
           </div>
           <p className="mb-2 text-[10px] leading-relaxed text-zinc-400">
-            Stream an optional OGC 3D Tiles root (<code className="text-zinc-200">tileset.json</code>) such as Japan PLATEAU or your own Google Maps Tiles endpoint. Concurrency is capped for smooth 5–15 Mbps playback.
+            Stream an optional OGC 3D Tiles root (<code className="text-zinc-200">tileset.json</code>) such as Japan PLATEAU LOD2 or your own Google Maps Tiles endpoint. Concurrency is capped for smooth low-end playback.
           </p>
+          {activeTokyoPreset?.plateauTilesetUrl && (
+            <button
+              type="button"
+              onClick={() => setTilesUrlInput(activeTokyoPreset.plateauTilesetUrl || "")}
+              className="mb-2 w-full rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1 text-left font-mono text-[9px] uppercase tracking-wider text-cyan-200 transition hover:bg-cyan-500/20"
+            >
+              Use PLATEAU LOD2 · {activeTokyoPreset.label} ({activeTokyoPreset.wardCode})
+            </button>
+          )}
           <input
             type="url"
             value={tilesUrlInput}
@@ -874,6 +1034,22 @@ export default function Traveller3D({
           <span>RAILS</span>
           <span className="text-amber-300">{telemetry.railCount}</span>
         </div>
+        {inTokyo && (
+          <div className="flex justify-between text-[9px] text-zinc-400">
+            <span>TRAFFIC</span>
+            <span className="text-cyan-300">
+              {trafficSource === "live-odpt"
+                ? `ODPT ${liveTrainCount}`
+                : trafficSource === "live-jartic"
+                  ? "JARTIC"
+                  : "JST SIM"}
+            </span>
+          </div>
+        )}
+        <div className="flex justify-between text-[9px] text-zinc-400">
+          <span>TIER</span>
+          <span className="uppercase text-emerald-300">{effectiveTier}</span>
+        </div>
         <div className="flex justify-between text-[9px] text-zinc-400">
           <span>NET</span>
           <span className="text-emerald-300">
@@ -882,24 +1058,80 @@ export default function Traveller3D({
         </div>
       </div>
 
-      {/* Bottom Controls & Bandwidth Profile Bar */}
+      {/* Compact Tokyo Districts Quick-Switch Strip (positioned top-subbar to never overlap HUD cards) */}
+      {inTokyo && (
+        <div className="pointer-events-none fixed inset-x-0 top-[62px] z-[2008] flex justify-center px-3">
+          <div className="pointer-events-auto flex max-w-[60vw] items-center gap-0.5 overflow-x-auto rounded-xl border border-amber-400/20 bg-zinc-950/70 px-1.5 py-0.5 backdrop-blur-md">
+            {TOKYO_DISTRICTS.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => handleSelectDestination(d)}
+                className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider transition ${
+                  activeTokyoPreset?.id === d.id
+                    ? "bg-amber-400/25 text-amber-200 ring-1 ring-amber-400/50"
+                    : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+                }`}
+              >
+                {d.label.replace(" Scramble", "").replace(" Station", "").replace(" Crossing", "").replace(" Bayfront", "")}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Controls & Lighting + Bandwidth Profile Bar */}
       <div className="pointer-events-none fixed inset-x-3 bottom-3 z-[2010] flex flex-wrap items-end justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-zinc-950/75 px-3 py-1.5 font-mono text-[10px] text-zinc-300 backdrop-blur-md">
-          <span>WASD / Arrows Move</span>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-950/75 px-2.5 py-1 font-mono text-[9px] text-zinc-300 backdrop-blur-md">
+          <span>WASD</span>
           <span className="text-zinc-600">·</span>
           <span>Q/E Alt</span>
           <span className="text-zinc-600">·</span>
-          <span>Shift Boost</span>
-          <span className="text-zinc-600">·</span>
-          <span>Drag Look</span>
+          <span>Drag</span>
           <button
             type="button"
             onClick={() => controllerRef.current?.requestPointerLock()}
-            className="ml-1 flex items-center gap-1 rounded-md border border-cyan-400/30 bg-cyan-500/15 px-2 py-0.5 text-[9px] uppercase tracking-wider text-cyan-200 transition hover:bg-cyan-500/25"
+            className="ml-0.5 flex items-center gap-1 rounded-md border border-cyan-400/30 bg-cyan-500/15 px-2 py-0.5 text-[9px] uppercase tracking-wider text-cyan-200 transition hover:bg-cyan-500/25"
           >
             <MousePointerClick className="h-3 w-3" />
-            {isPointerLocked ? "Mouse Locked" : "Free Look"}
+            {isPointerLocked ? "Locked" : "Look"}
           </button>
+          <span className="mx-0.5 h-3 w-px bg-white/10" aria-hidden="true" />
+          {(
+            [
+              { id: "live", label: "Live", Icon: Clock },
+              { id: "day", label: "Day", Icon: Sun },
+              { id: "dusk", label: "Dusk", Icon: Sunset },
+              { id: "night", label: "Night", Icon: Moon },
+            ] as const
+          ).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTimeMode(id)}
+              className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 uppercase tracking-wider transition ${
+                timeMode === id
+                  ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/40"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Icon className="h-2.5 w-2.5" />
+              {label}
+            </button>
+          ))}
+          <input
+            type="range"
+            min={0}
+            max={24}
+            step={0.25}
+            aria-label="Time of day hour"
+            value={timeMode === "custom" ? customHour : resolveHourJst(timeMode, customHour, activeTimezone)}
+            onChange={(e) => {
+              setTimeMode("custom");
+              setCustomHour(parseFloat(e.target.value));
+            }}
+            className="hidden h-1 w-16 accent-amber-400 sm:block"
+          />
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-white/10 bg-zinc-950/75 p-1 font-mono text-[9px] backdrop-blur-md">

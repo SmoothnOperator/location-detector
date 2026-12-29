@@ -26,6 +26,11 @@ export interface TravellerBuilding {
   centroid: Vec2;
   radius: number;
   levels?: number;
+  isPart?: boolean;
+  roofShape?: string;
+  color?: string;
+  material?: string;
+  hasSignage?: boolean;
 }
 
 export interface TravellerRoad {
@@ -35,6 +40,10 @@ export interface TravellerRoad {
   width: number;
   points: Vec2[];
   oneway?: boolean;
+  lanes?: number;
+  bridge?: boolean;
+  layer?: number;
+  tunnel?: boolean;
 }
 
 export interface TravellerRail {
@@ -43,6 +52,10 @@ export interface TravellerRail {
   kind: "rail" | "subway" | "tram" | "light_rail" | "monorail";
   points: Vec2[];
   elevated?: boolean;
+  lineId?: string;
+  lineColor?: string;
+  operator?: string;
+  isShinkansen?: boolean;
 }
 
 export interface TravellerPoi {
@@ -70,8 +83,13 @@ export interface DistrictChunkData {
   rails: TravellerRail[];
   pois: TravellerPoi[];
   waters: TravellerWater[];
+  parks?: TravellerWater[];
+  signals?: Vec2[];
+  trees?: Vec2[];
   byteSize: number;
 }
+
+export type TokyoTrafficSource = "live-odpt" | "live-jartic" | "jst-sim";
 
 export interface TravellerDestination {
   id: string;
@@ -84,6 +102,8 @@ export interface TravellerDestination {
   altitudeM: number;
   pitchDeg: number;
   timezone: string;
+  wardCode?: string;
+  cityGroup?: "tokyo" | "world";
   plateauTilesetUrl?: string;
 }
 
@@ -105,6 +125,9 @@ export interface TravellerTelemetry {
   railCount: number;
   activeTiles3d: number;
   linkState: "4/4 LIVE" | "3/4 CACHE" | "2/4 LOCAL" | "SYNCING";
+  trafficSource?: TokyoTrafficSource;
+  liveTrainCount?: number;
+  timeOfDayLabel?: string;
 }
 
 export interface StreetPanoramaItem {
@@ -131,31 +154,139 @@ export interface TravellerPresetCandidate {
   distM?: number;
 }
 
-export const TRAVELLER_DESTINATIONS: TravellerDestination[] = [
+export const TOKYO_DISTRICTS: TravellerDestination[] = [
   {
     id: "shibuya",
-    code: "JV20",
+    code: "TYO-1",
     label: "Shibuya Scramble",
-    subtitle: "Tokyo, Japan · High-density rail & crossing",
+    subtitle: "Tokyo · Crossing, LED billboards & JR hub",
     lat: 35.6595,
     lon: 139.7006,
     headingDeg: 32,
-    altitudeM: 74.8,
-    pitchDeg: -36,
+    altitudeM: 76,
+    pitchDeg: -34,
     timezone: "Asia/Tokyo",
+    wardCode: "13113",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13113-bldg-lod2-notexture-latest/tileset.json",
   },
   {
     id: "shinjuku",
-    code: "JV17",
+    code: "TYO-2",
     label: "Shinjuku Station",
-    subtitle: "Tokyo, Japan · Skyscraper corridor",
+    subtitle: "Tokyo · Skyscraper corridor & Cocoon Tower",
     lat: 35.6896,
     lon: 139.7006,
-    headingDeg: 18,
-    altitudeM: 92,
+    headingDeg: 252,
+    altitudeM: 108,
+    pitchDeg: -32,
+    timezone: "Asia/Tokyo",
+    wardCode: "13104",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13104-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "tokyo-station",
+    code: "TYO-3",
+    label: "Tokyo Station",
+    subtitle: "Tokyo · Marunouchi domes & Shinkansen",
+    lat: 35.6812,
+    lon: 139.7671,
+    headingDeg: 270,
+    altitudeM: 94,
     pitchDeg: -34,
     timezone: "Asia/Tokyo",
+    wardCode: "13101",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13101-bldg-lod2-notexture-latest/tileset.json",
   },
+  {
+    id: "ginza",
+    code: "TYO-4",
+    label: "Ginza Crossing",
+    subtitle: "Tokyo · Luxury avenue & Ginza Line",
+    lat: 35.6717,
+    lon: 139.7649,
+    headingDeg: 40,
+    altitudeM: 74,
+    pitchDeg: -32,
+    timezone: "Asia/Tokyo",
+    wardCode: "13102",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13102-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "akihabara",
+    code: "TYO-5",
+    label: "Akihabara",
+    subtitle: "Tokyo · Electric Town viaducts & neon",
+    lat: 35.6984,
+    lon: 139.7731,
+    headingDeg: 185,
+    altitudeM: 78,
+    pitchDeg: -32,
+    timezone: "Asia/Tokyo",
+    wardCode: "13101",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13101-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "skytree",
+    code: "TYO-6",
+    label: "Tokyo Skytree",
+    subtitle: "Tokyo · 634 m tower & Sumida riverfront",
+    lat: 35.7101,
+    lon: 139.8107,
+    headingDeg: 215,
+    altitudeM: 180,
+    pitchDeg: -26,
+    timezone: "Asia/Tokyo",
+    wardCode: "13107",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13107-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "tokyo-tower",
+    code: "TYO-7",
+    label: "Roppongi & Tower",
+    subtitle: "Tokyo · Tokyo Tower 333 m & Minato skyline",
+    lat: 35.6586,
+    lon: 139.7454,
+    headingDeg: 42,
+    altitudeM: 145,
+    pitchDeg: -28,
+    timezone: "Asia/Tokyo",
+    wardCode: "13103",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13103-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "odaiba",
+    code: "TYO-8",
+    label: "Odaiba Bayfront",
+    subtitle: "Tokyo · Yurikamome viaduct & bay skyline",
+    lat: 35.6272,
+    lon: 139.7755,
+    headingDeg: 330,
+    altitudeM: 120,
+    pitchDeg: -28,
+    timezone: "Asia/Tokyo",
+    wardCode: "13103",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13103-bldg-lod2-notexture-latest/tileset.json",
+  },
+];
+
+export const TRAVELLER_DESTINATIONS: TravellerDestination[] = [
+  ...TOKYO_DISTRICTS,
   {
     id: "times-square",
     code: "US04",
@@ -167,6 +298,7 @@ export const TRAVELLER_DESTINATIONS: TravellerDestination[] = [
     altitudeM: 84,
     pitchDeg: -32,
     timezone: "America/New_York",
+    cityGroup: "world",
   },
   {
     id: "london-eye",
@@ -179,6 +311,7 @@ export const TRAVELLER_DESTINATIONS: TravellerDestination[] = [
     altitudeM: 78,
     pitchDeg: -32,
     timezone: "Europe/London",
+    cityGroup: "world",
   },
   {
     id: "paris-chatelet",
@@ -191,6 +324,7 @@ export const TRAVELLER_DESTINATIONS: TravellerDestination[] = [
     altitudeM: 72,
     pitchDeg: -34,
     timezone: "Europe/Paris",
+    cityGroup: "world",
   },
   {
     id: "connaught-place",
@@ -203,5 +337,6 @@ export const TRAVELLER_DESTINATIONS: TravellerDestination[] = [
     altitudeM: 68,
     pitchDeg: -36,
     timezone: "Asia/Kolkata",
+    cityGroup: "world",
   },
 ];

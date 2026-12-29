@@ -54,6 +54,7 @@ import {
 import { createThreeCloudLayer } from "@/lib/threeCloudLayer";
 import { createThreeGlobeEffectsLayer } from "@/lib/threeGlobeEffects";
 import { createGeodesicRadarLayer, type RadarTarget } from "@/lib/globeShaders";
+import { syncTokyoMapLibreLayers } from "@/lib/tokyoMapLibreLayer";
 
 function drawAirlinerShape(ctx: CanvasRenderingContext2D) {
   ctx.beginPath();
@@ -1594,6 +1595,8 @@ function MapLibreGlobe({
           !tierLimits.show3dBuildings || mapMode === "2d" ? "none" : "visible"
         );
       }
+      // Sync zoomed-in Tokyo rail corridors & 3D landmark extrusions (respects Lite tier)
+      syncTokyoMapLibreLayers(map, tierLimits.show3dBuildings && mapMode !== "2d");
       map.triggerRepaint();
     } catch {
       // Ignore during style transition

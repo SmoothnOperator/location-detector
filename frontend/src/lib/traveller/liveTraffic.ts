@@ -1,12 +1,15 @@
 /**
- * Zero-bandwidth GPU crowd, vehicle, train & scan-sweep simulation layer.
+ * GPU crowd, Left-Hand-Drive Japanese vehicle, color-coded articulated Tokyo
+ * train & traffic-signal simulation layer.
  *
- * Uses only 3 instanced/points draw calls so hundreds of moving cars, multi-car
- * trains gliding along real OSM railway tracks, and Shibuya-style crossing
- * pedestrian dots run effortlessly at 60 FPS even on laptops.
+ * Keeps draw calls ultra-low (InstancedMesh + per-instance color palettes) so
+ * hundreds of moving cars, buses, taxis, multi-car JR/Metro/Shinkansen trains,
+ * headlights/taillights, and Shibuya crossing crowds stay at 60 FPS on i3 GPUs.
  */
 
 import * as THREE from "three";
+import { isJapanBbox } from "./geo";
+import type { SignalLightRef } from "./sceneBuilder";
 import type { TerrainSampler } from "./terrain";
 import type { DistrictChunkData, TravellerVisualStyle, Vec2 } from "./types";
 
@@ -15,25 +18,41 @@ interface TrackPath {
   cumDist: number[];
   totalLen: number;
   elevated: boolean;
+  lineColor?: string;
+  lineId?: string;
+  isShinkansen?: boolean;
+  elevM: number;
 }
 
 interface MovingAgent {
   pathIdx: number;
   dist: number;
   speed: number;
+  baseSpeed: number;
   dir: 1 | -1;
   laneOffset: number;
+  kind: "car" | "bus" | "taxi" | "truck";
 }
 
 export interface LiveTrafficSystem {
   group: THREE.Group;
   update: (dt: number, elapsed: number) => void;
   setVisualStyle: (style: TravellerVisualStyle) => void;
+  setNightFactor: (night: number) => void;
+  setDensityMultiplier: (mult: number) => void;
   dispose: () => void;
 }
 
 function buildTrackPaths(
-  items: { points: Vec2[]; elevated?: boolean }[],
+  items: {
+    points: Vec2[];
+    elevated?: boolean;
+    bridge?: boolean;
+    layer?: number;
+    lineColor?: string;
+    lineId?: string;
+    isShinkansen?: boolean;
+  }[],
   minLen: number,
   maxPaths: number
 ): TrackPath[] {
@@ -48,11 +67,17 @@ function buildTrackPaths(
       cum.push(total);
     }
     if (total < minLen) continue;
+    const elevated = Boolean(items[i].elevated || items[i].bridge || (items[i].layer ?? 0) >= 1);
+    const elevM = elevated ? Math.min(12, Math.max(5.6, (items[i].layer ?? 1) * 5.6)) : 0;
     paths.push({
       points: pts,
       cumDist: cum,
       totalLen: total,
-      elevated: Boolean(items[i].elevated),
+      elevated,
+      lineColor: items[i].lineColor,
+      lineId: items[i].lineId,
+      isShinkansen: items[i].isShinkansen,
+      elevM,
     });
   }
   return paths;
@@ -82,80 +107,157 @@ function samplePath(
   outPos.yaw = Math.atan2(b.x - a.x, b.z - a.z);
 }
 
+const CAR_COLORS = [0xf8fafc, 0xcbd5e1, 0x334155, 0x1e3a5f, 0x94a3b8, 0xdc2626];
+const TAXI_COLORS = [0x15803d, 0xfacc15, 0x0f172a];
+
 export function createLiveTrafficSystem(
   chunk: DistrictChunkData,
   terrain: TerrainSampler,
   maxVehicles = 110,
-  maxCrowd = 260
+  maxCrowd = 260,
+  signalLights: SignalLightRef[] = [],
+  carsPerTrain = 6
 ): LiveTrafficSystem {
   const group = new THREE.Group();
   const disposables: { dispose: () => void }[] = [];
   const dummy = new THREE.Object3D();
   const sample = { x: 0, z: 0, yaw: 0 };
+  const lhd = isJapanBbox(chunk.origin.lat, chunk.origin.lon);
+  // Left-Hand-Drive polarity: in Japan (+Z south / forward yaw=0), left lane is -X / offset inverted
+  const driveSideSign = lhd ? -1 : 1;
+  let densityMult = 1.0;
 
-  // 1. Road paths & vehicles
+  // 1. Road paths & Japanese multi-archetype vehicles
   const roadPaths = buildTrackPaths(
-    chunk.roads.filter((r) => r.kind !== "pedestrian" && r.kind !== "crossing"),
-    28,
-    140
+    chunk.roads.filter((r) => !r.tunnel && r.kind !== "pedestrian" && r.kind !== "crossing"),
+    26,
+    180
   );
   const carAgents: MovingAgent[] = [];
   if (roadPaths.length > 0) {
     for (let i = 0; i < maxVehicles; i++) {
       const pIdx = i % roadPaths.length;
       const p = roadPaths[pIdx];
+      const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const mod = i % 10;
+      const kind: MovingAgent["kind"] =
+        mod === 0 ? "bus" : mod === 1 ? "truck" : mod === 2 || mod === 3 ? "taxi" : "car";
+      const baseSpeed =
+        kind === "bus" ? 6.8 : kind === "truck" ? 7.5 : 8.5 + (i % 7) * 1.8;
       carAgents.push({
         pathIdx: pIdx,
-        dist: ((i * 37.3) % p.totalLen),
-        speed: 8 + (i % 7) * 1.9,
-        dir: i % 2 === 0 ? 1 : -1,
-        laneOffset: i % 2 === 0 ? 1.8 : -1.8,
+        dist: (i * 37.3) % p.totalLen,
+        speed: baseSpeed,
+        baseSpeed,
+        dir,
+        laneOffset: 2.0 * dir * driveSideSign,
+        kind,
       });
     }
   }
-  const carGeo = new THREE.BoxGeometry(1.75, 1.1, 3.8);
-  const carMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+
+  const carGeo = new THREE.BoxGeometry(1.75, 1.15, 3.85);
+  const carMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.35,
+    metalness: 0.45,
+  });
   const carMesh =
-    carAgents.length > 0
-      ? new THREE.InstancedMesh(carGeo, carMat, carAgents.length)
-      : null;
+    carAgents.length > 0 ? new THREE.InstancedMesh(carGeo, carMat, carAgents.length) : null;
   if (carMesh) {
+    const c = new THREE.Color();
+    for (let i = 0; i < carAgents.length; i++) {
+      const a = carAgents[i];
+      if (a.kind === "bus") c.setHex(0x16a34a);
+      else if (a.kind === "truck") c.setHex(0xe2e8f0);
+      else if (a.kind === "taxi") c.setHex(TAXI_COLORS[i % TAXI_COLORS.length]);
+      else c.setHex(CAR_COLORS[i % CAR_COLORS.length]);
+      carMesh.setColorAt(i, c);
+    }
+    if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
     carMesh.frustumCulled = false;
     group.add(carMesh);
   }
   disposables.push(carGeo, carMat);
 
-  // 2. Railway paths & articulated multi-car trains
-  const railPaths = buildTrackPaths(chunk.rails, 45, 24);
+  // Headlights (warm white) & taillights (red) batched point clouds
+  const headPositions = new Float32Array(carAgents.length * 3);
+  const tailPositions = new Float32Array(carAgents.length * 3);
+  const headGeo = new THREE.BufferGeometry();
+  headGeo.setAttribute("position", new THREE.BufferAttribute(headPositions, 3));
+  const tailGeo = new THREE.BufferGeometry();
+  tailGeo.setAttribute("position", new THREE.BufferAttribute(tailPositions, 3));
+  const headMat = new THREE.PointsMaterial({
+    color: 0xfef9c3,
+    size: 2.1,
+    transparent: true,
+    opacity: 0.45,
+    sizeAttenuation: true,
+    depthWrite: false,
+  });
+  const tailMat = new THREE.PointsMaterial({
+    color: 0xef4444,
+    size: 1.9,
+    transparent: true,
+    opacity: 0.5,
+    sizeAttenuation: true,
+    depthWrite: false,
+  });
+  const headPoints = carAgents.length > 0 ? new THREE.Points(headGeo, headMat) : null;
+  const tailPoints = carAgents.length > 0 ? new THREE.Points(tailGeo, tailMat) : null;
+  if (headPoints && tailPoints) {
+    headPoints.frustumCulled = false;
+    tailPoints.frustumCulled = false;
+    group.add(headPoints, tailPoints);
+  }
+  disposables.push(headGeo, headMat, tailGeo, tailMat);
+
+  // 2. Railway paths & color-coded articulated multi-car Tokyo trains
+  const railPaths = buildTrackPaths(chunk.rails, 45, 32);
   const trainCarList: {
     pathIdx: number;
     baseDist: number;
     carOffset: number;
     speed: number;
     dir: 1 | -1;
+    colorHex: string;
+    isShinkansen: boolean;
   }[] = [];
   for (let r = 0; r < railPaths.length; r++) {
     const path = railPaths[r];
     const dir: 1 | -1 = r % 2 === 0 ? 1 : -1;
-    const speed = 15 + (r % 3) * 4;
-    const cars = path.totalLen > 120 ? 4 : 2;
+    const speed = path.isShinkansen ? 32 : 14 + (r % 3) * 3.5;
+    const cars = path.totalLen > 180 ? carsPerTrain : Math.max(2, Math.min(4, carsPerTrain));
+    const colorHex = path.lineColor || "#80c342";
     for (let c = 0; c < cars; c++) {
       trainCarList.push({
         pathIdx: r,
-        baseDist: (r * 55) % path.totalLen,
+        baseDist: (r * 65) % path.totalLen,
         carOffset: c * 11.4,
         speed,
         dir,
+        colorHex,
+        isShinkansen: Boolean(path.isShinkansen),
       });
     }
   }
-  const trainGeo = new THREE.BoxGeometry(2.6, 3.1, 10.6);
-  const trainMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const trainGeo = new THREE.BoxGeometry(2.65, 3.15, 10.6);
+  const trainMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.18,
+    roughness: 0.3,
+    metalness: 0.55,
+  });
   const trainMesh =
-    trainCarList.length > 0
-      ? new THREE.InstancedMesh(trainGeo, trainMat, trainCarList.length)
-      : null;
+    trainCarList.length > 0 ? new THREE.InstancedMesh(trainGeo, trainMat, trainCarList.length) : null;
   if (trainMesh) {
+    const tc = new THREE.Color();
+    for (let i = 0; i < trainCarList.length; i++) {
+      tc.set(trainCarList[i].colorHex);
+      trainMesh.setColorAt(i, tc);
+    }
+    if (trainMesh.instanceColor) trainMesh.instanceColor.needsUpdate = true;
     trainMesh.frustumCulled = false;
     group.add(trainMesh);
   }
@@ -171,7 +273,7 @@ export function createLiveTrafficSystem(
         r.kind === "secondary"
     ),
     12,
-    120
+    130
   );
   const crowdAgents: MovingAgent[] = [];
   const crowdPositions = new Float32Array(maxCrowd * 3);
@@ -179,12 +281,15 @@ export function createLiveTrafficSystem(
     for (let i = 0; i < maxCrowd; i++) {
       const pIdx = i % crowdPaths.length;
       const p = crowdPaths[pIdx];
+      const baseSpeed = 1.3 + (i % 5) * 0.35;
       crowdAgents.push({
         pathIdx: pIdx,
         dist: (i * 19.7) % p.totalLen,
-        speed: 1.3 + (i % 5) * 0.35,
+        speed: baseSpeed,
+        baseSpeed,
         dir: i % 2 === 0 ? 1 : -1,
-        laneOffset: ((i % 9) - 4) * 1.1,
+        laneOffset: ((i % 9) - 4) * 1.15,
+        kind: "car",
       });
     }
   }
@@ -204,7 +309,7 @@ export function createLiveTrafficSystem(
   }
   disposables.push(crowdGeo, crowdMat);
 
-  // 4. Expanding holographic scan sweep ring (like the Shibuya reel!)
+  // 4. Expanding holographic scan sweep ring
   const ringGeo = new THREE.RingGeometry(0.96, 1.0, 72);
   ringGeo.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
@@ -223,53 +328,119 @@ export function createLiveTrafficSystem(
     if (style === "thermal") {
       carMat.color.setHex(0xfef08a);
       trainMat.color.setHex(0xfb7185);
+      trainMat.emissiveIntensity = 0.45;
       crowdMat.color.setHex(0xfb923c);
       ringMat.color.setHex(0xf97316);
       sweepRing.visible = true;
     } else if (style === "pointcloud") {
       carMat.color.setHex(0x67e8f9);
       trainMat.color.setHex(0xfbbf24);
+      trainMat.emissiveIntensity = 0.35;
       crowdMat.color.setHex(0xe0f2fe);
       ringMat.color.setHex(0x67e8f9);
       sweepRing.visible = true;
     } else if (style === "real") {
-      carMat.color.setHex(0xe2e8f0);
-      trainMat.color.setHex(0xf59e0b);
+      carMat.color.setHex(0xffffff);
+      trainMat.color.setHex(0xffffff);
+      trainMat.emissiveIntensity = 0.22;
       crowdMat.color.setHex(0x93c5fd);
       ringMat.color.setHex(0x38bdf8);
       sweepRing.visible = false;
     } else {
       carMat.color.setHex(0x38bdf8);
-      trainMat.color.setHex(0xfbbf24);
+      trainMat.color.setHex(0xffffff);
+      trainMat.emissiveIntensity = 0.35;
       crowdMat.color.setHex(0x67e8f9);
       ringMat.color.setHex(0x22d3ee);
       sweepRing.visible = true;
     }
   };
 
+  const setNightFactor = (night: number) => {
+    headMat.opacity = 0.15 + night * 0.8;
+    tailMat.opacity = 0.2 + night * 0.75;
+    trainMat.emissiveIntensity = 0.12 + night * 0.55;
+  };
+
+  const setDensityMultiplier = (mult: number) => {
+    densityMult = Math.max(0.45, Math.min(1.65, mult));
+  };
+
   const update = (dt: number, elapsed: number) => {
-    // Update vehicles
-    if (carMesh) {
+    // Synchronized Tokyo intersection signal cycle (18s green, 6s all-red scramble)
+    const cyclePhase = elapsed % 24;
+    const isAllRed = cyclePhase >= 18;
+    for (let s = 0; s < signalLights.length; s++) {
+      const sl = signalLights[s];
+      sl.redMat.color.setHex(isAllRed ? 0xff3b30 : 0x331111);
+      sl.greenMat.color.setHex(isAllRed ? 0x0f2a1a : 0x22c55e);
+    }
+
+    // Update vehicles (LHD + gentle deceleration near origin scramble on all-red)
+    if (carMesh && headPoints && tailPoints) {
+      const hAttr = headGeo.getAttribute("position") as THREE.BufferAttribute;
+      const tAttr = tailGeo.getAttribute("position") as THREE.BufferAttribute;
+      const activeLimit = Math.min(
+        carAgents.length,
+        Math.max(12, Math.floor(carAgents.length * Math.min(1, densityMult)))
+      );
+
       for (let i = 0; i < carAgents.length; i++) {
+        if (i >= activeLimit) {
+          dummy.scale.set(0, 0, 0);
+          dummy.updateMatrix();
+          carMesh.setMatrixAt(i, dummy.matrix);
+          hAttr.setXYZ(i, 0, -500, 0);
+          tAttr.setXYZ(i, 0, -500, 0);
+          continue;
+        }
         const a = carAgents[i];
         const path = roadPaths[a.pathIdx];
+        samplePath(path, a.dist, sample);
+
+        // Brake smoothly near Shibuya central intersection during all-red pedestrian scramble
+        let speedFactor = 1.0;
+        if (!path.elevated && isAllRed) {
+          const distCenter = Math.hypot(sample.x, sample.z);
+          if (distCenter > 15 && distCenter < 34) speedFactor = 0.08;
+        }
+        a.speed = a.speed + (a.baseSpeed * speedFactor - a.speed) * Math.min(1, dt * 4);
         a.dist += a.speed * a.dir * dt;
         if (a.dist > path.totalLen) a.dist -= path.totalLen;
         if (a.dist < 0) a.dist += path.totalLen;
         samplePath(path, a.dist, sample);
+
         const nx = -Math.cos(sample.yaw) * a.laneOffset;
         const nz = Math.sin(sample.yaw) * a.laneOffset;
         const px = sample.x + nx;
         const pz = sample.z + nz;
-        dummy.position.set(px, terrain.sampleHeight(px, pz) + 0.78, pz);
-        dummy.rotation.set(0, sample.yaw + (a.dir < 0 ? Math.PI : 0), 0);
+        const travelYaw = sample.yaw + (a.dir < 0 ? Math.PI : 0);
+        const yGround = terrain.sampleHeight(px, pz) + path.elevM;
+
+        // Archetype sizing (Bus / Truck / Taxi / Car)
+        if (a.kind === "bus") dummy.scale.set(1.38, 2.15, 2.45);
+        else if (a.kind === "truck") dummy.scale.set(1.25, 1.95, 1.65);
+        else dummy.scale.set(1.0, 1.0, 1.0);
+
+        dummy.position.set(px, yGround + (a.kind === "bus" ? 1.4 : a.kind === "truck" ? 1.25 : 0.8), pz);
+        dummy.rotation.set(0, travelYaw, 0);
         dummy.updateMatrix();
         carMesh.setMatrixAt(i, dummy.matrix);
+
+        // Front headlights & rear taillights
+        const fx = Math.sin(travelYaw);
+        const fz = Math.cos(travelYaw);
+        const halfLen = a.kind === "bus" ? 4.8 : a.kind === "truck" ? 3.3 : 2.0;
+        hAttr.setXYZ(i, px + fx * halfLen, yGround + 0.85, pz + fz * halfLen);
+        tAttr.setXYZ(i, px - fx * halfLen, yGround + 0.9, pz - fz * halfLen);
       }
+      dummy.scale.set(1, 1, 1);
       carMesh.instanceMatrix.needsUpdate = true;
+      hAttr.needsUpdate = true;
+      tAttr.needsUpdate = true;
     }
 
-    // Update trains
+    // Update color-coded multi-car articulated trains
     if (trainMesh) {
       for (let i = 0; i < trainCarList.length; i++) {
         const tc = trainCarList[i];
@@ -277,26 +448,28 @@ export function createLiveTrafficSystem(
         const travel = (tc.baseDist + elapsed * tc.speed * tc.dir - tc.carOffset * tc.dir) % path.totalLen;
         const d = travel < 0 ? travel + path.totalLen : travel;
         samplePath(path, d, sample);
-        const elev = path.elevated ? 5.2 : 0;
         dummy.position.set(
           sample.x,
-          terrain.sampleHeight(sample.x, sample.z) + elev + 1.9,
+          terrain.sampleHeight(sample.x, sample.z) + path.elevM + 1.95,
           sample.z
         );
         dummy.rotation.set(0, sample.yaw + (tc.dir < 0 ? Math.PI : 0), 0);
+        dummy.scale.set(1, 1, tc.isShinkansen ? 1.15 : 1);
         dummy.updateMatrix();
         trainMesh.setMatrixAt(i, dummy.matrix);
       }
+      dummy.scale.set(1, 1, 1);
       trainMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Update pedestrian crowd dots
+    // Update pedestrian crowd dots (surge faster during all-red scramble crossing!)
     if (crowdPoints) {
       const attr = crowdGeo.getAttribute("position") as THREE.BufferAttribute;
+      const pedMult = isAllRed ? 1.85 : 0.65;
       for (let i = 0; i < crowdAgents.length; i++) {
         const a = crowdAgents[i];
         const path = crowdPaths[a.pathIdx];
-        a.dist += a.speed * a.dir * dt;
+        a.dist += a.baseSpeed * pedMult * a.dir * dt;
         if (a.dist > path.totalLen) a.dist -= path.totalLen;
         if (a.dist < 0) a.dist += path.totalLen;
         samplePath(path, a.dist, sample);
@@ -310,10 +483,10 @@ export function createLiveTrafficSystem(
       attr.needsUpdate = true;
     }
 
-    // Update expanding radar sweep ring
+    // Expanding radar sweep ring
     if (sweepRing.visible) {
       const cycle = (elapsed * 0.16) % 1;
-      const radius = 14 + cycle * 420;
+      const radius = 14 + cycle * 440;
       sweepRing.scale.set(radius, 1, radius);
       ringMat.opacity = (1 - cycle) * 0.42;
     }
@@ -323,6 +496,8 @@ export function createLiveTrafficSystem(
     group,
     update,
     setVisualStyle,
+    setNightFactor,
+    setDensityMultiplier,
     dispose: () => {
       for (let i = 0; i < disposables.length; i++) disposables[i].dispose();
     },

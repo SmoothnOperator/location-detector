@@ -163,3 +163,32 @@ export function detectBandwidthProfile(): "low" | "balanced" | "high" {
   }
   return "balanced";
 }
+
+/** True when coordinates lie inside Japan (used for Left-Hand-Drive traffic & Tokyo presets). */
+export function isJapanBbox(lat: number, lon: number): boolean {
+  return lat >= 24.0 && lat <= 46.0 && lon >= 122.5 && lon <= 154.0;
+}
+
+/** True when coordinates lie inside the Greater Tokyo metropolitan region. */
+export function isTokyoBbox(lat: number, lon: number): boolean {
+  return lat >= 35.48 && lat <= 35.85 && lon >= 139.50 && lon <= 139.98;
+}
+
+/** Returns current wall-clock hour (0..24 float) in the given IANA timezone. */
+export function getLocalHourFloat(date: Date, timezone = "Asia/Tokyo"): number {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+      timeZone: timezone,
+    }).formatToParts(date);
+    const h = Number(parts.find((p) => p.type === "hour")?.value ?? 12) % 24;
+    const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+    const s = Number(parts.find((p) => p.type === "second")?.value ?? 0);
+    return h + m / 60 + s / 3600;
+  } catch {
+    return date.getUTCHours() + date.getUTCMinutes() / 60;
+  }
+}
