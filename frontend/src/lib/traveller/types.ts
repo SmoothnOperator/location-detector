@@ -1,6 +1,7 @@
 export type TravellerMode = "drone" | "walk" | "rail" | "drive" | "subsurface";
 
 export interface TokyoFxSettings {
+  bloom: boolean;
   wetRoads: boolean;
   rain: boolean;
   reflections: boolean;
@@ -17,6 +18,7 @@ export interface TokyoFxSettings {
 export function defaultFxForTier(tier: "low" | "balanced" | "high"): TokyoFxSettings {
   if (tier === "low") {
     return {
+      bloom: false,
       wetRoads: false,
       rain: false,
       reflections: false,
@@ -32,6 +34,7 @@ export function defaultFxForTier(tier: "low" | "balanced" | "high"): TokyoFxSett
   }
   if (tier === "high") {
     return {
+      bloom: true,
       wetRoads: true,
       rain: true,
       reflections: true,
@@ -46,6 +49,7 @@ export function defaultFxForTier(tier: "low" | "balanced" | "high"): TokyoFxSett
     };
   }
   return {
+    bloom: true,
     wetRoads: true,
     rain: false,
     reflections: true,

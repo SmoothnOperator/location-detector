@@ -147,9 +147,9 @@ export function createTokyoPostFxSystem(
   rainGeo.setAttribute("position", new THREE.BufferAttribute(rainPos, 3));
   const rainMat = new THREE.PointsMaterial({
     color: 0xbae6fd,
-    size: 0.45,
+    size: 0.22,
     transparent: true,
-    opacity: 0.55,
+    opacity: 0.42,
     depthWrite: false,
   });
   const rainPoints = rainCount > 0 ? new THREE.Points(rainGeo, rainMat) : null;

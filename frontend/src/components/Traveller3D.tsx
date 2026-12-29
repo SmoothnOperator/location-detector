@@ -2,6 +2,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { createTokyoSkyDome } from "@/lib/traveller/tokyoSkyDome";
 import {
   Compass,
   Eye,
@@ -571,17 +576,47 @@ export default function Traveller3D({
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.12;
+    renderer.shadowMap.enabled = resolvedProfile === "high" && fxRef.current.shadows;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
-    // Balanced lighting for fast single-pass shading (no heavy shadow maps!)
+    // Optional HDR Neon Bloom Post-Processing Pipeline (Balanced / Full, bypassed on Lite & Compare Wipe)
+    const composer = new EffectComposer(renderer);
+    const renderPass = new RenderPass(scene, camera);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.42, // subtle cinematic GTA night glow strength
+      0.42, // radius
+      0.78 // threshold (only neon/billboards/taillights/lanterns/lamps bloom!)
+    );
+    const outputPass = new OutputPass();
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(outputPass);
+
+    // Balanced lighting + real soft directional shadows on Full tier
     const hemi = new THREE.HemisphereLight(0x93c5fd, 0x0f172a, 0.95);
     scene.add(hemi);
     hemiRef.current = hemi;
-    const sun = new THREE.DirectionalLight(0xe2e8f0, 1.15);
+    const sun = new THREE.DirectionalLight(0xe2e8f0, 1.25);
     sun.position.set(160, 260, 140);
+    sun.castShadow = resolvedProfile === "high" && fxRef.current.shadows;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 20;
+    sun.shadow.camera.far = 750;
+    sun.shadow.camera.left = -260;
+    sun.shadow.camera.right = 260;
+    sun.shadow.camera.top = 260;
+    sun.shadow.camera.bottom = -260;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.08;
     scene.add(sun);
     sunRef.current = sun;
+
+    // Custom GLSL Atmospheric Sky Dome (Rayleigh/Mie gradient, sun halo, clouds, twinkling stars)
+    const skyDome = createTokyoSkyDome();
+    scene.add(skyDome.group);
 
     const terrain = new TerrainSampler(originRef.current, bandwidthRef.current);
     terrainRef.current = terrain;
@@ -694,6 +729,7 @@ export default function Traveller3D({
 
       chunkRef.current = chunk;
       controller.setWorldData(chunk.buildings, chunk.rails);
+      drive.setBuildings(chunk.buildings);
 
       // Update tactical CANDIDATES radar with live OSM stations/landmarks + preset fallback
       if (chunk.pois.length > 0) {
@@ -756,6 +792,8 @@ export default function Traveller3D({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer.setSize(w, h);
+      bloomPass.resolution.set(w, h);
     };
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(container);
@@ -798,6 +836,18 @@ export default function Traveller3D({
       const envTick = computeEnvironmentState(
         resolveHourJst(timeModeRef.current, customHourRef.current, tzRef.current)
       );
+      // Sync live Sky Dome, shadows toggle & Drive headlight cones
+      skyDome.group.visible = activeMode !== "subsurface" && styleRef.current === "real";
+      if (skyDome.group.visible) skyDome.update(envTick, elapsedSec, camera.position);
+      drive.setNightFactor(envTick.nightFactor);
+      const wantShadows = resolvedProfile !== "low" && activeFx.shadows && activeMode !== "subsurface";
+      if (renderer.shadowMap.enabled !== wantShadows) {
+        renderer.shadowMap.enabled = wantShadows;
+        sun.castShadow = wantShadows;
+        renderer.shadowMap.needsUpdate = true;
+      }
+      bloomPass.strength = 0.24 + envTick.nightFactor * 0.34 + envTick.duskFactor * 0.14;
+
       postFx.update(
         dt,
         elapsedSec,
@@ -840,7 +890,11 @@ export default function Traveller3D({
         renderer.setScissorTest(false);
       } else {
         renderer.setScissorTest(false);
-        renderer.render(scene, camera);
+        if (activeFx.bloom && resolvedProfile !== "low" && activeMode !== "subsurface") {
+          composer.render();
+        } else {
+          renderer.render(scene, camera);
+        }
       }
 
       frames++;
@@ -929,6 +983,8 @@ export default function Traveller3D({
       driveRef.current = null;
       postFx.dispose();
       postFxRef.current = null;
+      skyDome.dispose();
+      composer.dispose();
       tiles3dAbortRef.current?.abort();
       if (tiles3dRef.current) {
         tiles3dRef.current.dispose();
@@ -1195,6 +1251,8 @@ export default function Traveller3D({
           <div className="grid grid-cols-2 gap-1.5 font-mono text-[9px]">
             {(
               [
+                ["bloom", "HDR Bloom"],
+                ["shadows", "Soft Shadows"],
                 ["wetRoads", "Wet Roads"],
                 ["rain", "Rain"],
                 ["reflections", "Reflections"],
@@ -1293,13 +1351,29 @@ export default function Traveller3D({
             Stream an optional OGC 3D Tiles root (<code className="text-zinc-200">tileset.json</code>) such as Japan PLATEAU LOD2 or your own Google Maps Tiles endpoint. Concurrency is capped for smooth low-end playback.
           </p>
           {activeTokyoPreset?.plateauTilesetUrl && (
-            <button
-              type="button"
-              onClick={() => setTilesUrlInput(activeTokyoPreset.plateauTilesetUrl || "")}
-              className="mb-2 w-full rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-1 text-left font-mono text-[9px] uppercase tracking-wider text-cyan-200 transition hover:bg-cyan-500/20"
-            >
-              Use PLATEAU LOD2 · {activeTokyoPreset.label} ({activeTokyoPreset.wardCode})
-            </button>
+            <div className="mb-2 flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTilesUrlInput(activeTokyoPreset.plateauTilesetUrl || "")}
+                className="flex-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2 py-1 text-left font-mono text-[8.5px] uppercase tracking-wider text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                PLATEAU LOD2 ({activeTokyoPreset.wardCode})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setTilesUrlInput(
+                    (activeTokyoPreset.plateauTilesetUrl || "").replace(
+                      "lod2-notexture-latest",
+                      "lod2-texture-latest"
+                    )
+                  )
+                }
+                className="flex-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-1 text-left font-mono text-[8.5px] uppercase tracking-wider text-amber-200 transition hover:bg-amber-500/20"
+              >
+                Textured (Full)
+              </button>
+            </div>
           )}
           <input
             type="url"
@@ -1395,7 +1469,7 @@ export default function Traveller3D({
       {/* Compact Tokyo Districts Quick-Switch Strip (positioned cleanly below header row with zero overlap) */}
       {inTokyo && (
         <div className="pointer-events-none fixed inset-x-0 top-[106px] z-[2008] flex justify-center px-3 xl:top-[62px]">
-          <div className="pointer-events-auto flex max-w-[68vw] items-center gap-0.5 overflow-x-auto rounded-xl border border-amber-400/20 bg-zinc-950/75 px-1.5 py-0.5 backdrop-blur-md">
+          <div className="pointer-events-auto flex max-w-[68vw] items-center gap-0.5 overflow-x-auto rounded-xl border border-amber-400/20 bg-zinc-950/75 px-1.5 py-0.5 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {TOKYO_DISTRICTS.map((d) => (
               <button
                 key={d.id}

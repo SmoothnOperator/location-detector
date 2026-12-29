@@ -157,15 +157,33 @@ export function createLiveTrafficSystem(
     }
   }
 
-  const carGeo = new THREE.BoxGeometry(1.75, 1.15, 3.85);
+  const carGeo = new THREE.BoxGeometry(1.75, 0.72, 3.85);
   const carMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.35,
-    metalness: 0.45,
+    roughness: 0.28,
+    metalness: 0.52,
+  });
+  const cabinGeo = new THREE.BoxGeometry(1.48, 0.52, 1.95);
+  const cabinMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.12,
+    metalness: 0.88,
+  });
+  const shadowGeo = new THREE.PlaneGeometry(2.5, 4.9);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
   });
   const carMesh =
     carAgents.length > 0 ? new THREE.InstancedMesh(carGeo, carMat, carAgents.length) : null;
-  if (carMesh) {
+  const cabinMesh =
+    carAgents.length > 0 ? new THREE.InstancedMesh(cabinGeo, cabinMat, carAgents.length) : null;
+  const carShadowMesh =
+    carAgents.length > 0 ? new THREE.InstancedMesh(shadowGeo, shadowMat, carAgents.length) : null;
+  if (carMesh && cabinMesh && carShadowMesh) {
     const c = new THREE.Color();
     for (let i = 0; i < carAgents.length; i++) {
       const a = carAgents[i];
@@ -177,9 +195,11 @@ export function createLiveTrafficSystem(
     }
     if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
     carMesh.frustumCulled = false;
-    group.add(carMesh);
+    cabinMesh.frustumCulled = false;
+    carShadowMesh.frustumCulled = false;
+    group.add(carShadowMesh, carMesh, cabinMesh);
   }
-  disposables.push(carGeo, carMat);
+  disposables.push(carGeo, carMat, cabinGeo, cabinMat, shadowGeo, shadowMat);
 
   // Headlights (warm white) & taillights (red) batched point clouds
   const headPositions = new Float32Array(carAgents.length * 3);
@@ -188,19 +208,37 @@ export function createLiveTrafficSystem(
   headGeo.setAttribute("position", new THREE.BufferAttribute(headPositions, 3));
   const tailGeo = new THREE.BufferGeometry();
   tailGeo.setAttribute("position", new THREE.BufferAttribute(tailPositions, 3));
+  // Shared crisp circular glow texture so WebGL Points never render as blocky squares close to camera!
+  const dotCanvas = document.createElement("canvas");
+  dotCanvas.width = 64;
+  dotCanvas.height = 64;
+  const dCtx = dotCanvas.getContext("2d");
+  if (dCtx) {
+    const g = dCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0, "rgba(255,255,255,1.0)");
+    g.addColorStop(0.4, "rgba(255,255,255,0.65)");
+    g.addColorStop(1, "rgba(255,255,255,0.0)");
+    dCtx.fillStyle = g;
+    dCtx.fillRect(0, 0, 64, 64);
+  }
+  const dotTex = new THREE.CanvasTexture(dotCanvas);
+  disposables.push(dotTex);
+
   const headMat = new THREE.PointsMaterial({
+    map: dotTex,
     color: 0xfef9c3,
-    size: 2.1,
+    size: 0.72,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.75,
     sizeAttenuation: true,
     depthWrite: false,
   });
   const tailMat = new THREE.PointsMaterial({
+    map: dotTex,
     color: 0xef4444,
-    size: 1.9,
+    size: 0.68,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.85,
     sizeAttenuation: true,
     depthWrite: false,
   });
@@ -315,11 +353,13 @@ export function createLiveTrafficSystem(
   const crowdGeo = new THREE.BufferGeometry();
   crowdGeo.setAttribute("position", new THREE.BufferAttribute(crowdPositions, 3));
   const crowdMat = new THREE.PointsMaterial({
+    map: dotTex,
     color: 0x67e8f9,
-    size: 1.75,
+    size: 0.58,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.85,
     sizeAttenuation: true,
+    depthWrite: false,
   });
   const crowdPoints = crowdAgents.length > 0 ? new THREE.Points(crowdGeo, crowdMat) : null;
   if (crowdPoints) {
@@ -414,6 +454,8 @@ export function createLiveTrafficSystem(
           dummy.scale.set(0, 0, 0);
           dummy.updateMatrix();
           carMesh.setMatrixAt(i, dummy.matrix);
+          cabinMesh?.setMatrixAt(i, dummy.matrix);
+          carShadowMesh?.setMatrixAt(i, dummy.matrix);
           hAttr.setXYZ(i, 0, -500, 0);
           tAttr.setXYZ(i, 0, -500, 0);
           if (trAttr) {
@@ -445,15 +487,32 @@ export function createLiveTrafficSystem(
         const travelYaw = sample.yaw + (a.dir < 0 ? Math.PI : 0);
         const yGround = terrain.sampleHeight(px, pz) + path.elevM;
 
-        // Archetype sizing (Bus / Truck / Taxi / Car)
-        if (a.kind === "bus") dummy.scale.set(1.38, 2.15, 2.45);
-        else if (a.kind === "truck") dummy.scale.set(1.25, 1.95, 1.65);
+        // Archetype sizing (Bus / Truck / Taxi / Car) + sculpted cabin & contact shadow
+        if (a.kind === "bus") dummy.scale.set(1.38, 2.8, 2.45);
+        else if (a.kind === "truck") dummy.scale.set(1.25, 2.4, 1.65);
         else dummy.scale.set(1.0, 1.0, 1.0);
 
-        dummy.position.set(px, yGround + (a.kind === "bus" ? 1.4 : a.kind === "truck" ? 1.25 : 0.8), pz);
+        dummy.position.set(px, yGround + (a.kind === "bus" ? 1.2 : a.kind === "truck" ? 1.05 : 0.62), pz);
         dummy.rotation.set(0, travelYaw, 0);
         dummy.updateMatrix();
         carMesh.setMatrixAt(i, dummy.matrix);
+
+        if (cabinMesh) {
+          if (a.kind === "bus" || a.kind === "truck") {
+            dummy.scale.set(0, 0, 0);
+          } else {
+            dummy.scale.set(1.0, 1.0, 1.0);
+            dummy.position.set(px, yGround + 1.18, pz);
+          }
+          dummy.updateMatrix();
+          cabinMesh.setMatrixAt(i, dummy.matrix);
+        }
+        if (carShadowMesh) {
+          dummy.scale.set(a.kind === "bus" ? 1.35 : 1.0, 1, a.kind === "bus" ? 2.3 : 1.0);
+          dummy.position.set(px, yGround + 0.06, pz);
+          dummy.updateMatrix();
+          carShadowMesh.setMatrixAt(i, dummy.matrix);
+        }
 
         // Front headlights & rear taillights
         const fx = Math.sin(travelYaw);
@@ -469,6 +528,8 @@ export function createLiveTrafficSystem(
       }
       dummy.scale.set(1, 1, 1);
       carMesh.instanceMatrix.needsUpdate = true;
+      if (cabinMesh) cabinMesh.instanceMatrix.needsUpdate = true;
+      if (carShadowMesh) carShadowMesh.instanceMatrix.needsUpdate = true;
       hAttr.needsUpdate = true;
       tAttr.needsUpdate = true;
       if (trAttr && trailLines?.visible) trAttr.needsUpdate = true;

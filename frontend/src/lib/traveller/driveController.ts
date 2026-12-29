@@ -9,6 +9,20 @@
 
 import * as THREE from "three";
 import type { TerrainSampler } from "./terrain";
+import type { TravellerBuilding, Vec2 } from "./types";
+
+function pointInPoly(x: number, z: number, poly: Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const zi = poly[i].z;
+    const xj = poly[j].x;
+    const zj = poly[j].z;
+    const intersect = zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
 
 export interface DriveTelemetry {
   speedKmh: number;
@@ -28,9 +42,11 @@ export class TokyoDriveController {
   boosting = false;
 
   private terrain: TerrainSampler;
+  private buildings: TravellerBuilding[] = [];
   private keys = new Set<string>();
   private wheels: THREE.Mesh[] = [];
   private bodyMat: THREE.MeshPhysicalMaterial;
+  private beamMat: THREE.MeshBasicMaterial;
   private disposables: { dispose: () => void }[] = [];
   private tmpDesiredCam = new THREE.Vector3();
   private tmpLook = new THREE.Vector3();
@@ -104,17 +120,71 @@ export class TokyoDriveController {
       this.carGroup.add(tl);
     }
 
-    // Front headlights (-Z forward)
+    // Front headlights (-Z forward) + twin translucent light beam cones on wet asphalt
     const hlGeo = new THREE.BoxGeometry(0.42, 0.14, 0.08);
+    this.beamMat = new THREE.MeshBasicMaterial({
+      color: 0xfef9c3,
+      transparent: true,
+      opacity: 0.14,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beamGeo = new THREE.ConeGeometry(2.8, 16, 12, 1, true);
+    beamGeo.rotateX(Math.PI / 2);
     for (const hx of [-0.68, 0.68]) {
       const hl = new THREE.Mesh(hlGeo, headGlow);
       hl.position.set(hx, 0.68, -2.28);
       this.carGroup.add(hl);
+      const beam = new THREE.Mesh(beamGeo, this.beamMat);
+      beam.position.set(hx, 0.56, -10.2);
+      this.carGroup.add(beam);
     }
 
-    // Wheels
-    const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14);
+    // Soft dark ground contact shadow beneath the coupe (zero shadow-map cost!)
+    const csCanvas = document.createElement("canvas");
+    csCanvas.width = 64;
+    csCanvas.height = 128;
+    const csCtx = csCanvas.getContext("2d");
+    if (csCtx) {
+      const g = csCtx.createRadialGradient(32, 64, 8, 32, 64, 54);
+      g.addColorStop(0, "rgba(0,0,0,0.82)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      csCtx.fillStyle = g;
+      csCtx.fillRect(0, 0, 64, 128);
+    }
+    const csTex = new THREE.CanvasTexture(csCanvas);
+    const csGeo = new THREE.PlaneGeometry(3.2, 6.2);
+    csGeo.rotateX(-Math.PI / 2);
+    const csMat = new THREE.MeshBasicMaterial({
+      map: csTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const csMesh = new THREE.Mesh(csGeo, csMat);
+    csMesh.position.set(0, 0.04, 0);
+    this.carGroup.add(csMesh);
+
+    // Sculpted wide fender bulges & alloy wheel hub rims
+    const fenderGeo = new THREE.BoxGeometry(0.22, 0.42, 1.35);
+    for (const fx of [-0.94, 0.94]) {
+      for (const fz of [-1.35, 1.35]) {
+        const f = new THREE.Mesh(fenderGeo, this.bodyMat);
+        f.position.set(fx, 0.58, fz);
+        this.carGroup.add(f);
+      }
+    }
+
+    // Wheels + alloy hub rims
+    const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 16);
     wheelGeo.rotateZ(Math.PI / 2);
+    const rimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.28, 10);
+    rimGeo.rotateZ(Math.PI / 2);
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      metalness: 0.9,
+      roughness: 0.22,
+    });
     const wheelCoords: [number, number, number][] = [
       [-0.96, 0.36, -1.38],
       [0.96, 0.36, -1.38],
@@ -124,12 +194,24 @@ export class TokyoDriveController {
     for (const [wx, wy, wz] of wheelCoords) {
       const w = new THREE.Mesh(wheelGeo, trimMat);
       w.position.set(wx, wy, wz);
+      const r = new THREE.Mesh(rimGeo, rimMat);
+      w.add(r);
       this.carGroup.add(w);
       this.wheels.push(w);
     }
 
+    // Twin metallic exhaust tips
+    const exhGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.3, 8);
+    exhGeo.rotateX(Math.PI / 2);
+    for (const ex of [-0.46, 0.46]) {
+      const exh = new THREE.Mesh(exhGeo, rimMat);
+      exh.position.set(ex, 0.34, 2.26);
+      this.carGroup.add(exh);
+    }
+
     this.disposables.push(
       this.bodyMat,
+      this.beamMat,
       trimMat,
       glassMat,
       redGlow,
@@ -143,10 +225,26 @@ export class TokyoDriveController {
       splitterGeo,
       ringGeo,
       hlGeo,
-      wheelGeo
+      beamGeo,
+      csTex,
+      csGeo,
+      csMat,
+      fenderGeo,
+      wheelGeo,
+      rimGeo,
+      rimMat,
+      exhGeo
     );
 
     this.carGroup.visible = false;
+  }
+
+  setBuildings(buildings: TravellerBuilding[]): void {
+    this.buildings = buildings;
+  }
+
+  setNightFactor(night: number): void {
+    this.beamMat.opacity = 0.03 + night * 0.22;
   }
 
   setEnvMap(envMap: THREE.Texture | null): void {
@@ -219,9 +317,28 @@ export class TokyoDriveController {
     const speedFactor = Math.min(1, Math.abs(this.speedMs) / 8);
     this.yawRad += this.steerAngle * speedFactor * (this.speedMs >= 0 ? 1 : -1) * 1.9 * dt;
 
-    // Move along -Z forward vector
-    this.position.x -= Math.sin(this.yawRad) * this.speedMs * dt;
-    this.position.z -= Math.cos(this.yawRad) * this.speedMs * dt;
+    // Move along -Z forward vector with gentle building footprint collision/bounce
+    const prevX = this.position.x;
+    const prevZ = this.position.z;
+    const nextX = prevX - Math.sin(this.yawRad) * this.speedMs * dt;
+    const nextZ = prevZ - Math.cos(this.yawRad) * this.speedMs * dt;
+    let collided = false;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (Math.hypot(nextX - b.centroid.x, nextZ - b.centroid.z) > b.radius + 2.4) continue;
+      if (pointInPoly(nextX, nextZ, b.footprint)) {
+        collided = true;
+        break;
+      }
+    }
+    if (collided) {
+      this.position.x = prevX;
+      this.position.z = prevZ;
+      this.speedMs *= -0.35;
+    } else {
+      this.position.x = nextX;
+      this.position.z = nextZ;
+    }
     // Clamp gently within Tokyo district radius
     const d = Math.hypot(this.position.x, this.position.z);
     if (d > 420) {

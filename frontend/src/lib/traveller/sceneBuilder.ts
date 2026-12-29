@@ -248,6 +248,7 @@ export function buildDistrictScene(
     metalness: 0.08,
   });
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+  groundMesh.receiveShadow = true;
   group.add(groundMesh);
   disposables.push(groundGeo, groundTex, groundMat);
 
@@ -409,6 +410,10 @@ export function buildDistrictScene(
 
   const buildingMesh = new THREE.Mesh(commGeo, commMat);
   const resBuildingMesh = new THREE.Mesh(resGeo, resMat);
+  buildingMesh.castShadow = true;
+  buildingMesh.receiveShadow = true;
+  resBuildingMesh.castShadow = true;
+  resBuildingMesh.receiveShadow = true;
   group.add(buildingMesh);
   group.add(resBuildingMesh);
   disposables.push(commGeo, resGeo, commMat, resMat);
@@ -505,6 +510,24 @@ export function buildDistrictScene(
             : road.kind === "motorway" || road.kind === "primary"
               ? [0.15, 0.17, 0.21]
               : [0.13, 0.15, 0.18];
+    // Raised concrete sidewalks/curbs flanking primary/secondary surface roads (Balanced/Full, 0 extra draw calls)
+    if (
+      qualityTier !== "low" &&
+      !isElevated &&
+      (road.kind === "primary" || road.kind === "secondary")
+    ) {
+      buildRibbon(
+        road.points,
+        road.width + 3.8,
+        yOff - 0.045,
+        terrain,
+        [0.34, 0.37, 0.43],
+        rPos,
+        rNorm,
+        rCol,
+        elevM
+      );
+    }
     buildRibbon(road.points, road.width, yOff, terrain, rgb, rPos, rNorm, rCol, elevM);
 
     // Subtle Japanese lane markings + street lamps + viaduct piers
@@ -609,6 +632,7 @@ export function buildDistrictScene(
     metalness: 0.08,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+  roadMesh.receiveShadow = true;
   group.add(roadMesh);
   disposables.push(roadGeo, roadMat);
 
@@ -766,6 +790,42 @@ export function buildDistrictScene(
     lampsMesh.instanceMatrix.needsUpdate = true;
     group.add(lampsMesh);
     disposables.push(lGeo, lMat);
+
+    // Painted soft amber/warm street-lamp light pools on wet Tokyo asphalt (1 draw call!)
+    const poolCanvas = document.createElement("canvas");
+    poolCanvas.width = 64;
+    poolCanvas.height = 64;
+    const pCtx = poolCanvas.getContext("2d");
+    if (pCtx) {
+      const grad = pCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, "rgba(253,224,138,0.42)");
+      grad.addColorStop(0.5, "rgba(251,191,36,0.14)");
+      grad.addColorStop(1, "rgba(251,191,36,0)");
+      pCtx.fillStyle = grad;
+      pCtx.fillRect(0, 0, 64, 64);
+    }
+    const poolTex = new THREE.CanvasTexture(poolCanvas);
+    const poolGeo = new THREE.PlaneGeometry(13, 13);
+    poolGeo.rotateX(-Math.PI / 2);
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: poolTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      opacity: 0.72,
+    });
+    const poolMesh = new THREE.InstancedMesh(poolGeo, poolMat, lampPositions.length);
+    for (let i = 0; i < lampPositions.length; i++) {
+      const lp = lampPositions[i];
+      dummy.position.set(lp.x, lp.y + 0.27, lp.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poolMesh.setMatrixAt(i, dummy.matrix);
+    }
+    poolMesh.instanceMatrix.needsUpdate = true;
+    group.add(poolMesh);
+    disposables.push(poolTex, poolGeo, poolMat);
   }
 
   // 6. Traffic signals (synchronized with liveTraffic.ts!)
