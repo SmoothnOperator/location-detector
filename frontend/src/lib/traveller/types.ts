@@ -1,4 +1,64 @@
-export type TravellerMode = "drone" | "walk" | "rail";
+export type TravellerMode = "drone" | "walk" | "rail" | "drive" | "subsurface";
+
+export interface TokyoFxSettings {
+  wetRoads: boolean;
+  rain: boolean;
+  reflections: boolean;
+  godRays: boolean;
+  lightTrails: boolean;
+  steam: boolean;
+  shadows: boolean;
+  neonGrade: boolean;
+  scanlines: boolean;
+  compareWipe: boolean;
+  wipePosition: number; // 0..1 vertical divider position
+}
+
+export function defaultFxForTier(tier: "low" | "balanced" | "high"): TokyoFxSettings {
+  if (tier === "low") {
+    return {
+      wetRoads: false,
+      rain: false,
+      reflections: false,
+      godRays: false,
+      lightTrails: true,
+      steam: false,
+      shadows: false,
+      neonGrade: false,
+      scanlines: false,
+      compareWipe: false,
+      wipePosition: 0.5,
+    };
+  }
+  if (tier === "high") {
+    return {
+      wetRoads: true,
+      rain: true,
+      reflections: true,
+      godRays: true,
+      lightTrails: true,
+      steam: true,
+      shadows: true,
+      neonGrade: true,
+      scanlines: false,
+      compareWipe: false,
+      wipePosition: 0.5,
+    };
+  }
+  return {
+    wetRoads: true,
+    rain: false,
+    reflections: true,
+    godRays: true,
+    lightTrails: true,
+    steam: true,
+    shadows: false,
+    neonGrade: true,
+    scanlines: false,
+    compareWipe: false,
+    wipePosition: 0.5,
+  };
+}
 
 export type TravellerVisualStyle = "real" | "scan" | "pointcloud" | "thermal";
 
@@ -128,6 +188,11 @@ export interface TravellerTelemetry {
   trafficSource?: TokyoTrafficSource;
   liveTrainCount?: number;
   timeOfDayLabel?: string;
+  depthM?: number;
+  fovDeg?: number;
+  rollDeg?: number;
+  steeringDeg?: number;
+  driveGear?: string;
 }
 
 export interface StreetPanoramaItem {
@@ -282,6 +347,38 @@ export const TOKYO_DISTRICTS: TravellerDestination[] = [
     cityGroup: "tokyo",
     plateauTilesetUrl:
       "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13103-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "asakusa",
+    code: "TYO-9",
+    label: "Asakusa Gate",
+    subtitle: "Tokyo · Kaminarimon Thunder Gate & lantern",
+    lat: 35.7111,
+    lon: 139.7963,
+    headingDeg: 0,
+    altitudeM: 28,
+    pitchDeg: -8,
+    timezone: "Asia/Tokyo",
+    wardCode: "13106",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13106-bldg-lod2-notexture-latest/tileset.json",
+  },
+  {
+    id: "kabukicho",
+    code: "TYO-10",
+    label: "Kabukicho",
+    subtitle: "Tokyo · Neon nightlife grid & vertical signs",
+    lat: 35.6947,
+    lon: 139.7026,
+    headingDeg: 25,
+    altitudeM: 64,
+    pitchDeg: -28,
+    timezone: "Asia/Tokyo",
+    wardCode: "13104",
+    cityGroup: "tokyo",
+    plateauTilesetUrl:
+      "https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13104-bldg-lod2-notexture-latest/tileset.json",
   },
 ];
 

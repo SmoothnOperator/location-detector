@@ -72,7 +72,7 @@ const TRAVELLER_MENU_CITIES: {
   lon: number;
 }[] = [
   { code: "IN", city: "New Delhi", country: "India", spot: "Connaught Place", lat: 28.6315, lon: 77.2167 },
-  { code: "JP", city: "Tokyo", country: "Japan", spot: "Shibuya · 8 Districts · Live 3D", lat: 35.6595, lon: 139.7006 },
+  { code: "JP", city: "Tokyo", country: "Japan", spot: "Shibuya · 10 Districts · Live 3D", lat: 35.6595, lon: 139.7006 },
   { code: "US", city: "New York", country: "United States", spot: "Times Square", lat: 40.758, lon: -73.9855 },
   { code: "GB", city: "London", country: "United Kingdom", spot: "Waterloo & Thames", lat: 51.5033, lon: -0.1195 },
   { code: "FR", city: "Paris", country: "France", spot: "Chatelet & Seine", lat: 48.8584, lon: 2.3469 },

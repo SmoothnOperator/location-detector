@@ -18,9 +18,20 @@ import {
   Moon,
   Sunset,
   Clock,
+  CarFront,
+  ArrowDownToLine,
+  Sparkles,
+  SlidersHorizontal,
 } from "lucide-react";
 import { usePerfMode } from "@/lib/perfMode";
 import { TravellerController } from "@/lib/traveller/controller";
+import { TokyoDriveController, type DriveTelemetry } from "@/lib/traveller/driveController";
+import { createTokyoPostFxSystem, type TokyoPostFxSystem } from "@/lib/traveller/tokyoPostFx";
+import {
+  SUBWAY_DEPTH_Y,
+  createTokyoSubwayConcourse,
+  type TokyoSubwaySystem,
+} from "@/lib/traveller/tokyoSubway";
 import {
   BandwidthTracker,
   approxTimezoneFromLon,
@@ -51,9 +62,11 @@ import TravellerStreetView from "@/components/TravellerStreetView";
 import {
   TOKYO_DISTRICTS,
   TRAVELLER_DESTINATIONS,
+  defaultFxForTier,
   type BandwidthProfile,
   type DistrictChunkData,
   type GeoPoint,
+  type TokyoFxSettings,
   type TokyoTrafficSource,
   type TravellerDestination,
   type TravellerMode,
@@ -231,6 +244,11 @@ export default function Traveller3D({
   const [bandwidthProfile, setBandwidthProfile] = useState<BandwidthProfile>("auto");
   const [showDestinations, setShowDestinations] = useState(false);
   const [showTilesPanel, setShowTilesPanel] = useState(false);
+  const [showFxPanel, setShowFxPanel] = useState(false);
+  const [fx, setFx] = useState<TokyoFxSettings>(() => defaultFxForTier("balanced"));
+  const [glitchFlash, setGlitchFlash] = useState(false);
+  const [isCockpit, setIsCockpit] = useState(false);
+  const [draggingWipe, setDraggingWipe] = useState(false);
   const [tilesUrlInput, setTilesUrlInput] = useState<string>(() => getEnvGoogle3DTilesUrl() || "");
   const [activeTiles3dCount, setActiveTiles3dCount] = useState(0);
   const [tiles3dStatus, setTiles3dStatus] = useState("");
@@ -293,6 +311,9 @@ export default function Traveller3D({
   }, [bandwidthProfile, effectiveTier]);
 
   const controllerRef = useRef<TravellerController | null>(null);
+  const driveRef = useRef<TokyoDriveController | null>(null);
+  const subwayRef = useRef<TokyoSubwaySystem | null>(null);
+  const postFxRef = useRef<TokyoPostFxSystem | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const hemiRef = useRef<THREE.HemisphereLight | null>(null);
   const sunRef = useRef<THREE.DirectionalLight | null>(null);
@@ -303,6 +324,8 @@ export default function Traveller3D({
   const terrainRef = useRef<TerrainSampler | null>(null);
   const chunkRef = useRef<DistrictChunkData | null>(null);
   const styleRef = useRef<TravellerVisualStyle>(visualStyle);
+  const modeRef = useRef<TravellerMode>(mode);
+  const fxRef = useRef<TokyoFxSettings>(fx);
   const timeModeRef = useRef<TimeOfDayMode>(timeMode);
   const customHourRef = useRef<number>(customHour);
   const tzRef = useRef<string>(activeTimezone);
@@ -311,6 +334,8 @@ export default function Traveller3D({
   const originRef = useRef<GeoPoint>(origin);
   originRef.current = origin;
   styleRef.current = visualStyle;
+  modeRef.current = mode;
+  fxRef.current = fx;
   timeModeRef.current = timeMode;
   customHourRef.current = customHour;
   tzRef.current = activeTimezone;
@@ -392,10 +417,67 @@ export default function Traveller3D({
     };
   }, [open, inTokyo, resolvedProfile]);
 
-  // Sync mode changes into controller
+  // Sync mode changes into controller + trigger subtle Reel 1 transition flash
   useEffect(() => {
-    controllerRef.current?.setMode(mode);
+    if (mode === "drone" || mode === "walk" || mode === "rail") {
+      controllerRef.current?.setMode(mode);
+    }
+    subwayRef.current?.setVisible(mode === "subsurface");
+    if (builtRef.current) {
+      builtRef.current.group.visible = mode !== "subsurface";
+    }
+    if (trafficRef.current) {
+      trafficRef.current.group.visible = mode !== "subsurface";
+    }
+    if (driveRef.current) {
+      driveRef.current.setVisible(mode === "drive");
+      if (mode === "drive") {
+        driveRef.current.reset(0, 28, 0);
+        setIsCockpit(driveRef.current.isCockpit);
+      }
+    }
+    if (mode === "subsurface" || mode === "drive") {
+      setGlitchFlash(true);
+      const t = window.setTimeout(() => setGlitchFlash(false), 260);
+      return () => window.clearTimeout(t);
+    }
   }, [mode]);
+
+  // Apply live FX stack changes immediately without rebuilding geometry
+  useEffect(() => {
+    setFx((prev) => ({
+      ...defaultFxForTier(resolvedProfile),
+      compareWipe: prev.compareWipe,
+      wipePosition: prev.wipePosition,
+      scanlines: visualStyle === "scan" || mode === "subsurface",
+    }));
+  }, [resolvedProfile, visualStyle, mode]);
+
+  useEffect(() => {
+    trafficRef.current?.setLightTrails(fx.lightTrails);
+    const built = builtRef.current;
+    const postFx = postFxRef.current;
+    if (built && postFx) {
+      const rMat = built.roadMesh.material as THREE.MeshStandardMaterial;
+      if (fx.wetRoads && visualStyle === "real") {
+        rMat.bumpMap = postFx.wetRoadBumpMap;
+        rMat.bumpScale = 0.08;
+        rMat.roughnessMap = postFx.wetRoadRoughMap;
+        rMat.roughness = 0.34;
+        rMat.metalness = 0.38;
+        rMat.envMap = fx.reflections ? postFx.envMap : null;
+        rMat.envMapIntensity = 0.9;
+      } else {
+        rMat.bumpMap = null;
+        rMat.roughnessMap = null;
+        rMat.roughness = 0.9;
+        rMat.metalness = 0.08;
+        rMat.envMap = null;
+      }
+      rMat.needsUpdate = true;
+      driveRef.current?.setEnvMap(fx.reflections ? postFx.envMap : null);
+    }
+  }, [fx.lightTrails, fx.wetRoads, fx.reflections, visualStyle]);
 
   const handleLoadTiles3d = useCallback(() => {
     const scene = sceneRef.current;
@@ -442,10 +524,26 @@ export default function Traveller3D({
     setLocationLabel(dest.label);
     setActiveTimezone(dest.timezone);
     setShowDestinations(false);
-    // Pull back cleanly for giant vertical landmarks so the full tower frames nicely
-    const zDist = dest.id === "skytree" ? 390 : dest.id === "tokyo-tower" ? 280 : 128;
-    const pitch = dest.id === "skytree" ? 18 : dest.id === "tokyo-tower" ? 10 : dest.pitchDeg;
-    const hdg = dest.id === "skytree" || dest.id === "tokyo-tower" ? 0 : dest.headingDeg;
+    const zDist =
+      dest.id === "skytree"
+        ? 390
+        : dest.id === "tokyo-tower"
+          ? 280
+          : dest.id === "asakusa"
+            ? 38
+            : 128;
+    const pitch =
+      dest.id === "skytree"
+        ? 18
+        : dest.id === "tokyo-tower"
+          ? 10
+          : dest.id === "asakusa"
+            ? 4
+            : dest.pitchDeg;
+    const hdg =
+      dest.id === "skytree" || dest.id === "tokyo-tower" || dest.id === "asakusa"
+        ? 0
+        : dest.headingDeg;
     controllerRef.current?.setPose(0, dest.altitudeM, zDist, hdg, pitch);
   }, []);
 
@@ -488,15 +586,55 @@ export default function Traveller3D({
     const terrain = new TerrainSampler(originRef.current, bandwidthRef.current);
     terrainRef.current = terrain;
 
+    // Live FX stack (PMREM night envMap, wet road bump/puddles, rain, god rays, ripples, steam)
+    const postFx = createTokyoPostFxSystem(renderer, resolvedProfile);
+    scene.add(postFx.group);
+    postFxRef.current = postFx;
+
+    // Underground Tokyo Metro station concourse (`SUB-SURFACE` mode)
+    const subway = createTokyoSubwayConcourse(
+      originRef.current.lon > 139.74 ? "銀座 · Ginza" : "渋谷 · Shibuya"
+    );
+    subway.setVisible(modeRef.current === "subsurface");
+    scene.add(subway.group);
+    subwayRef.current = subway;
+
+    // Procedural JDM sports coupe + road/expressway Drive controller (`DRIVE` mode)
+    const drive = new TokyoDriveController(terrain);
+    drive.setEnvMap(fxRef.current.reflections ? postFx.envMap : null);
+    drive.setVisible(modeRef.current === "drive");
+    scene.add(drive.carGroup);
+    driveRef.current = drive;
+    const detachDrive = drive.attach();
+
     const controller = new TravellerController(terrain);
-    controller.setMode(mode);
+    controller.setMode(mode === "drive" || mode === "subsurface" ? "drone" : mode);
     const matchingPreset = TRAVELLER_DESTINATIONS.find(
       (d) => Math.hypot(d.lat - originRef.current.lat, d.lon - originRef.current.lon) < 0.0025
     );
-    const initZ = matchingPreset?.id === "skytree" ? 390 : matchingPreset?.id === "tokyo-tower" ? 280 : 128;
+    const initZ =
+      matchingPreset?.id === "skytree"
+        ? 390
+        : matchingPreset?.id === "tokyo-tower"
+          ? 280
+          : matchingPreset?.id === "asakusa"
+            ? 38
+            : 128;
     const initAlt = matchingPreset?.altitudeM ?? 74.8;
-    const initHdg = matchingPreset?.id === "skytree" || matchingPreset?.id === "tokyo-tower" ? 0 : (matchingPreset?.headingDeg ?? 32);
-    const initPitch = matchingPreset?.id === "skytree" ? 18 : matchingPreset?.id === "tokyo-tower" ? 10 : (matchingPreset?.pitchDeg ?? -32);
+    const initHdg =
+      matchingPreset?.id === "skytree" ||
+      matchingPreset?.id === "tokyo-tower" ||
+      matchingPreset?.id === "asakusa"
+        ? 0
+        : (matchingPreset?.headingDeg ?? 32);
+    const initPitch =
+      matchingPreset?.id === "skytree"
+        ? 18
+        : matchingPreset?.id === "tokyo-tower"
+          ? 10
+          : matchingPreset?.id === "asakusa"
+            ? 4
+            : (matchingPreset?.pitchDeg ?? -32);
     controller.setPose(0, initAlt, initZ, initHdg, initPitch);
     controllerRef.current = controller;
     const detachControls = controller.attach(renderer.domElement);
@@ -537,6 +675,20 @@ export default function Traveller3D({
       );
       traffic.setVisualStyle(styleRef.current);
       traffic.setNightFactor(envNow.nightFactor);
+      traffic.setLightTrails(fxRef.current.lightTrails);
+      if (fxRef.current.wetRoads && styleRef.current === "real") {
+        const rMat = built.roadMesh.material as THREE.MeshStandardMaterial;
+        rMat.bumpMap = postFx.wetRoadBumpMap;
+        rMat.bumpScale = 0.08;
+        rMat.roughnessMap = postFx.wetRoadRoughMap;
+        rMat.roughness = 0.34;
+        rMat.metalness = 0.38;
+        rMat.envMap = fxRef.current.reflections ? postFx.envMap : null;
+        rMat.envMapIntensity = 0.9;
+        rMat.needsUpdate = true;
+      }
+      built.group.visible = modeRef.current !== "subsurface";
+      traffic.group.visible = modeRef.current !== "subsurface";
       scene.add(traffic.group);
       trafficRef.current = traffic;
 
@@ -625,8 +777,37 @@ export default function Traveller3D({
       if (viewModeRef.current === "streetview") return;
       elapsedSec += dt;
 
-      controller.update(dt, camera);
-      trafficRef.current?.update(dt, elapsedSec);
+      const activeMode = modeRef.current;
+      const activeFx = fxRef.current;
+      let driveTel: DriveTelemetry | null = null;
+
+      if (activeMode === "drive") {
+        driveTel = drive.update(dt, camera);
+        trafficRef.current?.update(dt, elapsedSec);
+      } else if (activeMode === "subsurface") {
+        // Gentle slow drift along underground Ginza/Shibuya station concourse
+        const camZ = 14 + Math.sin(elapsedSec * 0.25) * 14;
+        camera.position.set(0.4, SUBWAY_DEPTH_Y + 2.4, camZ);
+        camera.lookAt(-2.6, SUBWAY_DEPTH_Y + 1.8, camZ - 18);
+        subway.update(dt, elapsedSec);
+      } else {
+        controller.update(dt, camera);
+        trafficRef.current?.update(dt, elapsedSec);
+      }
+
+      const envTick = computeEnvironmentState(
+        resolveHourJst(timeModeRef.current, customHourRef.current, tzRef.current)
+      );
+      postFx.update(
+        dt,
+        elapsedSec,
+        camera.position,
+        activeMode === "drive" ? drive.position : null,
+        activeMode === "drive" ? drive.speedMs : 0,
+        activeFx,
+        envTick.nightFactor
+      );
+
       // Gently blink Tokyo Tower / Skytree / skyscraper aviation obstruction beacons
       const bMats = builtRef.current?.beaconMaterials;
       if (bMats && bMats.length > 0) {
@@ -634,7 +815,33 @@ export default function Traveller3D({
         const hex = blinkOn ? 0xff2a3c : 0x450a0a;
         for (let b = 0; b < bMats.length; b++) bMats[b].color.setHex(hex);
       }
-      renderer.render(scene, camera);
+
+      // Reel 2-style interactive split-screen shader compare wipe (left: raw flat, right: full FX)
+      if (activeFx.compareWipe && activeMode !== "subsurface") {
+        const w = Math.max(1, container.clientWidth);
+        const h = Math.max(1, container.clientHeight);
+        const splitX = Math.floor(w * Math.max(0.05, Math.min(0.95, activeFx.wipePosition)));
+        renderer.setScissorTest(true);
+
+        // Left half: raw un-textured flat view (FX disabled)
+        renderer.setScissor(0, 0, splitX, h);
+        const prevFxVis = postFx.group.visible;
+        const prevTrafficVis = trafficRef.current?.group.visible ?? true;
+        postFx.group.visible = false;
+        if (trafficRef.current) trafficRef.current.group.visible = false;
+        renderer.render(scene, camera);
+
+        // Right half: full Tokyo FX view
+        renderer.setScissor(splitX, 0, w - splitX, h);
+        postFx.group.visible = prevFxVis;
+        if (trafficRef.current) trafficRef.current.group.visible = prevTrafficVis;
+        renderer.render(scene, camera);
+
+        renderer.setScissorTest(false);
+      } else {
+        renderer.setScissorTest(false);
+        renderer.render(scene, camera);
+      }
 
       frames++;
       fpsAccum += dt;
@@ -656,8 +863,9 @@ export default function Traveller3D({
           renderer.setPixelRatio(currentDpr);
         }
 
-        const geo = enuToLatLon(controller.position.x, controller.position.z, originRef.current);
-        const ground = terrain.sampleHeight(controller.position.x, controller.position.z);
+        const posSrc = activeMode === "drive" ? drive.position : controller.position;
+        const geo = enuToLatLon(posSrc.x, posSrc.z, originRef.current);
+        const ground = terrain.sampleHeight(posSrc.x, posSrc.z);
         const chunk = chunkRef.current;
         const linkState: TravellerTelemetry["linkState"] =
           activeDataSource === "osm"
@@ -669,14 +877,18 @@ export default function Traveller3D({
                 : "SYNCING";
 
         setIsPointerLocked(controller.isPointerLocked());
+        if (driveTel) setIsCockpit(driveTel.isCockpit);
         setTelemetry({
           lat: geo.lat,
           lon: geo.lon,
-          altM: terrain.getBaseElevation() + controller.position.y,
-          aglM: Math.max(0, controller.position.y - ground),
-          headingDeg: controller.getHeadingDeg(),
-          pitchDeg: controller.getPitchDeg(),
-          speedMs: controller.speedMs,
+          altM: activeMode === "subsurface" ? SUBWAY_DEPTH_Y : terrain.getBaseElevation() + posSrc.y,
+          aglM: activeMode === "subsurface" ? 0 : Math.max(0, posSrc.y - ground),
+          headingDeg:
+            activeMode === "drive"
+              ? (((-drive.yawRad * 180) / Math.PI) % 360 + 360) % 360
+              : controller.getHeadingDeg(),
+          pitchDeg: activeMode === "drive" ? -6 : controller.getPitchDeg(),
+          speedMs: activeMode === "drive" ? Math.abs(drive.speedMs) : controller.speedMs,
           fps: Math.round(smoothFps),
           dataSource: activeDataSource,
           bandwidthKbps: Math.round(bandwidthRef.current.getKbps()),
@@ -687,6 +899,11 @@ export default function Traveller3D({
           railCount: chunk?.rails.length ?? 0,
           activeTiles3d: tiles3dRef.current?.getActiveTileCount() ?? 0,
           linkState,
+          depthM: activeMode === "subsurface" ? SUBWAY_DEPTH_Y : undefined,
+          fovDeg: camera.fov,
+          rollDeg: driveTel ? (driveTel.steeringDeg / 90) * 1.4 : 0,
+          steeringDeg: driveTel?.steeringDeg,
+          driveGear: driveTel?.gear,
         });
       }
     };
@@ -697,6 +914,7 @@ export default function Traveller3D({
       abortController.abort();
       resizeObserver.disconnect();
       detachControls();
+      detachDrive();
       if (builtRef.current) {
         builtRef.current.dispose();
         builtRef.current = null;
@@ -705,6 +923,12 @@ export default function Traveller3D({
         trafficRef.current.dispose();
         trafficRef.current = null;
       }
+      subway.dispose();
+      subwayRef.current = null;
+      drive.dispose();
+      driveRef.current = null;
+      postFx.dispose();
+      postFxRef.current = null;
       tiles3dAbortRef.current?.abort();
       if (tiles3dRef.current) {
         tiles3dRef.current.dispose();
@@ -759,10 +983,14 @@ export default function Traveller3D({
         />
       )}
 
-      {/* Sci-Fi Tactical HUD Overlay (reticle, altitude ladder, candidates, touch pad) */}
+      {/* Sci-Fi Tactical HUD Overlay (reticle, altitude/depth ladder, candidates, cockpit, CRT scanlines) */}
       <TravellerHudOverlay
         telemetry={telemetry}
         visualStyle={visualStyle}
+        mode={mode}
+        scanlines={fx.scanlines}
+        cockpit={isCockpit}
+        neonGrade={fx.neonGrade}
         candidates={candidates}
         onSelectCandidate={(c) => {
           setOrigin({ lat: c.lat, lon: c.lon });
@@ -771,6 +999,44 @@ export default function Traveller3D({
         }}
         onVirtualMove={(x, z, y) => controllerRef.current?.setVirtualMove(x, z, y)}
       />
+
+      {/* Brief Reel 1 RGB-split glitch pulse when diving into SUB-SURFACE or DRIVE */}
+      {glitchFlash && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[2009] opacity-45 mix-blend-screen"
+          style={{
+            background:
+              "linear-gradient(90deg, rgba(239,68,68,0.45) 0%, rgba(56,189,248,0.2) 50%, rgba(34,211,238,0.45) 100%)",
+          }}
+        />
+      )}
+
+      {/* Interactive Split-Screen Shader Compare Wipe Divider (Reel 2 LAYER 08 / 10) */}
+      {fx.compareWipe && mode !== "subsurface" && (
+        <div
+          className="fixed inset-0 z-[2006] pointer-events-none"
+          onPointerMove={(e) => {
+            if (!draggingWipe) return;
+            setFx((prev) => ({
+              ...prev,
+              wipePosition: Math.max(0.05, Math.min(0.95, e.clientX / Math.max(1, window.innerWidth))),
+            }));
+          }}
+          onPointerUp={() => setDraggingWipe(false)}
+          style={{ pointerEvents: draggingWipe ? "auto" : "none" }}
+        >
+          <div
+            style={{ left: `${fx.wipePosition * 100}%` }}
+            className="pointer-events-auto fixed top-0 bottom-0 -ml-2 flex w-4 cursor-ew-resize items-center justify-center"
+            onPointerDown={() => setDraggingWipe(true)}
+          >
+            <div className="h-full w-0.5 bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]" />
+            <span className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap rounded-full border border-amber-300 bg-zinc-950/90 px-2.5 py-0.5 font-mono text-[8px] font-bold text-amber-200 shadow-lg">
+              ◀ RAW | FX ▶
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Top Bar Controls */}
       <div className="pointer-events-none fixed inset-x-3 top-3 z-[2010] flex flex-wrap items-start justify-between gap-1.5 lg:flex-nowrap">
@@ -815,15 +1081,19 @@ export default function Traveller3D({
               { id: "drone", label: "Drone", Icon: Navigation },
               { id: "walk", label: "Walk", Icon: Footprints },
               { id: "rail", label: "Rail", Icon: TrainFront },
+              { id: "drive", label: "Drive", Icon: CarFront },
+              { id: "subsurface", label: "Sub", Icon: ArrowDownToLine },
             ] as const
           ).map(({ id, label, Icon }) => (
             <button
               key={id}
               type="button"
               onClick={() => setMode(id)}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider transition ${
+              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 font-mono text-[10px] uppercase tracking-wider transition ${
                 mode === id
-                  ? "bg-cyan-400/20 text-cyan-200 ring-1 ring-cyan-400/50"
+                  ? id === "subsurface"
+                    ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/50"
+                    : "bg-cyan-400/20 text-cyan-200 ring-1 ring-cyan-400/50"
                   : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
               }`}
             >
@@ -831,6 +1101,18 @@ export default function Traveller3D({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setShowFxPanel((v) => !v)}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 font-mono text-[10px] uppercase tracking-wider transition ${
+              showFxPanel || fx.compareWipe
+                ? "bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/50"
+                : "text-zinc-300 hover:bg-amber-500/15 hover:text-amber-200"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            FX
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -893,11 +1175,63 @@ export default function Traveller3D({
         </div>
       </div>
 
+      {/* Live FX Stack Popover (Reel 2 & 3 instant toggles without reloading!) */}
+      {showFxPanel && (
+        <div className="fixed left-1/2 top-[104px] z-[2022] w-72 -translate-x-1/2 rounded-xl border border-amber-400/30 bg-zinc-950/95 p-3 shadow-2xl backdrop-blur-md">
+          <div className="mb-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-amber-300">
+            <span className="flex items-center gap-1.5">
+              <SlidersHorizontal className="h-3 w-3" />
+              Live Graphics Stack
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowFxPanel(false)}
+              aria-label="Close FX panel"
+              className="text-zinc-400 hover:text-zinc-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 font-mono text-[9px]">
+            {(
+              [
+                ["wetRoads", "Wet Roads"],
+                ["rain", "Rain"],
+                ["reflections", "Reflections"],
+                ["godRays", "God Rays"],
+                ["lightTrails", "Light Trails"],
+                ["steam", "Steam / Exhaust"],
+                ["neonGrade", "Neon Grade"],
+                ["scanlines", "CRT Scanlines"],
+                ["compareWipe", "Compare Wipe"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFx((prev) => ({ ...prev, [key]: !prev[key] }))}
+                className={`rounded-lg border px-2 py-1.5 text-left uppercase tracking-wider transition ${
+                  fx[key]
+                    ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+                    : "border-white/10 bg-white/5 text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                {fx[key] ? "● " : "○ "}
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 border-t border-white/10 pt-1.5 font-mono text-[8px] text-zinc-400">
+            Auto-tuned for <span className="uppercase text-emerald-300">{effectiveTier}</span> tier · Toggle live while moving.
+          </div>
+        </div>
+      )}
+
       {/* Quick Destination Jump Popover */}
       {showDestinations && (
         <div className="fixed left-3 top-[68px] z-[2020] max-h-[75vh] w-76 overflow-y-auto rounded-xl border border-cyan-400/25 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-md">
           <div className="mb-1 px-2 font-mono text-[9px] uppercase tracking-[0.2em] text-amber-300">
-            Tokyo · 8 Districts
+            Tokyo · 10 Districts
           </div>
           <div className="mb-2 space-y-0.5">
             {TOKYO_DISTRICTS.map((dest) => (
@@ -997,7 +1331,7 @@ export default function Traveller3D({
       )}
 
       {/* Right Compact Telemetry Readout */}
-      <div className="pointer-events-none fixed right-3 top-20 z-[2005] hidden w-48 space-y-1.5 rounded-xl border border-cyan-400/20 bg-zinc-950/65 p-2.5 font-mono text-[10px] backdrop-blur-sm sm:block">
+      <div className="pointer-events-none fixed right-3 top-28 z-[2005] hidden w-44 space-y-1 rounded-xl border border-cyan-400/20 bg-zinc-950/65 p-2.5 font-mono text-[10px] backdrop-blur-sm sm:block">
         <div className="flex justify-between text-cyan-300">
           <span>ALT</span>
           <span>{telemetry.aglM.toFixed(1)} M</span>
@@ -1058,10 +1392,10 @@ export default function Traveller3D({
         </div>
       </div>
 
-      {/* Compact Tokyo Districts Quick-Switch Strip (positioned top-subbar to never overlap HUD cards) */}
+      {/* Compact Tokyo Districts Quick-Switch Strip (positioned cleanly below header row with zero overlap) */}
       {inTokyo && (
-        <div className="pointer-events-none fixed inset-x-0 top-[62px] z-[2008] flex justify-center px-3">
-          <div className="pointer-events-auto flex max-w-[60vw] items-center gap-0.5 overflow-x-auto rounded-xl border border-amber-400/20 bg-zinc-950/70 px-1.5 py-0.5 backdrop-blur-md">
+        <div className="pointer-events-none fixed inset-x-0 top-[106px] z-[2008] flex justify-center px-3 xl:top-[62px]">
+          <div className="pointer-events-auto flex max-w-[68vw] items-center gap-0.5 overflow-x-auto rounded-xl border border-amber-400/20 bg-zinc-950/75 px-1.5 py-0.5 backdrop-blur-md">
             {TOKYO_DISTRICTS.map((d) => (
               <button
                 key={d.id}

@@ -474,6 +474,149 @@ export function buildTokyoLandmarks(
     count++;
   }
 
+  // 7. Asakusa Kaminarimon (Thunder Gate) — Reel 1 signature wireframe + glowing lantern
+  const asakusaPos = inRange(35.7111, 139.7963);
+  if (asakusaPos) {
+    const ay = terrain.sampleHeight(asakusaPos.x, asakusaPos.z);
+    const vermilionMat = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.35,
+      roughness: 0.5,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.72,
+      metalness: 0.3,
+    });
+    const lanternMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xfb923c,
+      emissiveIntensity: 0.95,
+      roughness: 0.3,
+    });
+    const wireMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.55,
+    });
+    disposables.push(vermilionMat, roofMat, lanternMat, wireMat);
+
+    // 4 main gate pillars
+    const pilGeo = new THREE.CylinderGeometry(0.65, 0.72, 11.5, 10);
+    for (const px of [-9.5, -3.5, 3.5, 9.5]) {
+      const p = new THREE.Mesh(pilGeo, vermilionMat);
+      p.position.set(asakusaPos.x + px, ay + 5.75, asakusaPos.z);
+      group.add(p);
+    }
+    // Cross lintel beams
+    const beamGeo = new THREE.BoxGeometry(22, 1.4, 3.2);
+    const beam = new THREE.Mesh(beamGeo, vermilionMat);
+    beam.position.set(asakusaPos.x, ay + 10.6, asakusaPos.z);
+    group.add(beam);
+
+    // Curved dark tiled gable roof
+    const roofGeo = new THREE.CylinderGeometry(4.5, 13.5, 4.8, 4);
+    roofGeo.rotateY(Math.PI / 4);
+    roofGeo.scale(1.65, 1, 0.75);
+    const roof = new THREE.Mesh(roofGeo, roofMat);
+    roof.position.set(asakusaPos.x, ay + 13.8, asakusaPos.z);
+    group.add(roof);
+
+    // Giant hanging Kaminarimon paper lantern + wireframe ribs
+    const lanGeo = new THREE.SphereGeometry(2.85, 14, 12);
+    lanGeo.scale(1, 1.38, 1);
+    const lantern = new THREE.Mesh(lanGeo, lanternMat);
+    lantern.position.set(asakusaPos.x, ay + 6.8, asakusaPos.z);
+    const lanternWire = new THREE.Mesh(lanGeo, wireMat);
+    lanternWire.scale.set(1.03, 1.41, 1.03);
+    lanternWire.position.set(asakusaPos.x, ay + 6.8, asakusaPos.z);
+    group.add(lantern, lanternWire);
+
+    disposables.push(pilGeo, beamGeo, roofGeo, lanGeo);
+    count++;
+  }
+
+  // 8. Instanced Vertical Japanese Neon Blade Signs & Overhead Power Lines (Reel 1 & 2)
+  const isNightlifeHub = Boolean(
+    inRange(35.6947, 139.7026) || // Kabukicho
+      inRange(35.6595, 139.7006) || // Shibuya
+      inRange(35.6984, 139.7731) || // Akihabara
+      inRange(35.6717, 139.7649) // Ginza
+  );
+  if (isNightlifeHub) {
+    const signCanvas = document.createElement("canvas");
+    signCanvas.width = 64;
+    signCanvas.height = 256;
+    const sCtx = signCanvas.getContext("2d");
+    if (sCtx) {
+      sCtx.fillStyle = "#090d16";
+      sCtx.fillRect(0, 0, 64, 256);
+      sCtx.fillStyle = "#ffffff";
+      sCtx.font = "bold 34px sans-serif";
+      sCtx.textAlign = "center";
+      ["東", "京", "電", "脳", "街"].forEach((ch, idx) => {
+        sCtx.fillText(ch, 32, 42 + idx * 46);
+      });
+    }
+    const signTex = new THREE.CanvasTexture(signCanvas);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    const signGeo = new THREE.BoxGeometry(0.45, 7.6, 2.2);
+    const signMat = new THREE.MeshBasicMaterial({ map: signTex, color: 0xffffff });
+    const signCount = 44;
+    const signs = new THREE.InstancedMesh(signGeo, signMat, signCount);
+    const dummy = new THREE.Object3D();
+    const neonPalette = [0x38bdf8, 0xf472b6, 0xfb923c, 0xa78bfa, 0x34d399, 0xfde047];
+    const tmpCol = new THREE.Color();
+    const rng = makeHash(356947);
+    for (let i = 0; i < signCount; i++) {
+      const ang = (i / signCount) * Math.PI * 2 + rng() * 0.25;
+      const dist = 28 + rng() * 140;
+      const sx = Math.cos(ang) * dist;
+      const sz = Math.sin(ang) * dist;
+      const sy = terrain.sampleHeight(sx, sz) + 9 + rng() * 20;
+      dummy.position.set(sx, sy, sz);
+      dummy.rotation.set(0, ang, 0);
+      dummy.scale.set(1, 0.75 + rng() * 0.9, 1);
+      dummy.updateMatrix();
+      signs.setMatrixAt(i, dummy.matrix);
+      tmpCol.setHex(neonPalette[i % neonPalette.length]);
+      signs.setColorAt(i, tmpCol);
+    }
+    signs.instanceMatrix.needsUpdate = true;
+    if (signs.instanceColor) signs.instanceColor.needsUpdate = true;
+    billboardMaterials.push(signMat);
+    group.add(signs);
+    disposables.push(signTex, signGeo, signMat);
+
+    // Overhead power lines (classic Tokyo side-street detail)
+    const wireVerts: number[] = [];
+    for (let i = -3; i <= 3; i++) {
+      const zLine = i * 42 + 12;
+      const yBase = terrain.sampleHeight(0, zLine) + 8.4;
+      wireVerts.push(-140, yBase, zLine, 140, yBase, zLine);
+      wireVerts.push(-140, yBase + 0.8, zLine + 0.8, 140, yBase + 0.8, zLine + 0.8);
+    }
+    const wGeo = new THREE.BufferGeometry();
+    wGeo.setAttribute("position", new THREE.Float32BufferAttribute(wireVerts, 3));
+    const wMat = new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.45 });
+    group.add(new THREE.LineSegments(wGeo, wMat));
+    disposables.push(wGeo, wMat);
+
+    // Floating amber tactical POI pins (matching Reel 1 Kabukicho/Ginza target markers)
+    const pinGeo = new THREE.OctahedronGeometry(1.8, 0);
+    const pinMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, wireframe: true });
+    for (let p = 0; p < 5; p++) {
+      const a = (p / 5) * Math.PI * 2 + 0.4;
+      const r = 46 + (p % 2) * 32;
+      const pin = new THREE.Mesh(pinGeo, pinMat);
+      pin.position.set(Math.cos(a) * r, terrain.sampleHeight(Math.cos(a) * r, Math.sin(a) * r) + 42, Math.sin(a) * r);
+      group.add(pin);
+    }
+    disposables.push(pinGeo, pinMat);
+  }
+
   return {
     group,
     beaconMaterials,

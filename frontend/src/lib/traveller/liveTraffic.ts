@@ -40,6 +40,7 @@ export interface LiveTrafficSystem {
   setVisualStyle: (style: TravellerVisualStyle) => void;
   setNightFactor: (night: number) => void;
   setDensityMultiplier: (mult: number) => void;
+  setLightTrails: (enabled: boolean) => void;
   dispose: () => void;
 }
 
@@ -212,6 +213,24 @@ export function createLiveTrafficSystem(
   }
   disposables.push(headGeo, headMat, tailGeo, tailMat);
 
+  // Reel 1-style glowing traffic light-trail streaks behind moving vehicles
+  const trailPositions = new Float32Array(carAgents.length * 6);
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
+  const trailMat = new THREE.LineBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.65,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const trailLines = carAgents.length > 0 ? new THREE.LineSegments(trailGeo, trailMat) : null;
+  if (trailLines) {
+    trailLines.frustumCulled = false;
+    group.add(trailLines);
+  }
+  disposables.push(trailGeo, trailMat);
+
   // 2. Railway paths & color-coded articulated multi-car Tokyo trains
   const railPaths = buildTrackPaths(chunk.rails, 45, 32);
   const trainCarList: {
@@ -366,6 +385,10 @@ export function createLiveTrafficSystem(
     densityMult = Math.max(0.45, Math.min(1.65, mult));
   };
 
+  const setLightTrails = (enabled: boolean) => {
+    if (trailLines) trailLines.visible = enabled;
+  };
+
   const update = (dt: number, elapsed: number) => {
     // Synchronized Tokyo intersection signal cycle (18s green, 6s all-red scramble)
     const cyclePhase = elapsed % 24;
@@ -380,6 +403,7 @@ export function createLiveTrafficSystem(
     if (carMesh && headPoints && tailPoints) {
       const hAttr = headGeo.getAttribute("position") as THREE.BufferAttribute;
       const tAttr = tailGeo.getAttribute("position") as THREE.BufferAttribute;
+      const trAttr = trailLines ? (trailGeo.getAttribute("position") as THREE.BufferAttribute) : null;
       const activeLimit = Math.min(
         carAgents.length,
         Math.max(12, Math.floor(carAgents.length * Math.min(1, densityMult)))
@@ -392,6 +416,10 @@ export function createLiveTrafficSystem(
           carMesh.setMatrixAt(i, dummy.matrix);
           hAttr.setXYZ(i, 0, -500, 0);
           tAttr.setXYZ(i, 0, -500, 0);
+          if (trAttr) {
+            trAttr.setXYZ(i * 2, 0, -500, 0);
+            trAttr.setXYZ(i * 2 + 1, 0, -500, 0);
+          }
           continue;
         }
         const a = carAgents[i];
@@ -433,11 +461,17 @@ export function createLiveTrafficSystem(
         const halfLen = a.kind === "bus" ? 4.8 : a.kind === "truck" ? 3.3 : 2.0;
         hAttr.setXYZ(i, px + fx * halfLen, yGround + 0.85, pz + fz * halfLen);
         tAttr.setXYZ(i, px - fx * halfLen, yGround + 0.9, pz - fz * halfLen);
+        if (trAttr && trailLines?.visible) {
+          const trailLen = Math.max(4, Math.min(18, a.speed * 0.95));
+          trAttr.setXYZ(i * 2, px - fx * halfLen, yGround + 0.85, pz - fz * halfLen);
+          trAttr.setXYZ(i * 2 + 1, px - fx * (halfLen + trailLen), yGround + 0.85, pz - fz * (halfLen + trailLen));
+        }
       }
       dummy.scale.set(1, 1, 1);
       carMesh.instanceMatrix.needsUpdate = true;
       hAttr.needsUpdate = true;
       tAttr.needsUpdate = true;
+      if (trAttr && trailLines?.visible) trAttr.needsUpdate = true;
     }
 
     // Update color-coded multi-car articulated trains
@@ -498,6 +532,7 @@ export function createLiveTrafficSystem(
     setVisualStyle,
     setNightFactor,
     setDensityMultiplier,
+    setLightTrails,
     dispose: () => {
       for (let i = 0; i < disposables.length; i++) disposables[i].dispose();
     },
