@@ -51,7 +51,7 @@ jobs:
         run: python scripts/build_flights_snapshot.py --out frontend/out/data/flights_snapshot.json
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: frontend/out
 
